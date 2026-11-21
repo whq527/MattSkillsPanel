@@ -38,7 +38,7 @@
 
 ## Decisions so far
 
-- [选择首版面板宿主与支持环境](issues/06-host-selection.md)：首版采用用户级 VS Code Canvas，限定当前本地根工作区；会话安全预填未验证前不操作会话，复制为用户明确触发的独立操作。
+- [选择首版面板宿主与支持环境](issues/06-host-selection.md)：首版采用 VS Code Canvas，优先部署在当前项目的 `.github/extensions/` 并纳入 Git 管理，验证稳定后再迁到用户级扩展目录；限定当前本地根工作区；会话安全预填未验证前不操作会话，复制为用户明确触发的独立操作。
 - [确定首版规格的验收条件与开发交接边界](issues/08-spec-handoff.md)：验收采用文件读写、刷新及提示词结果如实报告等可观察行为；已整理为 [首版规格](spec.md)（`ready-for-agent`），开发计划仍须另行确认。
 - [核实当前空白会话与新项目会话的安全预填路径](issues/15-sdk-session-prefill.md)：发现的接口存在覆盖风险且无法保证目标绑定；剪贴板回退已由用户确认，详见[研究记录](research/15-sdk-session-prefill.md)。
 - [确认列表、规格下钻、预览与快捷按钮的粗略交互](issues/07-panel-interaction.md)：用户确认当前离线交互原型足以结束本轮讨论，标签颜色留待后续；真实宿主操作仍未验证。

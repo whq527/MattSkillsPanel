@@ -1,0 +1,422 @@
+const TRIAGE_LABELS = new Set([
+  'needs-triage',
+  'needs-info',
+  'ready-for-agent',
+  'ready-for-human',
+  'wontfix',
+]);
+const TICKET_TYPES = new Set(['research', 'prototype', 'grilling', 'task']);
+const MARKER_KINDS = new Set([
+  'map', 'spec', 'ticket', 'research', 'prototype', 'grilling', 'task', 'bug', 'issue',
+]);
+const KNOWN_STATUSES = new Set([
+  ...TRIAGE_LABELS, 'claimed', 'resolved', 'open', 'closed', 'done', 'in-progress',
+]);
+
+function normalized(value) {
+  return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
+}
+
+function unique(values) {
+  return [...new Set(values.map((value) => String(value).trim()).filter(Boolean))];
+}
+
+function withoutFencedCode(markdown) {
+  let inFence = false;
+  return String(markdown).split(/\r?\n/).map((line) => {
+    if (/^[ \t]*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      return '';
+    }
+    return inFence ? '' : line;
+  });
+}
+
+function headerLines(markdown) {
+  const lines = withoutFencedCode(markdown);
+  const headingIndex = lines.findIndex((line) => /^#{1,6}[ \t]+/.test(line));
+  return (headingIndex < 0 ? lines.slice(0, 16) : lines.slice(0, headingIndex));
+}
+
+function metadataValues(markdown, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`^[ \\t]*<!--[ \\t]*${escaped}[ \\t]*:[ \\t]*(.*?)-->(?:[ \\t]*)$`, 'i');
+  return headerLines(markdown).flatMap((line) => {
+    const match = pattern.exec(line);
+    return match ? [match[1].trim()] : [];
+  });
+}
+
+function markerValues(markdown) {
+  return headerLines(markdown).flatMap((line) => {
+    const match = /^[ \t]*<!--[ \t]*DSH-ISSUE-KIND[ \t]*:[ \t]*([a-z]+)[ \t]*-->[ \t]*$/i.exec(line);
+    return match ? [match[1].toLowerCase()] : [];
+  });
+}
+
+function visibleValues(lines, namePattern) {
+  const pattern = new RegExp(`^[ \\t]*(?:\\*\\*)?${namePattern}(?:\\*\\*)?[ \\t]*[:：][ \\t]*(?:\\*\\*)?[ \\t]*(.*?)\\s*$`, 'i');
+  return lines.flatMap((line) => {
+    const match = pattern.exec(line);
+    if (!match) return [];
+    return [match[1].replace(/[ \t]*\*\*[ \t]*$/, '').trim()];
+  });
+}
+
+function splitList(value) {
+  return String(value ?? '').split(/[,\uFF0C\u3001]+/).map((part) => {
+    let text = part.trim();
+    while (text.length > 1 && ['`', '"', "'"].includes(text[0]) && text.at(-1) === text[0]) {
+      text = text.slice(1, -1).trim();
+    }
+    return text;
+  }).filter(Boolean);
+}
+
+function firstHeading(markdown) {
+  const match = /^#[ \t]+(.+)$/m.exec(withoutFencedCode(markdown).join('\n'));
+  return match ? match[1].trim().replace(/^\d{1,3}:[ \t]*/, '') : '';
+}
+
+function fallbackTitle(kind, featureName, ticketNumber, relativePath) {
+  if (kind === 'spec') return featureName || '未命名规格';
+  if (kind === 'map') return featureName || '未命名探索地图';
+  return ticketNumber ? `#${ticketNumber}` : (relativePath.split('/').at(-1) || '未知 Markdown 文件');
+}
+
+function descriptionFrom(outsideFence) {
+  const withoutComments = outsideFence.join('\n').replace(/<!--[\s\S]*?-->/g, '');
+  const ignoredField = /^[ \t]*(?:\*\*)?(?:Type|Status|Assignee|Blocked[ \t]+by|Labels?)(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?/i;
+  let paragraph = [];
+  const flush = () => paragraph.join(' ').replace(/\s+/g, ' ').trim();
+
+  for (const line of withoutComments.split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text || /^#{1,6}[ \t]+/.test(text) || ignoredField.test(text)
+      || /^<!--[ \t]*DSH-[A-Z-]+[ \t]*:/.test(text) || /^(```|~~~)/.test(text)) {
+      if (paragraph.length) return flush();
+      continue;
+    }
+    if (/^(?:[-*+]|\d+[.)])[ \t]+/.test(text)) {
+      if (paragraph.length) return flush();
+      continue;
+    }
+    paragraph.push(text);
+  }
+  return flush();
+}
+
+function blockedValues(rawValue) {
+  const value = String(rawValue ?? '').trim();
+  if (!value || /^(?:[-—–]|none|null|no)(?:\s*\([^)]*\))?[.!]?$/i.test(value)) {
+    return { values: [], invalid: [] };
+  }
+
+  const plainNumbers = /^#?\d+(?:(?:\s*[,，、]\s*|\s+)#?\d+)*$/.test(value);
+  const explainedNumbers = /^#?\d+\s*:\s*[^;；]+(?:[;；]\s*#?\d+\s*:\s*[^;；]+)*$/.test(value);
+  if (!plainNumbers && !explainedNumbers) return { values: [], invalid: [value] };
+
+  const parts = plainNumbers
+    ? value.match(/#?\d+/g)
+    : value.split(/[;；]/).map((part) => /^\s*#?(\d+)\s*:/.exec(part)?.[1]);
+  return {
+    values: parts.map((part) => part.replace(/^#/, '').padStart(2, '0')),
+    invalid: [],
+  };
+}
+
+function blockedFieldValues(rawValues) {
+  const parsed = rawValues.map(blockedValues);
+  const signatures = new Set(parsed.map(({ values }) => values.slice().sort().join('|')));
+  const conflict = signatures.size > 1;
+  return {
+    values: conflict || parsed.some(({ invalid }) => invalid.length) ? [] : (parsed[0]?.values ?? []),
+    invalid: parsed.flatMap(({ invalid }) => invalid),
+    conflict,
+  };
+}
+
+function sameBlockedValues(left, right) {
+  const signature = ({ values, invalid }) => JSON.stringify([
+    values.slice().sort(),
+    invalid.slice().sort(),
+  ]);
+  return signature(left) === signature(right);
+}
+
+/**
+ * Pure reader for the four Matt Markdown object shapes. It deliberately keeps the
+ * original file untouched and returns anomalies rather than repairing uncertain data.
+ */
+export function parseMattMarkdown({
+  markdown,
+  kind,
+  relativePath,
+  featureName,
+  ticketNumber = null,
+  parentKind = null,
+  parentConflict = false,
+  duplicateTicketNumber = false,
+  ticketNumbers = [],
+}) {
+  const raw = typeof markdown === 'string' ? markdown : '';
+  const outside = withoutFencedCode(raw);
+  const findings = [];
+  const conflicts = [];
+  const addFinding = (message, conflict = false) => {
+    if (!findings.includes(message)) findings.push(message);
+    if (conflict && !conflicts.includes(message)) conflicts.push(message);
+  };
+
+  const dshKindValues = markerValues(raw);
+  const dshKind = dshKindValues[0] || '';
+  if (!dshKindValues.length && headerLines(raw).some((line) => /DSH-ISSUE-KIND/i.test(line))) {
+    addFinding('文件头含有无法识别的 DSH-ISSUE-KIND 标记。');
+  }
+  if (dshKindValues.length > 1) addFinding('文件头含有重复的 DSH-ISSUE-KIND 标记。', true);
+  if (dshKindValues.some((value) => !MARKER_KINDS.has(value))) {
+    addFinding('文件头含有无法识别的 DSH-ISSUE-KIND 值。');
+  }
+  if (unique(dshKindValues).length > 1) addFinding('文件头的对象类型标记互相冲突。', true);
+
+  const titleValues = metadataValues(raw, 'DSH-TITLE');
+  const headingTitle = firstHeading(raw);
+  const titleMetadata = titleValues[0] || '';
+  if (titleValues.length > 1) addFinding('文件头含有重复的 DSH-TITLE 元数据。', true);
+  if (headingTitle && titleMetadata && headingTitle !== titleMetadata) {
+    addFinding('一级标题与 DSH-TITLE 元数据冲突。', true);
+  }
+  const title = headingTitle || titleMetadata || fallbackTitle(kind, featureName, ticketNumber, relativePath);
+  if (!headingTitle && !titleMetadata && kind !== 'ticket') addFinding('缺少可识别的一级标题或 DSH-TITLE。');
+  if (kind === 'ticket' && !headingTitle && !titleMetadata) {
+    addFinding('缺少可识别的票据标题；卡片标题暂用文件名。');
+  }
+
+  if (kind === 'spec' && dshKind && dshKind !== 'spec') {
+    addFinding('spec.md 路径与 DSH-ISSUE-KIND 标记不一致。', true);
+  }
+  if (kind === 'map' && dshKind && dshKind !== 'map') {
+    addFinding('map.md 路径与 DSH-ISSUE-KIND 标记不一致。', true);
+  }
+  if (kind === 'ticket' && ['spec', 'map', 'bug', 'issue'].includes(dshKind)) {
+    addFinding('issues/ 票据路径与 DSH-ISSUE-KIND 标记不一致。', true);
+  }
+
+  const parentValues = [
+    ...metadataValues(raw, 'parentKey'),
+    ...metadataValues(raw, 'DSH-PARENT'),
+  ];
+  const explicitParentKind = (value) => {
+    const candidate = normalized(value);
+    return ['spec', 'map'].find((candidateKind) => [
+      normalized(candidateKind),
+      normalized(`${featureName}/${candidateKind}.md`),
+    ].includes(candidate)) || null;
+  };
+  const typeValues = visibleValues(outside, '(?:Type|类型)');
+  if (typeValues.length > 1) addFinding('票据含有重复的 Type 字段。', true);
+  const conflictingTypeValues = unique(typeValues.map(normalized)).length > 1;
+  const fieldType = conflictingTypeValues ? '' : normalized(typeValues[0] || '');
+  if (typeValues.length && !fieldType && !conflictingTypeValues) addFinding('Type 字段为空。');
+  const markedTicketType = TICKET_TYPES.has(dshKind) ? dshKind : '';
+  if (fieldType && markedTicketType && fieldType !== markedTicketType) {
+    addFinding('Type 字段与 DSH-ISSUE-KIND 标记冲突。', true);
+  }
+  let ticketType = conflictingTypeValues ? '' : fieldType || markedTicketType;
+  let typeIssue = null;
+  let explicitParentTypeMismatch = false;
+  if (kind === 'ticket') {
+    if (conflictingTypeValues) {
+      typeIssue = 'conflict';
+    } else if (!ticketType) {
+      typeIssue = 'missing';
+      addFinding('缺少可识别的 Type（research / prototype / grilling / task）。');
+    } else if (!TICKET_TYPES.has(ticketType)) {
+      typeIssue = 'unrecognized';
+      addFinding(`无法识别的 Type 值：${ticketType}。`);
+      ticketType = '';
+    }
+    const expectedParentKind = ticketType === 'task'
+      ? 'spec'
+      : ['research', 'prototype', 'grilling'].includes(ticketType) ? 'map' : null;
+    explicitParentTypeMismatch = !!expectedParentKind && parentValues.some((value) => {
+      const declaredKind = explicitParentKind(value);
+      return declaredKind && declaredKind !== expectedParentKind;
+    });
+    if (explicitParentTypeMismatch) {
+      addFinding('显式父级元数据指向的父对象类型与票据 Type 不一致。', true);
+    }
+  } else if (typeValues.length) {
+    addFinding('规格或探索地图文件中出现票据 Type 字段。', true);
+  }
+
+  const visibleStatusValues = visibleValues(outside, 'Status');
+  const metadataStatusValues = metadataValues(raw, 'DSH-STATUS');
+  if (visibleStatusValues.length > 1) addFinding('文件含有重复的 Status 字段。', true);
+  if (metadataStatusValues.length > 1) addFinding('文件头含有重复的 DSH-STATUS 元数据。', true);
+  const visibleStatus = visibleStatusValues[0] || '';
+  const metadataStatus = metadataStatusValues[0] || '';
+  if (visibleStatusValues.length && !visibleStatus) addFinding('Status 字段为空。');
+  if (metadataStatusValues.length && !metadataStatus) addFinding('DSH-STATUS 元数据为空。');
+  if (visibleStatus && metadataStatus && normalized(visibleStatus) !== normalized(metadataStatus)) {
+    addFinding('Status 字段与 DSH-STATUS 元数据冲突。', true);
+  }
+
+  const visibleLabelValues = visibleValues(outside, 'Labels?');
+  const metadataLabelValues = metadataValues(raw, 'DSH-LABELS');
+  if (visibleLabelValues.length > 1) addFinding('文件含有重复的 Label(s) 字段。', true);
+  if (metadataLabelValues.length > 1) addFinding('文件头含有重复的 DSH-LABELS 元数据。', true);
+  const visibleLabels = splitList(visibleLabelValues[0] || '');
+  const metadataLabels = splitList(metadataLabelValues[0] || '');
+  if (visibleLabelValues.length && metadataLabelValues.length
+    && visibleLabels.map(normalized).sort().join('|') !== metadataLabels.map(normalized).sort().join('|')) {
+    addFinding('Label(s) 字段与 DSH-LABELS 元数据冲突。', true);
+  }
+  const labels = unique(visibleLabelValues.length ? visibleLabels : metadataLabels);
+
+  let status = visibleStatus || metadataStatus;
+  let statusSource = visibleStatus ? 'Status 字段' : (metadataStatus ? 'DSH-STATUS 元数据' : '');
+  if (!status) {
+    const triage = unique(labels.map(normalized).filter((label) => TRIAGE_LABELS.has(label)));
+    if (triage.length === 1) {
+      status = triage[0];
+      statusSource = '兼容 triage 标签';
+    } else if (triage.length > 1) {
+      addFinding('多个 triage 标签提供了互相冲突的状态。', true);
+    }
+  }
+  if (!status) {
+    status = '未记录';
+    addFinding('未记录可识别的 Status。');
+  } else if (!KNOWN_STATUSES.has(normalized(status))) {
+    addFinding(`无法识别的 Status 值：${status}。`);
+  }
+  const triageStatus = unique(labels.map(normalized).filter((label) => TRIAGE_LABELS.has(label)));
+  if ((visibleStatus || metadataStatus) && triageStatus.length === 1
+    && normalized(status) !== triageStatus[0]) {
+    addFinding('Status 与 triage 标签冲突。', true);
+  }
+  if (kind === 'ticket' && parentKind === 'map'
+    && status !== '未记录' && !['claimed', 'resolved'].includes(normalized(status))) {
+    addFinding(`探索决策票的 Status 值无法按 claimed / resolved 识别：${status}。`);
+  }
+
+  const assigneeValues = visibleValues(outside, 'Assignees?');
+  const metadataAssigneeValues = metadataValues(raw, 'DSH-ASSIGNEES');
+  if (assigneeValues.length > 1) addFinding('文件含有重复的 Assignee(s) 字段。', true);
+  if (metadataAssigneeValues.length > 1) addFinding('文件头含有重复的 DSH-ASSIGNEES 元数据。', true);
+  const visibleAssignees = splitList(assigneeValues[0] || '');
+  const metadataAssignees = splitList(metadataAssigneeValues[0] || '');
+  if (assigneeValues.length && metadataAssigneeValues.length
+    && visibleAssignees.map(normalized).sort().join('|')
+      !== metadataAssignees.map(normalized).sort().join('|')) {
+    addFinding('Assignee(s) 字段与 DSH-ASSIGNEES 元数据冲突。', true);
+  }
+  const assigneeList = unique(assigneeValues.length ? visibleAssignees : metadataAssignees);
+  const assignee = assigneeList.length ? assigneeList.join(', ') : '未记录';
+
+  const visibleBlockedValues = visibleValues(outside, 'Blocked\\s+by');
+  const metadataBlockedValues = metadataValues(raw, 'DSH-BLOCKED-BY');
+  const visibleBlocked = blockedFieldValues(visibleBlockedValues);
+  const metadataBlocked = blockedFieldValues(metadataBlockedValues);
+  if (visibleBlocked.conflict) addFinding('文件含有互相矛盾的 Blocked by 字段。', true);
+  if (metadataBlockedValues.length > 1) addFinding('文件头含有重复的 DSH-BLOCKED-BY 元数据。', true);
+  if (visibleBlockedValues.length && metadataBlockedValues.length
+    && !sameBlockedValues(visibleBlocked, metadataBlocked)) {
+    addFinding('Blocked by 字段与 DSH-BLOCKED-BY 元数据冲突。', true);
+  }
+  const selectedBlocked = visibleBlockedValues.length ? visibleBlocked : metadataBlocked;
+  const blockedSourceConflict = visibleBlocked.conflict || metadataBlocked.conflict
+    || metadataBlockedValues.length > 1
+    || (visibleBlockedValues.length && metadataBlockedValues.length
+      && !sameBlockedValues(visibleBlocked, metadataBlocked));
+  const blockedBy = blockedSourceConflict || selectedBlocked.invalid.length ? [] : selectedBlocked.values;
+  if (selectedBlocked.invalid.length) {
+    addFinding(`Blocked by 含有无法识别的票号：${selectedBlocked.invalid.join(', ')}。`, true);
+  }
+  if (kind !== 'ticket' && blockedBy.length) {
+    addFinding('规格或探索地图文件含有票据 Blocked by 字段。', true);
+  }
+  if (kind === 'ticket') {
+    if (duplicateTicketNumber) addFinding(`票号 ${ticketNumber} 在同一目录中重复。`, true);
+    const knownNumbers = new Set(ticketNumbers);
+    for (const number of blockedBy) {
+      if (number === ticketNumber) addFinding(`Blocked by 引用了自身票号 ${number}。`, true);
+      else if (knownNumbers.has(`duplicate:${number}`)) addFinding(`Blocked by 引用了重复票号 ${number}。`, true);
+      else if (!knownNumbers.has(number)) addFinding(`Blocked by 引用了不存在或无法确认的同目录票号 ${number}。`, true);
+    }
+  }
+
+  let ownershipConfirmed = kind === 'ticket' && !!parentKind && !parentConflict;
+  if (parentValues.length > 1) {
+    const normalizeParent = (value) => /^\d+$/.test(value.trim())
+      ? value.trim().padStart(2, '0')
+      : normalized(value);
+    const conflictingParents = unique(parentValues.map(normalizeParent)).length > 1;
+    addFinding(conflictingParents
+      ? '显式父级元数据重复且互相冲突。'
+      : '文件含有重复的显式父级元数据。', conflictingParents);
+    if (conflictingParents) ownershipConfirmed = false;
+  }
+  if (kind === 'ticket') {
+    if (parentConflict) {
+      addFinding('票据所在目录缺少唯一的 spec.md / map.md 父对象。', true);
+      ownershipConfirmed = false;
+    }
+    const explicitParent = parentValues[0]?.trim() || '';
+    if (explicitParent) {
+      if (/^\d+$/.test(explicitParent)) {
+        // The local adapter has no numeric identity for spec.md / map.md; keep this
+        // tracker key opaque and let the unique directory path remain authoritative.
+      } else {
+        const normalizedParent = normalized(explicitParent);
+        const matchesDirectoryParent = parentKind
+          && [parentKind, featureName, `${featureName}/${parentKind}.md`]
+            .some((value) => normalized(value) === normalizedParent);
+        if (!matchesDirectoryParent) {
+          if (!explicitParentTypeMismatch) {
+            addFinding('显式父级元数据无法与当前目录归属安全对应。', true);
+          }
+          ownershipConfirmed = false;
+        }
+      }
+    } else if (parentValues.length && parentKind) {
+      addFinding('显式父级元数据为空，但票据路径位于父对象目录中。', true);
+      ownershipConfirmed = false;
+    }
+  }
+
+  const description = descriptionFrom(outside);
+  if (!description) addFinding('未找到可显示的简短描述。');
+
+  let typeLabel;
+  if (kind === 'spec') typeLabel = '规格';
+  else if (kind === 'map') typeLabel = '探索地图';
+  else if (ticketType === 'task') typeLabel = '实施任务票';
+  else if (['research', 'prototype', 'grilling'].includes(ticketType)) typeLabel = '探索决策票';
+  else typeLabel = '未分类票据';
+
+  return {
+    kind,
+    typeLabel,
+    ticketType: ticketType || null,
+    typeIssue,
+    title,
+    description: description || '未提供简短描述。',
+    status,
+    statusSource,
+    assignee,
+    blockedBy,
+    labels,
+    relativePath,
+    parentKind,
+    ownershipConfirmed,
+    recognition: conflicts.length ? '格式冲突' : (findings.length ? '部分识别' : '已识别'),
+    findings,
+  };
+}
+
+export function parseTicketNumber(fileName) {
+  const match = /^(\d{2,})-.+\.md$/i.exec(fileName);
+  return match ? match[1].padStart(2, '0') : null;
+}

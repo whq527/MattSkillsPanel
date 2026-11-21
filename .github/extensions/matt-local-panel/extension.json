@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "initialization": "module",
+  "canvases": [
+    {
+      "id": "matt-local-panel",
+      "displayName": "Matt Local Markdown",
+      "description": "按当前会话工作目录下 .scratch 规则只读加载 Matt Markdown；规则不可用时可手动选择目录。"
+    }
+  ]
+}

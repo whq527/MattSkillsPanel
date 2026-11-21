@@ -1,0 +1,856 @@
+import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
+
+const directoryOpenButton = document.getElementById('directory-open');
+const directoryName = document.getElementById('directory-name');
+const directoryMenuToggle = document.getElementById('directory-menu-toggle');
+const directoryMenu = document.getElementById('directory-menu');
+const manualRootButton = document.getElementById('manual-root');
+const initializeButton = document.getElementById('initialize-project');
+const refreshButton = document.getElementById('refresh-workspace');
+const requirementButton = document.getElementById('new-requirement');
+const bugButton = document.getElementById('new-bug');
+const entryChooser = document.getElementById('entry-chooser');
+const closeEntryChooserButton = document.getElementById('close-entry-chooser');
+const pathDialog = document.getElementById('path-dialog');
+const rootForm = document.getElementById('root-form');
+const rootInput = document.getElementById('root-path');
+const confirmButton = document.getElementById('confirm-root');
+const closePathDialogButton = document.getElementById('close-path-dialog');
+const cancelRootButton = document.getElementById('cancel-root');
+const notice = document.getElementById('notice');
+const workspaceView = document.getElementById('workspace-view');
+const snapshotStale = document.getElementById('snapshot-stale');
+const objectList = document.getElementById('object-list');
+const readErrors = document.getElementById('read-errors');
+const listSummary = document.getElementById('list-summary');
+const preview = document.getElementById('preview');
+
+let snapshot = null;
+const collapsedParents = new Set();
+let selectedId = null;
+let previewRequest = 0;
+let busy = false;
+let directoryMenuTrigger = null;
+let entryChooserOpen = false;
+
+function setNotice(message, isError = false) {
+  notice.textContent = message;
+  notice.classList.toggle('error', isError);
+}
+
+function workspaceLabel(root) {
+  const parts = String(root || '').split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) || root || '选择目录';
+}
+
+function updateDirectoryButton(nextSnapshot = snapshot) {
+  const root = nextSnapshot?.root;
+  if (!root) {
+    directoryName.textContent = '选择目录';
+    directoryOpenButton.title = '选择或打开项目目录';
+    directoryOpenButton.setAttribute('aria-label', '选择项目目录');
+    directoryOpenButton.setAttribute('aria-haspopup', 'true');
+    directoryOpenButton.setAttribute('aria-expanded', String(
+      !directoryMenu.hidden && directoryMenuTrigger === directoryOpenButton,
+    ));
+    refreshButton.disabled = true;
+    refreshButton.title = '请先选择项目目录';
+    return;
+  }
+  const label = workspaceLabel(root);
+  directoryName.textContent = label;
+  directoryOpenButton.title = `打开已选项目目录：${root}`;
+  directoryOpenButton.setAttribute('aria-label', `在文件管理器中打开项目目录：${label}`);
+  directoryOpenButton.removeAttribute('aria-haspopup');
+  directoryOpenButton.removeAttribute('aria-expanded');
+  refreshButton.disabled = false;
+  refreshButton.title = `重新扫描当前选中目录：${root}`;
+}
+
+function closeDirectoryMenu(restoreFocus = false) {
+  if (directoryMenu.hidden) return;
+  directoryMenu.hidden = true;
+  directoryMenuToggle.setAttribute('aria-expanded', 'false');
+  directoryOpenButton.setAttribute(
+    'aria-expanded',
+    String(!snapshot?.root && !directoryMenu.hidden && directoryMenuTrigger === directoryOpenButton),
+  );
+  if (restoreFocus) (directoryMenuTrigger || directoryOpenButton).focus();
+  directoryMenuTrigger = null;
+}
+
+function toggleDirectoryMenu(trigger) {
+  if (!directoryMenu.hidden && directoryMenuTrigger === trigger) {
+    closeDirectoryMenu(true);
+    return;
+  }
+  closeEntryChooser(false);
+  directoryMenuTrigger = trigger;
+  directoryMenu.hidden = false;
+  directoryMenuToggle.setAttribute('aria-expanded', 'true');
+  if (!snapshot?.root && trigger === directoryOpenButton) {
+    directoryOpenButton.setAttribute('aria-expanded', 'true');
+  }
+  manualRootButton.focus();
+}
+
+function closeEntryChooser(restoreFocus = false) {
+  if (!entryChooserOpen) return;
+  entryChooser.hidden = true;
+  entryChooserOpen = false;
+  requirementButton.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) requirementButton.focus();
+}
+
+async function postJson(endpoint, value) {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    mode: 'same-origin',
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(value),
+  });
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error('本地面板返回了无法识别的响应。');
+  }
+  if (!response.ok) throw new Error(result.error || `本地面板请求失败（${response.status}）。`);
+  return result;
+}
+
+function makeElement(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = String(text);
+  return element;
+}
+
+function currentObjects() {
+  if (!snapshot) return [];
+  return [...snapshot.parents, ...snapshot.tickets];
+}
+
+function findObject(id) {
+  return currentObjects().find((item) => item.id === id) || null;
+}
+
+function addChip(container, className, text) {
+  container.appendChild(makeElement('span', className, text));
+}
+
+function createCard(item, child = false) {
+  const entry = makeElement('article', `object-entry${child ? ' child-entry' : ''}`);
+  const button = makeElement('button', `object-card${child ? ' child-card' : ''}`);
+  button.type = 'button';
+  button.dataset.objectId = item.id;
+  button.setAttribute('aria-pressed', String(item.id === selectedId));
+
+  const line = makeElement('span', 'card-line');
+  addChip(line, 'type-chip', item.typeLabel || '未知类型');
+  const recognitionClass = item.recognition === '格式冲突'
+    ? 'recognition-chip conflict'
+    : item.recognition === '已识别' ? 'recognition-chip' : 'recognition-chip partial';
+  addChip(line, recognitionClass, item.recognition || '部分识别');
+  addChip(line, 'status-chip', `Status：${item.status || '未记录'}`);
+  line.appendChild(makeElement('span', 'card-title', item.title || '未命名对象'));
+  button.appendChild(line);
+
+  button.appendChild(makeElement('code', 'card-path', item.relativePath || '路径未知'));
+
+  const facts = makeElement('span', 'card-facts');
+  if (item.ticketType) addChip(facts, 'type-chip', `Type: ${item.ticketType}`);
+  if (item.assignee && item.assignee !== '未记录' && item.assignee !== '未读取') {
+    addChip(facts, 'label-chip', `Assignee: ${item.assignee}`);
+  }
+  if (item.blockedBy?.length) addChip(facts, 'label-chip', `Blocked by: ${item.blockedBy.join(', ')}`);
+  for (const label of (item.labels || []).slice(0, 6)) addChip(facts, 'label-chip', `Label: ${label}`);
+  if (facts.childNodes.length) button.appendChild(facts);
+  entry.appendChild(button);
+
+  if (item.findings?.length) {
+    const list = makeElement('ul', 'findings');
+    for (const finding of item.findings) list.appendChild(makeElement('li', '', finding));
+    entry.appendChild(list);
+  }
+  return entry;
+}
+
+function renderErrors() {
+  readErrors.replaceChildren();
+  const errors = snapshot?.errors || [];
+  for (const item of errors) {
+    const row = makeElement('div', 'read-error');
+    row.setAttribute('role', 'alert');
+    row.appendChild(makeElement('code', 'path', item.relativePath || '.scratch'));
+    row.appendChild(makeElement('span', '', item.reason || '读取失败。'));
+    readErrors.appendChild(row);
+  }
+}
+
+function renderList() {
+  objectList.replaceChildren();
+  if (!snapshot) return;
+
+  const ticketsById = new Map(snapshot.tickets.map((item) => [item.id, item]));
+  for (const parent of snapshot.parents) {
+    const children = (parent.childIds || []).map((id) => ticketsById.get(id)).filter(Boolean);
+    const collapsed = collapsedParents.has(parent.id);
+    const group = makeElement('section', 'object-group');
+    const heading = makeElement('div', 'object-group-heading');
+    heading.appendChild(makeElement('h3', '', parent.typeLabel || '父对象'));
+    const childCount = (parent.childIds || []).length;
+    const countLabel = parent.virtual
+      ? `${childCount} 张归属未确定票据`
+      : parent.kind === 'spec' ? `${childCount} 张实施票`
+        : parent.kind === 'map' ? `${childCount} 张决策票` : `${childCount} 张目录内票据`;
+    heading.appendChild(makeElement('p', '', countLabel));
+    if (children.length) {
+      const collapseButton = makeElement('button', 'collapse-button', collapsed ? '展开子票' : '收起子票');
+      collapseButton.type = 'button';
+      collapseButton.setAttribute('aria-expanded', String(!collapsed));
+      collapseButton.setAttribute('aria-controls', `children-${parent.id}`);
+      collapseButton.dataset.collapseParent = parent.id;
+      heading.appendChild(collapseButton);
+    }
+    group.appendChild(heading);
+    group.appendChild(createCard(parent));
+
+    if (children.length) {
+      const childList = makeElement('div', 'child-list');
+      childList.id = `children-${parent.id}`;
+      childList.hidden = collapsed;
+      childList.setAttribute('aria-label', `${parent.title} 的目录内票据`);
+      for (const child of children) childList.appendChild(createCard(child, true));
+      group.appendChild(childList);
+    }
+    objectList.appendChild(group);
+  }
+
+  if (snapshot.unowned.length) {
+    const section = makeElement('section', 'unowned-section');
+    section.appendChild(makeElement('h3', '', '归属不明确的票据候选'));
+    section.appendChild(makeElement('p', '', '保留路径、原因和可读预览；不猜测父级。'));
+    for (const item of snapshot.unowned) section.appendChild(createCard(item, true));
+    objectList.appendChild(section);
+  }
+
+  const visibleCount = snapshot.parents.length + snapshot.tickets.length;
+  if (visibleCount === 0 && snapshot.errors.length) {
+    objectList.appendChild(makeElement('p', 'empty-note', '无法完整读取约定目录；上方错误不是空项目状态。'));
+  } else if (visibleCount === 0) {
+    const message = snapshot.scratchPresent
+      ? '约定目录中没有可识别的规格、探索地图或票据。可识别文件位置：.scratch/<feature>/spec.md、map.md 与 issues/*.md。'
+      : '你已手动选择的目录没有 .scratch 约定目录；当前没有可识别的本地对象。面板不会创建目录或文件。';
+    objectList.appendChild(makeElement('p', 'empty-note', message));
+  }
+
+  listSummary.textContent = `${snapshot.parents.length} 个父对象 · ${snapshot.tickets.length} 张目录内票据`
+    + (snapshot.errors.length ? ` · ${snapshot.errors.length} 项读取错误` : '');
+}
+
+function renderSnapshot(nextSnapshot) {
+  snapshot = nextSnapshot;
+  workspaceView.hidden = !snapshot?.root;
+  updateDirectoryButton(snapshot);
+  if (!snapshot?.root) {
+    collapsedParents.clear();
+    snapshotStale.hidden = true;
+    snapshotStale.textContent = '';
+    return;
+  }
+
+  snapshotStale.hidden = true;
+  snapshotStale.textContent = '';
+  rootInput.value = snapshot.root;
+  renderErrors();
+  renderList();
+
+  if (selectedId && !findObject(selectedId)) {
+    showUnavailable(selectedPreviewRecord, '所选对象已不在最新扫描结果中；没有显示缓存正文。可再次刷新检查它是否已移回。');
+  } else if (selectedId) {
+    const buttons = objectList.querySelectorAll('[data-object-id]');
+    for (const button of buttons) {
+      button.setAttribute('aria-pressed', String(button.dataset.objectId === selectedId));
+    }
+  } else {
+    preview.replaceChildren(makeElement('p', 'empty-note', '选择一张卡片以只读读取并预览对应文件。'));
+  }
+}
+
+let selectedPreviewRecord = null;
+
+function renderInline(parent, source) {
+  const text = String(source);
+  const token = /(`[^`]*`|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\))/g;
+  let lastIndex = 0;
+  for (const match of text.matchAll(token)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) parent.appendChild(document.createTextNode(text.slice(lastIndex, index)));
+    const raw = match[0];
+    if (raw.startsWith('`')) {
+      parent.appendChild(makeElement('code', '', raw.slice(1, -1)));
+    } else if (raw.startsWith('**') || raw.startsWith('__')) {
+      parent.appendChild(makeElement('strong', '', raw.slice(2, -2)));
+    } else if (raw.startsWith('*') || raw.startsWith('_')) {
+      parent.appendChild(makeElement('em', '', raw.slice(1, -1)));
+    } else {
+      const linkText = match[2];
+      const destination = match[3];
+      let safeUrl = null;
+      try {
+        const parsed = new URL(destination);
+        if (['http:', 'https:', 'mailto:'].includes(parsed.protocol)) safeUrl = parsed.href;
+      } catch {
+        safeUrl = null;
+      }
+      if (safeUrl) {
+        const link = makeElement('a', '', linkText);
+        link.href = safeUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        parent.appendChild(link);
+      } else {
+        parent.appendChild(document.createTextNode(raw));
+      }
+    }
+    lastIndex = index + raw.length;
+  }
+  if (lastIndex < text.length) parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+}
+
+function renderMarkdown(host, markdown) {
+  host.replaceChildren();
+  const lines = String(markdown).split(/\r?\n/);
+  let index = 0;
+  let paragraph = [];
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const block = document.createElement('p');
+    renderInline(block, paragraph.join(' '));
+    host.appendChild(block);
+    paragraph = [];
+  };
+  const isBlockStart = (line) => /^(?:#{1,6}[ \t]+|```|~~~|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+|\|.*\|[ \t]*$|(?:[-*_][ \t]*){3,}$)/.test(line.trim());
+  const tableCells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushParagraph();
+      index += 1;
+      continue;
+    }
+
+    const fence = /^(```|~~~)(.*)$/.exec(trimmed);
+    if (fence) {
+      flushParagraph();
+      const marker = fence[1];
+      const codeLines = [];
+      index += 1;
+      while (index < lines.length && !lines[index].trim().startsWith(marker)) {
+        codeLines.push(lines[index]);
+        index += 1;
+      }
+      if (index < lines.length) index += 1;
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = codeLines.join('\n');
+      pre.appendChild(code);
+      host.appendChild(pre);
+      continue;
+    }
+
+    const heading = /^(#{1,6})[ \t]+(.+)$/.exec(trimmed);
+    if (heading) {
+      flushParagraph();
+      const element = document.createElement(`h${heading[1].length}`);
+      renderInline(element, heading[2]);
+      host.appendChild(element);
+      index += 1;
+      continue;
+    }
+
+    if (/^(?:[-*_][ \t]*){3,}$/.test(trimmed)) {
+      flushParagraph();
+      host.appendChild(document.createElement('hr'));
+      index += 1;
+      continue;
+    }
+
+    if (/^\|.*\|[ \t]*$/.test(trimmed) && index + 1 < lines.length
+      && /^\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?$/.test(lines[index + 1].trim())) {
+      flushParagraph();
+      const headers = tableCells(trimmed);
+      const table = document.createElement('table');
+      const head = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      for (const value of headers) {
+        const cell = document.createElement('th');
+        renderInline(cell, value);
+        headRow.appendChild(cell);
+      }
+      head.appendChild(headRow);
+      table.appendChild(head);
+      index += 2;
+      const body = document.createElement('tbody');
+      while (index < lines.length && /^\|.*\|[ \t]*$/.test(lines[index].trim())) {
+        const row = document.createElement('tr');
+        for (const value of tableCells(lines[index])) {
+          const cell = document.createElement('td');
+          renderInline(cell, value);
+          row.appendChild(cell);
+        }
+        body.appendChild(row);
+        index += 1;
+      }
+      table.appendChild(body);
+      host.appendChild(table);
+      continue;
+    }
+
+    if (/^>[ \t]?/.test(trimmed)) {
+      flushParagraph();
+      const quote = document.createElement('blockquote');
+      const content = [];
+      while (index < lines.length && /^>[ \t]?/.test(lines[index].trim())) {
+        content.push(lines[index].trim().replace(/^>[ \t]?/, ''));
+        index += 1;
+      }
+      const block = document.createElement('p');
+      renderInline(block, content.join(' '));
+      quote.appendChild(block);
+      host.appendChild(quote);
+      continue;
+    }
+
+    const unordered = /^([-*+])[ \t]+(.+)$/.exec(trimmed);
+    const ordered = /^\d+[.)][ \t]+(.+)$/.exec(trimmed);
+    if (unordered || ordered) {
+      flushParagraph();
+      const list = document.createElement(ordered ? 'ol' : 'ul');
+      while (index < lines.length) {
+        const current = lines[index].trim();
+        const itemMatch = ordered
+          ? /^\d+[.)][ \t]+(.+)$/.exec(current)
+          : /^[-*+][ \t]+(.+)$/.exec(current);
+        if (!itemMatch) break;
+        const item = document.createElement('li');
+        renderInline(item, itemMatch[2] || itemMatch[1]);
+        list.appendChild(item);
+        index += 1;
+      }
+      host.appendChild(list);
+      continue;
+    }
+
+    if (paragraph.length && isBlockStart(trimmed)) flushParagraph();
+    paragraph.push(trimmed);
+    index += 1;
+  }
+  flushParagraph();
+}
+
+function showUnavailable(item, message) {
+  preview.replaceChildren();
+  if (item) {
+    preview.appendChild(makeElement('h3', 'preview-title', item.title || '对象不可用'));
+    preview.appendChild(makeElement('code', 'card-path', item.relativePath || '路径未知'));
+  }
+  const warning = makeElement('p', 'preview-unavailable', message);
+  warning.setAttribute('role', 'alert');
+  preview.appendChild(warning);
+}
+
+function markSnapshotStale(message) {
+  snapshotStale.hidden = false;
+  snapshotStale.textContent = message;
+  for (const button of objectList.querySelectorAll('[data-object-id]')) button.disabled = true;
+  showUnavailable(selectedPreviewRecord, '刷新失败；当前文件内容不可确认，已隐藏旧预览。请修复原因后再次刷新。');
+}
+
+function renderPreview(item, markdown) {
+  preview.replaceChildren();
+  const heading = makeElement('h3', 'preview-title', item.title || '未命名对象');
+  preview.appendChild(heading);
+  preview.appendChild(makeElement('code', 'card-path', item.relativePath || '路径未知'));
+
+  const fields = document.createElement('dl');
+  fields.className = 'preview-meta';
+  const values = [
+    ['类型', item.typeLabel || '未知类型'],
+    ['识别状态', item.recognition || '部分识别'],
+    ['Status', item.status || '未记录'],
+    ['Status 来源', item.statusSource || '未记录'],
+    ['Assignee', item.assignee || '未记录'],
+    ['Blocked by', item.blockedBy?.length ? item.blockedBy.join(', ') : '未记录'],
+    ['Label', item.labels?.length ? item.labels.join(', ') : '未记录'],
+  ];
+  for (const [label, value] of values) {
+    fields.appendChild(makeElement('dt', '', label));
+    fields.appendChild(makeElement('dd', '', value));
+  }
+  preview.appendChild(fields);
+
+  if (item.findings?.length) {
+    const headingFindings = makeElement('h4', '', '识别说明');
+    preview.appendChild(headingFindings);
+    const list = document.createElement('ul');
+    list.className = 'findings';
+    for (const finding of item.findings) list.appendChild(makeElement('li', '', finding));
+    preview.appendChild(list);
+  }
+
+  const body = makeElement('div', 'markdown-body');
+  renderMarkdown(body, markdown);
+  preview.appendChild(body);
+}
+
+async function loadPreview(id) {
+  selectedId = id;
+  selectedPreviewRecord = findObject(id);
+  renderList();
+  const requestId = ++previewRequest;
+  if (selectedPreviewRecord?.virtual) {
+    preview.replaceChildren(
+      makeElement('h3', 'preview-title', selectedPreviewRecord.title || '未知父级'),
+      makeElement('code', 'card-path', selectedPreviewRecord.relativePath || '路径未知'),
+      makeElement('p', 'preview-unavailable', '该父级由面板合成，无对应文件。'),
+      makeElement('p', 'empty-note', selectedPreviewRecord.virtualReason || '票据无法对应到可读取的父文件。'),
+    );
+    setNotice('所选父级由面板合成，无对应文件。');
+    return true;
+  }
+  preview.replaceChildren(makeElement('p', 'empty-note', '正在只读读取文件…'));
+  try {
+    const result = await postJson('/api/read', { id });
+    if (requestId !== previewRequest || selectedId !== id) return false;
+    if (result.object) {
+      selectedPreviewRecord = result.object;
+      const index = snapshot.parents.findIndex((item) => item.id === id);
+      if (index >= 0) snapshot.parents[index] = { ...snapshot.parents[index], ...result.object };
+      const ticketIndex = snapshot.tickets.findIndex((item) => item.id === id);
+      if (ticketIndex >= 0) {
+        snapshot.tickets[ticketIndex] = { ...snapshot.tickets[ticketIndex], ...result.object };
+      }
+      const unownedIndex = snapshot.unowned.findIndex((item) => item.id === id);
+      if (unownedIndex >= 0) {
+        snapshot.unowned[unownedIndex] = { ...snapshot.unowned[unownedIndex], ...result.object };
+      }
+      renderList();
+    }
+    if (result.unavailable) {
+      showUnavailable(result.object || selectedPreviewRecord, result.message || '当前文件不可读取。');
+      return false;
+    }
+    renderPreview(result.object, result.markdown);
+    setNotice(`已只读预览：${result.object.relativePath}`);
+    return true;
+  } catch (error) {
+    if (requestId !== previewRequest) return false;
+    showUnavailable(selectedPreviewRecord, error.message);
+    setNotice(error.message, true);
+    return false;
+  }
+}
+
+async function withBusy(buttons, operation) {
+  if (busy) return;
+  busy = true;
+  const controls = [...new Set(buttons.filter(Boolean))];
+  const previousDisabled = controls.map((button) => button.disabled);
+  for (const button of controls) button.disabled = true;
+  try {
+    await operation();
+  } finally {
+    busy = false;
+    controls.forEach((button, index) => {
+      button.disabled = previousDisabled[index];
+    });
+    updateDirectoryButton();
+  }
+}
+
+function showPathDialog() {
+  closeDirectoryMenu(false);
+  closeEntryChooser(false);
+  if (!pathDialog.open) pathDialog.showModal();
+  rootInput.focus();
+}
+
+async function copyPrompt(kind, label) {
+  try {
+    if (!snapshotStale.hidden) {
+      throw new Error('当前目录刷新失败，无法确认工作区状态；请修复原因后刷新或重新选择目录，再复制提示词。');
+    }
+    const text = buildCopyPrompt(kind, snapshot?.root);
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      throw new Error('此 Canvas 宿主未提供剪贴板写入能力；提示词未复制。');
+    }
+    await navigator.clipboard.writeText(text);
+    setNotice(`已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`);
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+async function openSelectedDirectory() {
+  if (busy) return;
+  if (!snapshot?.root) {
+    toggleDirectoryMenu(directoryOpenButton);
+    return;
+  }
+  closeDirectoryMenu(false);
+  await withBusy([
+    directoryOpenButton,
+    directoryMenuToggle,
+    refreshButton,
+    manualRootButton,
+    initializeButton,
+    requirementButton,
+    bugButton,
+  ], async () => {
+    setNotice('正在请求 Windows 文件资源管理器打开当前已选目录。');
+    try {
+      const result = await postJson('/api/open-workspace', {});
+      setNotice(`${result.message} ${result.root}`);
+    } catch (error) {
+      setNotice(error.message, true);
+    }
+  });
+}
+
+async function refreshWorkspace() {
+  if (busy) return;
+  if (!snapshot?.root) {
+    setNotice('请先选择或自动识别当前工作区目录。', true);
+    return;
+  }
+  previewRequest += 1;
+  for (const button of objectList.querySelectorAll('[data-object-id]')) button.disabled = true;
+  preview.replaceChildren(makeElement('p', 'empty-note', '正在重新扫描目录…'));
+  setNotice('正在重新扫描当前选中目录；这不是后台实时监控。');
+
+  closeDirectoryMenu(false);
+  refreshButton.classList.add('is-refreshing');
+  try {
+    await withBusy([
+      refreshButton,
+      directoryOpenButton,
+      directoryMenuToggle,
+      manualRootButton,
+      initializeButton,
+      requirementButton,
+      bugButton,
+    ], async () => {
+      try {
+        const result = await postJson('/api/refresh', {});
+        renderSnapshot(result);
+        if (selectedId && findObject(selectedId)) {
+          const previewCurrent = await loadPreview(selectedId);
+          if (!previewCurrent) return;
+          setNotice(result.errors.length
+            ? '已刷新并重新读取所选文件；其他目录项仍有读取错误，请查看错误列表。'
+            : '已刷新目录并重新读取所选文件。');
+        } else if (selectedId) {
+          setNotice('目录已刷新；所选对象已不可用，保留其导航位置且未显示旧正文。', true);
+        } else {
+          setNotice(result.errors.length
+            ? '目录已刷新，但扫描存在读取错误；请查看错误列表。'
+            : '目录已重新扫描。');
+        }
+      } catch (error) {
+        markSnapshotStale(error.message);
+        setNotice(error.message, true);
+      }
+    });
+  } finally {
+    refreshButton.classList.remove('is-refreshing');
+  }
+}
+
+rootForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const enteredRoot = rootInput.value;
+  if (!enteredRoot.trim()) {
+    setNotice('请先输入项目目录的本地绝对路径。', true);
+    rootInput.focus();
+    return;
+  }
+  if (pathDialog.open) pathDialog.close();
+  selectedId = null;
+  selectedPreviewRecord = null;
+  previewRequest += 1;
+  snapshot = null;
+  collapsedParents.clear();
+  workspaceView.hidden = true;
+  updateDirectoryButton(null);
+  preview.replaceChildren(makeElement('p', 'empty-note', '等待手动确认的目录…'));
+  setNotice('正在检查你手动输入的目录；不会推测工作区路径。');
+  void withBusy([
+    confirmButton,
+    cancelRootButton,
+    closePathDialogButton,
+    directoryOpenButton,
+    directoryMenuToggle,
+    refreshButton,
+    manualRootButton,
+    initializeButton,
+    requirementButton,
+    bugButton,
+  ], async () => {
+    try {
+      const result = await postJson('/api/select-root', { root: enteredRoot });
+      renderSnapshot(result);
+      setNotice(result.errors.length
+        ? '目录已确认；扫描存在读取错误，请查看错误列表。'
+        : '目录已由你手动确认并只读扫描。');
+    } catch (error) {
+      renderSnapshot(null);
+      setNotice(error.message, true);
+    }
+  });
+});
+
+directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
+directoryMenuToggle.addEventListener('click', () => toggleDirectoryMenu(directoryMenuToggle));
+manualRootButton.addEventListener('click', () => showPathDialog());
+initializeButton.addEventListener('click', () => {
+  closeDirectoryMenu(true);
+  void copyPrompt('setupRun', '初始化');
+});
+refreshButton.addEventListener('click', () => void refreshWorkspace());
+bugButton.addEventListener('click', () => void copyPrompt('newBugWayfinder', '新增 Bug'));
+
+requirementButton.addEventListener('click', () => {
+  if (entryChooserOpen) {
+    closeEntryChooser(true);
+    return;
+  }
+  closeDirectoryMenu(false);
+  entryChooser.hidden = false;
+  entryChooserOpen = true;
+  requirementButton.setAttribute('aria-expanded', 'true');
+  entryChooser.querySelector('[data-copy-prompt]').focus();
+});
+
+closeEntryChooserButton.addEventListener('click', () => closeEntryChooser(true));
+entryChooser.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-copy-prompt]');
+  if (!button || !entryChooser.contains(button)) return;
+  const kind = button.dataset.copyPrompt;
+  const label = kind === 'newWayfinder' ? '探索地图' : '实施地图';
+  closeEntryChooser(true);
+  void copyPrompt(kind, label);
+});
+
+for (const [kind, copy] of Object.entries({
+  newWayfinder: ENTRY_CARD_COPY.explore,
+  newSpec: ENTRY_CARD_COPY.implementation,
+})) {
+  const card = entryChooser.querySelector(`[data-copy-prompt="${kind}"]`);
+  if (!card) continue;
+  card.querySelector('.entry-card-kicker').textContent = copy.title;
+  card.querySelector('strong').textContent = copy.state;
+  card.querySelector('[data-entry-description]').textContent = copy.body;
+}
+
+closePathDialogButton.addEventListener('click', () => pathDialog.close());
+cancelRootButton.addEventListener('click', () => pathDialog.close());
+pathDialog.addEventListener('click', (event) => {
+  if (event.target === pathDialog) pathDialog.close();
+});
+
+document.addEventListener('pointerdown', (event) => {
+  const target = event.target;
+  if (!directoryMenu.hidden
+    && !directoryMenu.contains(target)
+    && !directoryOpenButton.contains(target)
+    && !directoryMenuToggle.contains(target)) {
+    closeDirectoryMenu(false);
+  }
+  if (entryChooserOpen
+    && !entryChooser.contains(target)
+    && !requirementButton.contains(target)) {
+    closeEntryChooser(false);
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    if (entryChooserOpen) {
+      event.preventDefault();
+      closeEntryChooser(true);
+    } else if (!directoryMenu.hidden) {
+      event.preventDefault();
+      closeDirectoryMenu(true);
+    }
+    return;
+  }
+  if (!entryChooserOpen || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+  const cards = [...entryChooser.querySelectorAll('[data-copy-prompt]')];
+  if (!cards.length) return;
+  const current = cards.indexOf(document.activeElement);
+  const step = event.key === 'ArrowDown' ? 1 : -1;
+  const next = (current + step + cards.length) % cards.length;
+  event.preventDefault();
+  cards[next].focus();
+});
+
+objectList.addEventListener('click', (event) => {
+  const collapseButton = event.target.closest('[data-collapse-parent]');
+  if (collapseButton && objectList.contains(collapseButton)) {
+    const parentId = collapseButton.dataset.collapseParent;
+    if (collapsedParents.has(parentId)) collapsedParents.delete(parentId);
+    else collapsedParents.add(parentId);
+    renderList();
+    const focusedButton = [...objectList.querySelectorAll('[data-collapse-parent]')]
+      .find((button) => button.dataset.collapseParent === parentId);
+    focusedButton?.focus();
+    return;
+  }
+
+  const button = event.target.closest('[data-object-id]');
+  if (!button || !objectList.contains(button) || button.disabled) return;
+  void loadPreview(button.dataset.objectId);
+});
+
+function updateCopyCardHeading() {
+  const heading = document.getElementById('entry-chooser-title');
+  if (heading) heading.textContent = ENTRY_CARD_COPY.title;
+}
+updateCopyCardHeading();
+
+async function restoreSessionState() {
+  try {
+    const response = await fetch('/api/session', {
+      method: 'GET',
+      mode: 'same-origin',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+    });
+    if (!response.ok) throw new Error(`本地面板状态读取失败（${response.status}）。`);
+    const restored = await response.json();
+    if (restored.root) {
+      renderSnapshot(restored);
+      setNotice(restored.workspaceSource === 'automatic'
+        ? (restored.errors.length
+          ? '已按当前会话工作目录下的 .scratch 规则自动只读加载；扫描存在读取错误，请查看错误列表。'
+          : '已按当前会话工作目录下的 .scratch 规则自动只读加载。')
+        : (restored.errors.length
+          ? '显示此 Canvas 实例中人工选择的只读扫描；扫描存在读取错误，请查看错误列表。'
+          : '显示此 Canvas 实例中人工选择的只读扫描；如需更换目录，请手动重新确认。'));
+    } else {
+      setNotice(restored.workspaceMessage || '请手动选择并确认目录，包括空项目。');
+    }
+  } catch (error) {
+    setNotice(error.message, true);
+  }
+}
+
+void restoreSessionState();

@@ -1,0 +1,829 @@
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseMattMarkdown, parseTicketNumber } from './markdown.mjs';
+
+const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
+const MAX_MARKDOWN_BYTES = 1024 * 1024;
+const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 16 * 1024;
+const MAX_FEATURES = 500;
+const MAX_TICKETS = 5000;
+
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function isWithin(parent, candidate) {
+  const relative = path.relative(parent, candidate);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function toRelativePath(root, absolute) {
+  return path.relative(root, absolute).split(path.sep).join('/');
+}
+
+function unique(values) {
+  return [...new Set(values)];
+}
+
+function publicObject(record) {
+  const keys = [
+    'id', 'relativePath', 'kind', 'typeLabel', 'ticketType', 'title', 'description',
+    'status', 'statusSource', 'assignee', 'blockedBy', 'labels', 'parentKind', 'parentId',
+    'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'readError', 'virtual', 'virtualReason',
+  ];
+  return Object.fromEntries(keys.filter((key) => key in record).map((key) => [key, record[key]]));
+}
+
+function unreadableObject({ id, relativePath, kind, ticketNumber, parentKind, parentId, parentConflict, reason }) {
+  const typeLabel = kind === 'spec' ? '规格'
+    : kind === 'map' ? '探索地图'
+      : '候选票据';
+  return {
+    id,
+    relativePath,
+    kind,
+    typeLabel,
+    ticketType: null,
+    title: ticketNumber ? `#${ticketNumber}` : relativePath.split('/').at(-1),
+    description: '文件存在，但正文读取失败；未以缓存内容代替当前文件。',
+    status: '未读取',
+    statusSource: '',
+    assignee: '未读取',
+    blockedBy: [],
+    labels: [],
+    parentKind,
+    parentId,
+    ownershipConfirmed: kind === 'ticket' && !!parentKind && !!parentId && !parentConflict,
+    recognition: '部分识别',
+    findings: [reason],
+    readError: reason,
+  };
+}
+
+function finalizeTicketRecord(parsed, context) {
+  const record = { ...parsed, ...context };
+  const findings = [
+    ...record.findings,
+    ...(context.parentIsVirtual && context.virtualReason ? [context.virtualReason] : []),
+    ...(context.validTicketFileName ? [] : ['文件名不符合 NN-slug.md 票号约定。']),
+  ];
+  record.findings = unique(findings);
+  if (!context.validTicketFileName && record.recognition === '已识别') {
+    record.recognition = '部分识别';
+  }
+  return record;
+}
+
+async function validateWorkspaceRoot(input) {
+  const entered = typeof input === 'string' ? input.trim() : '';
+  if (!entered || entered.length > 4096) {
+    throw new RequestError(400, '请输入有效的绝对工作区路径。');
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(entered)
+    || entered.startsWith('\\\\')
+    || entered.startsWith('//')
+    || entered.startsWith('~')) {
+    throw new RequestError(400, '远程 URI、UNC / 设备路径和波浪号路径不接受；请手动输入本地绝对目录。');
+  }
+  if (!path.isAbsolute(entered)) {
+    throw new RequestError(400, '路径必须是当前设备上的绝对目录；相对路径不接受。');
+  }
+
+  const absolute = path.resolve(entered);
+  let info;
+  try {
+    info = await fs.lstat(absolute);
+  } catch (error) {
+    throw new RequestError(400, `目录不可访问：${error.message}`);
+  }
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new RequestError(400, '工作区根必须是可访问的本地目录，不能是符号链接。');
+  }
+
+  let realPath;
+  try {
+    realPath = await fs.realpath(absolute);
+    await fs.access(realPath, fsConstants.R_OK | fsConstants.X_OK);
+  } catch (error) {
+    throw new RequestError(400, `目录不可访问：${error.message}`);
+  }
+  return realPath;
+}
+
+async function readSafeMarkdown(root, scratchRoot, relativePath) {
+  const parts = String(relativePath).split('/');
+  if (!parts.length || parts.some((part) => !part || part === '.' || part === '..')) {
+    throw new Error('拒绝不安全的相对路径。');
+  }
+
+  let current = root;
+  for (let index = 0; index < parts.length; index += 1) {
+    current = path.join(current, parts[index]);
+    if (!isWithin(root, current) || !isWithin(scratchRoot, current)) {
+      throw new Error('目标路径越出已确认工作区的 .scratch 子树。');
+    }
+
+    const info = await fs.lstat(current);
+    if (info.isSymbolicLink()) throw new Error('路径包含符号链接；为避免越界读取已拒绝。');
+    const isLast = index === parts.length - 1;
+    if (isLast) {
+      if (!info.isFile()) throw new Error('目标不再是普通 Markdown 文件。');
+      if (info.size > MAX_MARKDOWN_BYTES) throw new Error('文件超过 1 MiB 读取上限，未读取正文。');
+    } else if (!info.isDirectory()) {
+      throw new Error('路径中的目录已不可用。');
+    }
+  }
+
+  const realPath = await fs.realpath(current);
+  if (!isWithin(root, realPath) || !isWithin(scratchRoot, realPath)) {
+    throw new Error('真实文件路径越出已确认工作区的 .scratch 子树。');
+  }
+  return fs.readFile(realPath, 'utf8');
+}
+
+async function readCandidate(root, scratchRoot, absolutePath, remainingBudget = MAX_TOTAL_SCAN_BYTES) {
+  const info = await fs.lstat(absolutePath);
+  if (info.size > MAX_MARKDOWN_BYTES) throw new Error('文件超过 1 MiB 读取上限，未读取正文。');
+  if (info.size > remainingBudget) throw new Error('本轮扫描已达到 32 MiB 读取上限；此文件未读取。');
+  const relativePath = toRelativePath(root, absolutePath);
+  const raw = await readSafeMarkdown(root, scratchRoot, relativePath);
+  const bytes = Buffer.byteLength(raw, 'utf8');
+  if (bytes > remainingBudget) throw new Error('本轮扫描已达到 32 MiB 读取上限；此文件未读取。');
+  return { relativePath, raw, bytes };
+}
+
+function hiddenErrorPath(featureName, name) {
+  return `.scratch/${featureName}/${name}`;
+}
+
+async function scanWorkspace(root) {
+  const result = {
+    root,
+    scratchPresent: false,
+    parents: [],
+    tickets: [],
+    unowned: [],
+    errors: [],
+  };
+  const internals = new Map();
+  const errors = result.errors;
+  const addError = (relativePath, reason) => errors.push({ relativePath, reason });
+
+  const scratchPath = path.join(root, '.scratch');
+  let scratchInfo;
+  try {
+    scratchInfo = await fs.lstat(scratchPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') return { result, internals };
+    addError('.scratch', `无法读取约定目录：${error.message}`);
+    return { result, internals };
+  }
+  if (scratchInfo.isSymbolicLink()) {
+    addError('.scratch', '约定目录是符号链接；为避免越界读取已拒绝。');
+    return { result, internals };
+  }
+  if (!scratchInfo.isDirectory()) {
+    addError('.scratch', '约定路径存在，但不是目录。');
+    return { result, internals };
+  }
+
+  let scratchRoot;
+  try {
+    scratchRoot = await fs.realpath(scratchPath);
+    if (!isWithin(root, scratchRoot)) {
+      addError('.scratch', '约定目录的真实路径越出已确认工作区。');
+      return { result, internals };
+    }
+    await fs.access(scratchRoot, fsConstants.R_OK | fsConstants.X_OK);
+  } catch (error) {
+    addError('.scratch', `无法读取约定目录：${error.message}`);
+    return { result, internals };
+  }
+  result.scratchPresent = true;
+
+  let features;
+  try {
+    features = await fs.readdir(scratchRoot, { withFileTypes: true });
+  } catch (error) {
+    addError('.scratch', `无法列出约定目录：${error.message}`);
+    return { result, internals };
+  }
+  const featureDirs = features.filter((entry) => entry.isDirectory() || entry.isSymbolicLink());
+  if (featureDirs.length > MAX_FEATURES) {
+    addError('.scratch', `目录数量超过 ${MAX_FEATURES} 上限；扫描不完整。`);
+    return { result, internals };
+  }
+
+  let ticketCount = 0;
+  let scannedBytes = 0;
+  for (const featureEntry of featureDirs.sort((a, b) => a.name.localeCompare(b.name))) {
+    const featurePath = path.join(scratchRoot, featureEntry.name);
+    if (featureEntry.isSymbolicLink()) {
+      addError(`.scratch/${featureEntry.name}`, '对象目录是符号链接；为避免越界读取已拒绝。');
+      continue;
+    }
+
+    const candidateParents = [];
+    const parentsByKind = new Map();
+    const parentCheckErrors = new Map();
+    for (const kind of ['spec', 'map']) {
+      const fileName = `${kind}.md`;
+      const absolutePath = path.join(featurePath, fileName);
+      let info;
+      try {
+        info = await fs.lstat(absolutePath);
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          parentCheckErrors.set(kind, error.message);
+          addError(hiddenErrorPath(featureEntry.name, fileName), `无法检查文件：${error.message}`);
+        }
+        continue;
+      }
+      const relativePath = hiddenErrorPath(featureEntry.name, fileName);
+      const id = `parent:${relativePath}`;
+      const context = {
+        id,
+        relativePath,
+        kind,
+        featureName: featureEntry.name,
+        parentKind: null,
+        parentId: null,
+        parentConflict: false,
+      };
+
+      try {
+        if (info.isSymbolicLink()) throw new Error('文件是符号链接；为避免越界读取已拒绝。');
+        if (!info.isFile()) throw new Error('路径存在，但不是普通文件。');
+        const { raw, bytes } = await readCandidate(root, scratchRoot, absolutePath, MAX_TOTAL_SCAN_BYTES - scannedBytes);
+        scannedBytes += bytes;
+        const parsed = parseMattMarkdown({ ...context, markdown: raw });
+        const record = { ...parsed, ...context };
+        candidateParents.push(record);
+        parentsByKind.set(kind, record);
+        internals.set(id, { ...context, ticketNumbers: [] });
+      } catch (error) {
+        const record = unreadableObject({ ...context, reason: error.message });
+        candidateParents.push(record);
+        parentsByKind.set(kind, record);
+        internals.set(id, { ...context, ticketNumbers: [] });
+        addError(relativePath, error.message);
+      }
+    }
+
+    result.parents.push(...candidateParents);
+    const issuesPath = path.join(featurePath, 'issues');
+    let issuesInfo;
+    try {
+      issuesInfo = await fs.lstat(issuesPath);
+    } catch (error) {
+      if (error.code !== 'ENOENT') addError(hiddenErrorPath(featureEntry.name, 'issues'), `无法检查票据目录：${error.message}`);
+      continue;
+    }
+    if (issuesInfo.isSymbolicLink()) {
+      addError(hiddenErrorPath(featureEntry.name, 'issues'), '票据目录是符号链接；为避免越界读取已拒绝。');
+      continue;
+    }
+    if (!issuesInfo.isDirectory()) {
+      addError(hiddenErrorPath(featureEntry.name, 'issues'), 'issues 路径存在，但不是目录。');
+      continue;
+    }
+
+    let issueEntries;
+    try {
+      issueEntries = await fs.readdir(issuesPath, { withFileTypes: true });
+    } catch (error) {
+      addError(hiddenErrorPath(featureEntry.name, 'issues'), `无法列出票据目录：${error.message}`);
+      continue;
+    }
+    const markdownEntries = issueEntries.filter((entry) => /\.md$/i.test(entry.name));
+    ticketCount += markdownEntries.length;
+    if (ticketCount > MAX_TICKETS) {
+      addError('.scratch', `票据数量超过 ${MAX_TICKETS} 上限；扫描不完整。`);
+      break;
+    }
+
+    const numbered = markdownEntries.map((entry) => ({
+      entry,
+      number: parseTicketNumber(entry.name),
+    }));
+    const counts = new Map();
+    for (const item of numbered) {
+      if (item.number) counts.set(item.number, (counts.get(item.number) || 0) + 1);
+    }
+    const duplicateNumbers = new Set([...counts].filter(([, count]) => count > 1).map(([number]) => number));
+    const knownNumbers = [
+      ...[...counts.keys()],
+      ...[...duplicateNumbers].map((number) => `duplicate:${number}`),
+    ];
+
+    let virtualParent = null;
+    const virtualReasons = [];
+    const ensureVirtualParent = (reason) => {
+      if (!virtualParent) {
+        virtualParent = {
+          id: `virtual:${featureEntry.name}`,
+          relativePath: `.scratch/${featureEntry.name}`,
+          kind: 'virtual-parent',
+          typeLabel: '未知父级',
+          ticketType: null,
+          title: '归属未确定',
+          description: '此分组由面板合成，不对应磁盘文件。',
+          status: '不适用',
+          statusSource: '',
+          assignee: '未记录',
+          blockedBy: [],
+          labels: [],
+          parentKind: null,
+          parentId: null,
+          ownershipConfirmed: false,
+          recognition: '部分识别',
+          findings: [],
+          childIds: [],
+          virtual: true,
+          virtualReason: '',
+        };
+        result.parents.push(virtualParent);
+      }
+      if (!virtualReasons.includes(reason)) virtualReasons.push(reason);
+      return virtualParent.id;
+    };
+
+    for (const { entry, number } of numbered.sort((a, b) => a.entry.name.localeCompare(b.entry.name))) {
+      const absolutePath = path.join(issuesPath, entry.name);
+      const relativePath = hiddenErrorPath(featureEntry.name, `issues/${entry.name}`);
+      const id = `ticket:${relativePath}`;
+      const ticketBaseContext = {
+        id,
+        relativePath,
+        kind: 'ticket',
+        featureName: featureEntry.name,
+        ticketNumber: number,
+        duplicateTicketNumber: !!number && duplicateNumbers.has(number),
+        ticketNumbers: knownNumbers,
+      };
+
+      try {
+        if (entry.isSymbolicLink()) throw new Error('票据文件是符号链接；为避免越界读取已拒绝。');
+        if (!entry.isFile()) throw new Error('Markdown 路径存在，但不是普通文件。');
+        const { raw, bytes } = await readCandidate(root, scratchRoot, absolutePath, MAX_TOTAL_SCAN_BYTES - scannedBytes);
+        scannedBytes += bytes;
+
+        const initial = parseMattMarkdown({
+          ...ticketBaseContext,
+          parentKind: null,
+          parentId: null,
+          parentConflict: false,
+          markdown: raw,
+        });
+        const targetParentKind = initial.ticketType === 'task'
+          ? 'spec'
+          : ['research', 'prototype', 'grilling'].includes(initial.ticketType) ? 'map' : null;
+        let parentKind = null;
+        let parentId = null;
+        let virtualReason = null;
+
+        if (targetParentKind) {
+          const parent = parentsByKind.get(targetParentKind);
+          const fileName = `${targetParentKind}.md`;
+          const ticketCategory = targetParentKind === 'spec' ? '实施票' : '决策票';
+          if (parent && !parent.readError) {
+            parentKind = targetParentKind;
+            parentId = parent.id;
+          } else if (parentCheckErrors.has(targetParentKind)) {
+            virtualReason = `无法检查 ${fileName}；无法归属到${ticketCategory}父对象。`;
+          } else if (parent?.readError) {
+            virtualReason = `无法读取 ${fileName}；无法归属到${ticketCategory}父对象。`;
+          } else {
+            virtualReason = `目录缺少 ${fileName}；无法归属到${ticketCategory}父对象。`;
+          }
+        } else {
+          virtualReason = initial.typeIssue === 'conflict'
+            ? 'Type 字段互相冲突，无法确定归属父对象。'
+            : initial.typeIssue === 'missing'
+              ? '缺少可识别的 Type，无法确定归属父对象。'
+              : '无法识别 Type，无法确定归属父对象。';
+        }
+
+        if (virtualReason) parentId = ensureVirtualParent(virtualReason);
+        const ticketContext = {
+          ...ticketBaseContext,
+          parentKind,
+          parentId,
+          parentConflict: false,
+          parentIsVirtual: !!virtualReason,
+          virtualReason,
+          validTicketFileName: !!number,
+        };
+        const parsed = parseMattMarkdown({ ...ticketContext, markdown: raw });
+        const record = finalizeTicketRecord(parsed, ticketContext);
+        result.tickets.push(record);
+        internals.set(id, ticketContext);
+      } catch (error) {
+        const virtualReason = '无法读取票据正文，无法确定 Type 和归属父对象。';
+        const ticketContext = {
+          ...ticketBaseContext,
+          parentKind: null,
+          parentId: ensureVirtualParent(virtualReason),
+          parentConflict: false,
+          parentIsVirtual: true,
+          virtualReason,
+          validTicketFileName: !!number,
+        };
+        const record = finalizeTicketRecord(
+          unreadableObject({ ...ticketContext, reason: error.message }),
+          ticketContext,
+        );
+        result.tickets.push(record);
+        internals.set(id, ticketContext);
+        addError(relativePath, error.message);
+      }
+    }
+    if (virtualParent) virtualParent.virtualReason = virtualReasons.join('；');
+  }
+
+  for (const parent of result.parents) parent.childIds = [];
+  const parentsById = new Map(result.parents.map((parent) => [parent.id, parent]));
+  for (const ticket of result.tickets) {
+    const parent = ticket.parentId ? parentsById.get(ticket.parentId) : null;
+    if (parent) parent.childIds.push(ticket.id);
+    else result.unowned.push(ticket);
+  }
+
+  return { result, internals };
+}
+
+function jsonResponse(response, status, value, origin) {
+  const body = JSON.stringify(value);
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  });
+  response.end(body);
+}
+
+function sendFile(response, body, contentType) {
+  response.writeHead(200, {
+    'Content-Type': contentType,
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  });
+  response.end(body);
+}
+
+async function readJsonBody(request) {
+  const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (contentType !== 'application/json') throw new RequestError(415, '只接受 application/json 请求。');
+  const declaredLength = Number(request.headers['content-length'] || 0);
+  if (declaredLength > MAX_REQUEST_BYTES) {
+    request.resume();
+    throw new RequestError(413, '请求内容过大。');
+  }
+
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request) {
+    length += chunk.length;
+    if (length > MAX_REQUEST_BYTES) throw new RequestError(413, '请求内容过大。');
+    chunks.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('请求必须是 JSON 对象。');
+    }
+    return value;
+  } catch (error) {
+    throw new RequestError(400, `请求 JSON 无效：${error.message}`);
+  }
+}
+
+function openWorkspaceDirectory(root) {
+  if (process.platform !== 'win32') {
+    throw new Error('当前面板宿主不是 Windows，无法通过受支持的文件管理器打开目录。');
+  }
+
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn('explorer.exe', [root], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } catch (error) {
+      reject(new Error(`无法启动 Windows 文件资源管理器：${error.message}`));
+      return;
+    }
+    child.once('error', (error) => {
+      reject(new Error(`无法启动 Windows 文件资源管理器：${error.message}`));
+    });
+    child.once('spawn', () => resolve());
+  });
+}
+
+export async function createPanelServer({
+  sessionWorkingDirectory,
+  openDirectory = openWorkspaceDirectory,
+} = {}) {
+  if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
+  const state = {
+    root: null,
+    snapshot: null,
+    snapshotError: null,
+    internals: new Map(),
+    workspaceSource: null,
+    workspaceMessage: null,
+    queue: Promise.resolve(),
+  };
+  const page = await fs.readFile(path.join(extensionDirectory, 'index.html'));
+  const client = await fs.readFile(path.join(extensionDirectory, 'client.js'));
+  const styles = await fs.readFile(path.join(extensionDirectory, 'styles.css'));
+  const prompts = await fs.readFile(path.join(extensionDirectory, 'prompts.mjs'));
+
+  let server;
+  let origin;
+  const enqueue = (operation) => {
+    const result = state.queue.then(operation, operation);
+    state.queue = result.then(() => undefined, () => undefined);
+    return result;
+  };
+
+  const renderSnapshot = () => ({
+    root: state.root,
+    workspaceSource: state.workspaceSource,
+    workspaceMessage: state.workspaceMessage,
+    scratchPresent: state.snapshot?.scratchPresent ?? false,
+    parents: (state.snapshot?.parents ?? []).map(publicObject),
+    tickets: (state.snapshot?.tickets ?? []).map(publicObject),
+    unowned: (state.snapshot?.unowned ?? []).map(publicObject),
+    errors: state.snapshot?.errors ?? (state.snapshotError ? [state.snapshotError] : []),
+  });
+
+  const setSessionWorkspace = (workingDirectory) => enqueue(async () => {
+    state.root = null;
+    state.snapshot = null;
+    state.snapshotError = null;
+    state.internals.clear();
+    state.workspaceSource = null;
+    state.workspaceMessage = null;
+
+    if (typeof workingDirectory !== 'string' || !workingDirectory.trim()) {
+      state.workspaceMessage = 'SDK 未提供当前会话工作目录（session.workingDirectory）；可手动选择并确认目录，包括空项目。';
+      return renderSnapshot();
+    }
+
+    let root;
+    try {
+      root = await validateWorkspaceRoot(workingDirectory);
+    } catch (error) {
+      state.workspaceMessage = `当前会话工作目录不可用：${error.message} 可手动选择并确认目录，包括空项目。`;
+      return renderSnapshot();
+    }
+
+    let scanned;
+    try {
+      scanned = await scanWorkspace(root);
+    } catch (error) {
+      state.workspaceMessage = `无法安全读取当前会话工作目录下的 .scratch：${error.message} 可手动选择并确认目录，包括空项目。`;
+      return renderSnapshot();
+    }
+
+    const scratchError = scanned.result.errors.find((item) => item.relativePath === '.scratch');
+    if (!scanned.result.scratchPresent) {
+      state.workspaceMessage = scratchError
+        ? `无法安全使用当前会话工作目录下的 .scratch：${scratchError.reason} 可手动选择并确认目录，包括空项目。`
+        : '当前会话工作目录下不存在 .scratch；可手动选择并确认目录，包括空项目。';
+      return renderSnapshot();
+    }
+
+    state.root = root;
+    state.snapshot = scanned.result;
+    state.internals = scanned.internals;
+    state.workspaceSource = 'automatic';
+    return renderSnapshot();
+  });
+
+  const handle = async (request, response) => {
+    const host = request.headers.host;
+    const remote = request.socket.remoteAddress;
+    if (host !== new URL(origin).host
+      || !['127.0.0.1', '::ffff:127.0.0.1'].includes(remote)) {
+      throw new RequestError(403, '拒绝非本地面板请求。');
+    }
+
+    let url;
+    try {
+      url = new URL(request.url, origin);
+    } catch {
+      throw new RequestError(400, '请求路径无效。');
+    }
+    if (url.origin !== origin || url.search || url.hash) {
+      throw new RequestError(400, '请求来源或路径无效。');
+    }
+
+    if (request.method === 'GET') {
+      if (url.pathname === '/') return sendFile(response, page, 'text/html; charset=utf-8');
+      if (url.pathname === '/client.js') return sendFile(response, client, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/styles.css') return sendFile(response, styles, 'text/css; charset=utf-8');
+      if (url.pathname === '/prompts.mjs') return sendFile(response, prompts, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);
+      throw new RequestError(404, '请求资源不存在。');
+    }
+
+    if (request.method !== 'POST') throw new RequestError(405, '该请求方法不可用。');
+    if (request.headers.origin !== origin) {
+      throw new RequestError(403, '拒绝跨来源读取本地文件。');
+    }
+    const fetchSite = request.headers['sec-fetch-site'];
+    if (fetchSite && fetchSite !== 'same-origin') {
+      throw new RequestError(403, '拒绝非同源页面读取本地文件。');
+    }
+    const body = await readJsonBody(request);
+
+    if (url.pathname === '/api/refresh') {
+      return enqueue(async () => {
+        if (!state.root) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
+        const recordedRoot = state.root;
+        try {
+          const root = await validateWorkspaceRoot(recordedRoot);
+          if (root !== recordedRoot) throw new Error('目录真实路径已变化；为避免刷新其他目录，已拒绝本次扫描。');
+          const { result, internals } = await scanWorkspace(root);
+          state.snapshot = result;
+          state.snapshotError = null;
+          state.internals = internals;
+          return jsonResponse(response, 200, renderSnapshot(), origin);
+        } catch (error) {
+          state.snapshot = null;
+          state.internals.clear();
+          const detail = error instanceof Error ? error.message : String(error);
+          state.snapshotError = {
+            relativePath: '.scratch',
+            reason: `刷新失败；当前扫描结果不可用：${detail}`,
+          };
+          return jsonResponse(response, 500, {
+            error: `刷新失败；当前扫描结果不可用：${detail}`,
+          }, origin);
+        }
+      });
+    }
+
+    if (url.pathname === '/api/open-workspace') {
+      return enqueue(async () => {
+        if (!state.root) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
+        const recordedRoot = state.root;
+        let root;
+        try {
+          root = await validateWorkspaceRoot(recordedRoot);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          return jsonResponse(response, 409, {
+            error: `当前已选目录不可用，未尝试打开其他路径：${detail}`,
+          }, origin);
+        }
+        if (root !== recordedRoot) {
+          return jsonResponse(response, 409, {
+            error: '当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。',
+          }, origin);
+        }
+        try {
+          await openDirectory(root);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          return jsonResponse(response, 500, {
+            error: `无法打开当前已选目录：${detail}`,
+          }, origin);
+        }
+        return jsonResponse(response, 200, {
+          root,
+          requested: true,
+          message: '已向 Windows 文件资源管理器发送打开请求。',
+        }, origin);
+      });
+    }
+
+    if (url.pathname === '/api/select-root') {
+      return enqueue(async () => {
+        state.root = null;
+        state.snapshot = null;
+        state.snapshotError = null;
+        state.internals.clear();
+        state.workspaceSource = null;
+        state.workspaceMessage = null;
+        const root = await validateWorkspaceRoot(body.root);
+        const { result, internals } = await scanWorkspace(root);
+        state.root = root;
+        state.snapshot = result;
+        state.internals = internals;
+        state.workspaceSource = 'manual';
+        state.workspaceMessage = null;
+        return jsonResponse(response, 200, renderSnapshot(), origin);
+      });
+    }
+
+    if (url.pathname === '/api/read') {
+      return enqueue(async () => {
+        if (!state.root || !state.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
+        if (typeof body.id !== 'string') throw new RequestError(400, '预览对象标识无效。');
+        const context = state.internals.get(body.id);
+        const current = [...state.snapshot.parents, ...state.snapshot.tickets]
+          .find((record) => record.id === body.id);
+        if (!current) throw new RequestError(404, '对象不在当前工作区扫描结果中；请刷新或重新选择目录。');
+        if (current.virtual) {
+          return jsonResponse(response, 200, {
+            object: publicObject(current),
+            unavailable: true,
+            message: `该父级由面板合成，无对应文件。${current.virtualReason || ''}`,
+          }, origin);
+        }
+        if (!context) throw new RequestError(404, '对象不在当前工作区扫描结果中；请刷新或重新选择目录。');
+
+        const scratchRoot = path.join(state.root, '.scratch');
+        try {
+          const realScratch = await fs.realpath(scratchRoot);
+          const markdown = await readSafeMarkdown(state.root, realScratch, context.relativePath);
+          const parsed = parseMattMarkdown({ ...context, markdown });
+          const record = context.kind === 'ticket'
+            ? finalizeTicketRecord(parsed, context)
+            : {
+              ...parsed,
+              id: context.id,
+              relativePath: context.relativePath,
+              parentId: context.parentId,
+            };
+          return jsonResponse(response, 200, { object: publicObject(record), markdown }, origin);
+        } catch (error) {
+          return jsonResponse(response, 200, {
+            object: publicObject(current),
+            unavailable: true,
+            message: `当前文件不可读取：${error.message}`,
+          }, origin);
+        }
+      });
+    }
+
+    throw new RequestError(404, '请求接口不存在。');
+  };
+
+  server = createServer((request, response) => {
+    handle(request, response).catch((error) => {
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      const status = error instanceof RequestError ? error.status : 500;
+      jsonResponse(response, status, {
+        error: status === 500 ? '面板请求失败；未将读取失败显示为空项目。' : error.message,
+      }, origin);
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    await new Promise((resolve) => server.close(resolve));
+    throw new Error('无法取得本地面板监听地址。');
+  }
+  origin = `http://127.0.0.1:${address.port}`;
+
+  try {
+    await setSessionWorkspace(sessionWorkingDirectory);
+  } catch (error) {
+    await new Promise((resolve) => server.close(() => resolve()));
+    throw error;
+  }
+
+  return {
+    url: `${origin}/`,
+    setSessionWorkspace,
+    close: async () => {
+      if (!server.listening) return;
+      await new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+    },
+  };
+}
