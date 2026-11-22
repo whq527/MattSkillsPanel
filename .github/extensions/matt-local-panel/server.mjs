@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
@@ -33,11 +34,15 @@ function unique(values) {
   return [...new Set(values)];
 }
 
+function hashMarkdown(markdown) {
+  return createHash('sha256').update(markdown, 'utf8').digest('hex');
+}
+
 function publicObject(record) {
   const keys = [
     'id', 'relativePath', 'kind', 'typeLabel', 'ticketType', 'title', 'description',
     'status', 'statusSource', 'assignee', 'blockedBy', 'labels', 'parentKind', 'parentId',
-    'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'readError', 'virtual', 'virtualReason',
+    'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'readError', 'virtual', 'virtualReason', 'contentHash',
   ];
   return Object.fromEntries(keys.filter((key) => key in record).map((key) => [key, record[key]]));
 }
@@ -65,6 +70,7 @@ function unreadableObject({ id, relativePath, kind, ticketNumber, parentKind, pa
     recognition: '部分识别',
     findings: [reason],
     readError: reason,
+    contentHash: null,
   };
 }
 
@@ -265,7 +271,7 @@ async function scanWorkspace(root) {
         const { raw, bytes } = await readCandidate(root, scratchRoot, absolutePath, MAX_TOTAL_SCAN_BYTES - scannedBytes);
         scannedBytes += bytes;
         const parsed = parseMattMarkdown({ ...context, markdown: raw });
-        const record = { ...parsed, ...context };
+        const record = { ...parsed, ...context, contentHash: hashMarkdown(raw) };
         candidateParents.push(record);
         parentsByKind.set(kind, record);
         internals.set(id, { ...context, ticketNumbers: [] });
@@ -349,6 +355,7 @@ async function scanWorkspace(root) {
           childIds: [],
           virtual: true,
           virtualReason: '',
+          contentHash: null,
         };
         result.parents.push(virtualParent);
       }
@@ -424,6 +431,7 @@ async function scanWorkspace(root) {
         };
         const parsed = parseMattMarkdown({ ...ticketContext, markdown: raw });
         const record = finalizeTicketRecord(parsed, ticketContext);
+        record.contentHash = hashMarkdown(raw);
         result.tickets.push(record);
         internals.set(id, ticketContext);
       } catch (error) {
@@ -556,6 +564,7 @@ export async function createPanelServer({
   const client = await fs.readFile(path.join(extensionDirectory, 'client.js'));
   const styles = await fs.readFile(path.join(extensionDirectory, 'styles.css'));
   const prompts = await fs.readFile(path.join(extensionDirectory, 'prompts.mjs'));
+  const refreshChange = await fs.readFile(path.join(extensionDirectory, 'refresh-change.mjs'));
 
   let server;
   let origin;
@@ -643,6 +652,7 @@ export async function createPanelServer({
       if (url.pathname === '/client.js') return sendFile(response, client, 'text/javascript; charset=utf-8');
       if (url.pathname === '/styles.css') return sendFile(response, styles, 'text/css; charset=utf-8');
       if (url.pathname === '/prompts.mjs') return sendFile(response, prompts, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/refresh-change.mjs') return sendFile(response, refreshChange, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);
       throw new RequestError(404, '请求资源不存在。');
     }
@@ -767,7 +777,9 @@ export async function createPanelServer({
               relativePath: context.relativePath,
               parentId: context.parentId,
             };
-          return jsonResponse(response, 200, { object: publicObject(record), markdown }, origin);
+          const contentHash = hashMarkdown(markdown);
+          record.contentHash = contentHash;
+          return jsonResponse(response, 200, { object: publicObject(record), markdown, contentHash }, origin);
         } catch (error) {
           return jsonResponse(response, 200, {
             object: publicObject(current),

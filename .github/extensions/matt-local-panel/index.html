@@ -170,12 +170,15 @@
             <h2 id="list-heading">本地对象</h2>
             <p id="list-summary"></p>
           </div>
-          <div id="object-list" class="object-list"></div>
+          <div id="object-list" class="object-list" tabindex="-1"></div>
         </section>
         <section class="preview-panel" aria-labelledby="preview-heading">
-          <div class="panel-heading">
-            <h2 id="preview-heading">Markdown 预览</h2>
-            <p>安全的只读 Markdown 呈现；HTML 不执行。</p>
+          <div class="panel-heading preview-panel-heading">
+            <div class="preview-heading-copy">
+              <h2 id="preview-heading" tabindex="-1">Markdown 预览</h2>
+              <p>安全的只读 Markdown 呈现；HTML 不执行。</p>
+            </div>
+            <button type="button" id="return-to-list" class="secondary-button" hidden>返回列表</button>
           </div>
           <div id="preview" class="preview-content" aria-live="polite">
             <p class="empty-note">选择一张卡片以只读读取并预览对应文件。</p>

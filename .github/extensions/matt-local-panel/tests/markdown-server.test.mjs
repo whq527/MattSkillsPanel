@@ -470,3 +470,74 @@ Blocked by: 16
   assert.match(parsed.findings.join(' '), /互相矛盾的 Blocked by 字段/);
   assert.match(parsed.findings.join(' '), /显式父级元数据重复且互相冲突/);
 });
+
+
+test('scan and read expose stable content hashes that change with Markdown', async (t) => {
+  const root = await createWorkspace(t);
+  const spec = path.join(root, '.scratch', 'demo', 'spec.md');
+  await mkdir(path.dirname(spec), { recursive: true });
+  await writeFile(spec, '# Initial content\n');
+
+  const panel = await createPanel(t);
+  const selected = await (await selectRoot(panel, root)).json();
+  const id = selected.parents[0].id;
+  const initialHash = selected.parents[0].contentHash;
+  assert.match(initialHash, /^[a-f0-9]{64}$/);
+  const session = await (await fetch(new URL('/api/session', panel.url))).json();
+  assert.equal(session.parents.find((item) => item.id === id).contentHash, initialHash);
+
+  const firstRefresh = await (await postPanelApi(panel, '/api/refresh')).json();
+  const firstRefreshHash = firstRefresh.parents.find((item) => item.id === id).contentHash;
+  const secondRefresh = await (await postPanelApi(panel, '/api/refresh')).json();
+  const secondRefreshHash = secondRefresh.parents.find((item) => item.id === id).contentHash;
+  assert.equal(firstRefreshHash, initialHash);
+  assert.equal(secondRefreshHash, initialHash);
+
+  await writeFile(spec, '# Updated by refresh\n');
+  const changedScan = await (await postPanelApi(panel, '/api/refresh')).json();
+  const changedHash = changedScan.parents.find((item) => item.id === id).contentHash;
+  assert.notEqual(changedHash, initialHash);
+
+  const scannedRead = await (await readObject(panel, id)).json();
+  assert.equal(scannedRead.contentHash, changedHash);
+  assert.equal(scannedRead.object.contentHash, changedHash);
+
+  await writeFile(spec, '# Updated after scan\n');
+  const directRead = await (await readObject(panel, id)).json();
+  assert.match(directRead.contentHash, /^[a-f0-9]{64}$/);
+  assert.notEqual(directRead.contentHash, changedHash);
+  assert.equal(directRead.object.contentHash, directRead.contentHash);
+});
+
+
+test('deleted scan fingerprints do not remain on surviving objects', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'demo');
+  await mkdir(feature, { recursive: true });
+  const spec = path.join(feature, 'spec.md');
+  const map = path.join(feature, 'map.md');
+  await writeFile(spec, '# Removable specification\n');
+  await writeFile(map, '# Surviving map\n');
+
+  const panel = await createPanel(t);
+  const selected = await (await selectRoot(panel, root)).json();
+  const deleted = selected.parents.find((item) => item.kind === 'spec');
+  const surviving = selected.parents.find((item) => item.kind === 'map');
+  assert.notEqual(deleted.contentHash, surviving.contentHash);
+
+  await rm(spec);
+  const refreshed = await (await postPanelApi(panel, '/api/refresh')).json();
+  assert.equal(refreshed.parents.some((item) => item.id === deleted.id), false);
+  assert.equal(refreshed.parents.some((item) => item.id === surviving.id), true);
+  assert.equal(refreshed.parents.find((item) => item.id === surviving.id).contentHash, surviving.contentHash);
+  assert.equal([...refreshed.parents, ...refreshed.tickets]
+    .some((item) => item.contentHash === deleted.contentHash), false);
+});
+
+test('serves the refresh classifier as a same-origin JavaScript module', async (t) => {
+  const panel = await createPanel(t);
+  const response = await fetch(new URL('/refresh-change.mjs', panel.url));
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^text\/javascript; charset=utf-8/);
+  assert.match(await response.text(), /export function classifyRefreshChange/);
+});

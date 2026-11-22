@@ -1,4 +1,5 @@
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
+import { classifyRefreshChange } from './refresh-change.mjs';
 
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
@@ -24,14 +25,42 @@ const objectList = document.getElementById('object-list');
 const readErrors = document.getElementById('read-errors');
 const listSummary = document.getElementById('list-summary');
 const preview = document.getElementById('preview');
+const columns = document.querySelector('.columns');
+const previewHeading = document.getElementById('preview-heading');
+const returnToListButton = document.getElementById('return-to-list');
 
 let snapshot = null;
 const collapsedParents = new Set();
 let selectedId = null;
+let selectedContentHash = null;
+let narrowPreviewOpen = false;
+let savedListScrollTop = 0;
+let savedWindowScrollY = 0;
 let previewRequest = 0;
 let busy = false;
 let directoryMenuTrigger = null;
 let entryChooserOpen = false;
+
+function isNarrowCanvas() {
+  return window.matchMedia('(max-width: 800px)').matches;
+}
+
+function updateResponsiveView() {
+  const showPreviewOnly = isNarrowCanvas() && narrowPreviewOpen;
+  columns.classList.toggle('preview-view', showPreviewOnly);
+  returnToListButton.hidden = !showPreviewOnly;
+}
+
+function returnToList() {
+  narrowPreviewOpen = false;
+  updateResponsiveView();
+  const selectedButton = [...objectList.querySelectorAll('[data-object-id]')]
+    .find((button) => button.dataset.objectId === selectedId);
+  if (selectedButton && !selectedButton.closest('[hidden]')) selectedButton.focus({ preventScroll: true });
+  else objectList.focus({ preventScroll: true });
+  objectList.scrollTop = savedListScrollTop;
+  if (isNarrowCanvas()) window.scrollTo(0, savedWindowScrollY);
+}
 
 function setNotice(message, isError = false) {
   notice.textContent = message;
@@ -192,8 +221,14 @@ function renderErrors() {
 }
 
 function renderList() {
+  const scrollTop = objectList.scrollTop;
+  const pageScrollTop = window.scrollY;
   objectList.replaceChildren();
-  if (!snapshot) return;
+  if (!snapshot) {
+    objectList.scrollTop = scrollTop;
+    window.scrollTo(0, pageScrollTop);
+    return;
+  }
 
   const ticketsById = new Map(snapshot.tickets.map((item) => [item.id, item]));
   for (const parent of snapshot.parents) {
@@ -250,6 +285,8 @@ function renderList() {
 
   listSummary.textContent = `${snapshot.parents.length} 个父对象 · ${snapshot.tickets.length} 张目录内票据`
     + (snapshot.errors.length ? ` · ${snapshot.errors.length} 项读取错误` : '');
+  objectList.scrollTop = scrollTop;
+  window.scrollTo(0, pageScrollTop);
 }
 
 function renderSnapshot(nextSnapshot) {
@@ -258,6 +295,8 @@ function renderSnapshot(nextSnapshot) {
   updateDirectoryButton(snapshot);
   if (!snapshot?.root) {
     collapsedParents.clear();
+    narrowPreviewOpen = false;
+    updateResponsiveView();
     snapshotStale.hidden = true;
     snapshotStale.textContent = '';
     return;
@@ -265,6 +304,7 @@ function renderSnapshot(nextSnapshot) {
 
   snapshotStale.hidden = true;
   snapshotStale.textContent = '';
+  updateResponsiveView();
   rootInput.value = snapshot.root;
   renderErrors();
   renderList();
@@ -510,10 +550,19 @@ function renderPreview(item, markdown) {
   preview.appendChild(body);
 }
 
-async function loadPreview(id) {
+async function loadPreview(id, { preserveBaseline = false, enterPreview = true } = {}) {
+  const nextRecord = findObject(id);
+  if (!preserveBaseline) selectedContentHash = nextRecord?.contentHash ?? null;
   selectedId = id;
-  selectedPreviewRecord = findObject(id);
+  selectedPreviewRecord = nextRecord;
   renderList();
+  if (enterPreview) {
+    savedListScrollTop = objectList.scrollTop;
+    savedWindowScrollY = window.scrollY;
+    narrowPreviewOpen = true;
+    updateResponsiveView();
+    if (isNarrowCanvas()) previewHeading.focus();
+  }
   const requestId = ++previewRequest;
   if (selectedPreviewRecord?.virtual) {
     preview.replaceChildren(
@@ -544,9 +593,12 @@ async function loadPreview(id) {
       renderList();
     }
     if (result.unavailable) {
-      showUnavailable(result.object || selectedPreviewRecord, result.message || '当前文件不可读取。');
+      const message = result.message || '当前文件不可读取。';
+      showUnavailable(result.object || selectedPreviewRecord, message);
+      setNotice(message, true);
       return false;
     }
+    selectedContentHash = result.contentHash ?? result.object?.contentHash ?? null;
     renderPreview(result.object, result.markdown);
     setNotice(`已只读预览：${result.object.relativePath}`);
     return true;
@@ -626,6 +678,7 @@ async function openSelectedDirectory() {
 
 async function refreshWorkspace() {
   if (busy) return;
+  const previousContentHash = selectedContentHash;
   if (!snapshot?.root) {
     setNotice('请先选择或自动识别当前工作区目录。', true);
     return;
@@ -649,15 +702,26 @@ async function refreshWorkspace() {
     ], async () => {
       try {
         const result = await postJson('/api/refresh', {});
+        const refreshedObject = selectedId
+          ? [...result.parents, ...result.tickets].find((item) => item.id === selectedId)
+          : null;
+        const change = selectedId
+          ? classifyRefreshChange(previousContentHash, refreshedObject?.contentHash, !!refreshedObject)
+          : null;
         renderSnapshot(result);
-        if (selectedId && findObject(selectedId)) {
-          const previewCurrent = await loadPreview(selectedId);
-          if (!previewCurrent) return;
-          setNotice(result.errors.length
-            ? '已刷新并重新读取所选文件；其他目录项仍有读取错误，请查看错误列表。'
-            : '已刷新目录并重新读取所选文件。');
+        if (selectedId && refreshedObject) {
+          const previewCurrent = await loadPreview(selectedId, { preserveBaseline: true, enterPreview: false });
+          if (!previewCurrent) {
+            setNotice(change.message + ' ' + notice.textContent, true);
+            return;
+          }
+          setNotice(change.message + (result.errors.length
+            ? ' 另有扫描读取错误，请查看错误列表。'
+            : ''));
         } else if (selectedId) {
-          setNotice('目录已刷新；所选对象已不可用，保留其导航位置且未显示旧正文。', true);
+          setNotice(change.message + ' 没有显示缓存正文。' + (result.errors.length
+            ? ' 另有扫描读取错误，请查看错误列表。'
+            : ''), true);
         } else {
           setNotice(result.errors.length
             ? '目录已刷新，但扫描存在读取错误；请查看错误列表。'
@@ -683,7 +747,12 @@ rootForm.addEventListener('submit', (event) => {
   }
   if (pathDialog.open) pathDialog.close();
   selectedId = null;
+  selectedContentHash = null;
   selectedPreviewRecord = null;
+  narrowPreviewOpen = false;
+  savedListScrollTop = 0;
+  savedWindowScrollY = 0;
+  updateResponsiveView();
   previewRequest += 1;
   snapshot = null;
   collapsedParents.clear();
@@ -715,6 +784,10 @@ rootForm.addEventListener('submit', (event) => {
     }
   });
 });
+
+returnToListButton.addEventListener('click', returnToList);
+window.addEventListener('resize', updateResponsiveView);
+updateResponsiveView();
 
 directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
 directoryMenuToggle.addEventListener('click', () => toggleDirectoryMenu(directoryMenuToggle));
@@ -802,15 +875,18 @@ document.addEventListener('keydown', (event) => {
 });
 
 objectList.addEventListener('click', (event) => {
+  if (busy) return;
   const collapseButton = event.target.closest('[data-collapse-parent]');
   if (collapseButton && objectList.contains(collapseButton)) {
     const parentId = collapseButton.dataset.collapseParent;
     if (collapsedParents.has(parentId)) collapsedParents.delete(parentId);
     else collapsedParents.add(parentId);
+    const scrollTop = objectList.scrollTop;
     renderList();
     const focusedButton = [...objectList.querySelectorAll('[data-collapse-parent]')]
       .find((button) => button.dataset.collapseParent === parentId);
-    focusedButton?.focus();
+    focusedButton?.focus({ preventScroll: true });
+    objectList.scrollTop = scrollTop;
     return;
   }
 
