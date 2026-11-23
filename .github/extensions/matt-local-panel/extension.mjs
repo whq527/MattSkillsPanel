@@ -22,18 +22,17 @@ const canvases = declaration.canvases.map((canvas) => createCanvas({
     }
 
     try {
-      return await serializeInstance(instanceId, async () => {
+      const result = await serializeInstance(instanceId, async () => {
         let instance = instances.get(instanceId);
         if (instance) {
           await instance.setSessionWorkspace(session?.workingDirectory);
         } else {
-          instance = await createPanelServer({
-            sessionWorkingDirectory: session?.workingDirectory,
-          });
+          instance = await createPanelServer({ sessionWorkingDirectory: session?.workingDirectory });
           instances.set(instanceId, instance);
         }
         return { url: instance.url };
       });
+      return result;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new CanvasError('panel_start_failed', `无法启动本地只读面板：${detail}`);

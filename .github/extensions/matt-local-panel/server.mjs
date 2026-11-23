@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
@@ -6,38 +5,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseMattMarkdown, parseTicketNumber } from './markdown.mjs';
+import { MAX_MARKDOWN_BYTES, RequestError, hashMarkdown, isWithin, readSafeMarkdown, toRelativePath, unique, validateWorkspaceRoot } from './workspace.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
-const MAX_MARKDOWN_BYTES = 1024 * 1024;
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 16 * 1024;
 const MAX_FEATURES = 500;
 const MAX_TICKETS = 5000;
-
-class RequestError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-function isWithin(parent, candidate) {
-  const relative = path.relative(parent, candidate);
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-}
-
-function toRelativePath(root, absolute) {
-  return path.relative(root, absolute).split(path.sep).join('/');
-}
-
-function unique(values) {
-  return [...new Set(values)];
-}
-
-function hashMarkdown(markdown) {
-  return createHash('sha256').update(markdown, 'utf8').digest('hex');
-}
-
 function publicObject(record) {
   const keys = [
     'id', 'relativePath', 'kind', 'typeLabel', 'ticketType', 'title', 'description',
@@ -88,73 +62,6 @@ function finalizeTicketRecord(parsed, context) {
   return record;
 }
 
-async function validateWorkspaceRoot(input) {
-  const entered = typeof input === 'string' ? input.trim() : '';
-  if (!entered || entered.length > 4096) {
-    throw new RequestError(400, '请输入有效的绝对工作区路径。');
-  }
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(entered)
-    || entered.startsWith('\\\\')
-    || entered.startsWith('//')
-    || entered.startsWith('~')) {
-    throw new RequestError(400, '远程 URI、UNC / 设备路径和波浪号路径不接受；请手动输入本地绝对目录。');
-  }
-  if (!path.isAbsolute(entered)) {
-    throw new RequestError(400, '路径必须是当前设备上的绝对目录；相对路径不接受。');
-  }
-
-  const absolute = path.resolve(entered);
-  let info;
-  try {
-    info = await fs.lstat(absolute);
-  } catch (error) {
-    throw new RequestError(400, `目录不可访问：${error.message}`);
-  }
-  if (info.isSymbolicLink() || !info.isDirectory()) {
-    throw new RequestError(400, '工作区根必须是可访问的本地目录，不能是符号链接。');
-  }
-
-  let realPath;
-  try {
-    realPath = await fs.realpath(absolute);
-    await fs.access(realPath, fsConstants.R_OK | fsConstants.X_OK);
-  } catch (error) {
-    throw new RequestError(400, `目录不可访问：${error.message}`);
-  }
-  return realPath;
-}
-
-async function readSafeMarkdown(root, scratchRoot, relativePath) {
-  const parts = String(relativePath).split('/');
-  if (!parts.length || parts.some((part) => !part || part === '.' || part === '..')) {
-    throw new Error('拒绝不安全的相对路径。');
-  }
-
-  let current = root;
-  for (let index = 0; index < parts.length; index += 1) {
-    current = path.join(current, parts[index]);
-    if (!isWithin(root, current) || !isWithin(scratchRoot, current)) {
-      throw new Error('目标路径越出已确认工作区的 .scratch 子树。');
-    }
-
-    const info = await fs.lstat(current);
-    if (info.isSymbolicLink()) throw new Error('路径包含符号链接；为避免越界读取已拒绝。');
-    const isLast = index === parts.length - 1;
-    if (isLast) {
-      if (!info.isFile()) throw new Error('目标不再是普通 Markdown 文件。');
-      if (info.size > MAX_MARKDOWN_BYTES) throw new Error('文件超过 1 MiB 读取上限，未读取正文。');
-    } else if (!info.isDirectory()) {
-      throw new Error('路径中的目录已不可用。');
-    }
-  }
-
-  const realPath = await fs.realpath(current);
-  if (!isWithin(root, realPath) || !isWithin(scratchRoot, realPath)) {
-    throw new Error('真实文件路径越出已确认工作区的 .scratch 子树。');
-  }
-  return fs.readFile(realPath, 'utf8');
-}
-
 async function readCandidate(root, scratchRoot, absolutePath, remainingBudget = MAX_TOTAL_SCAN_BYTES) {
   const info = await fs.lstat(absolutePath);
   if (info.size > MAX_MARKDOWN_BYTES) throw new Error('文件超过 1 MiB 读取上限，未读取正文。');
@@ -170,7 +77,7 @@ function hiddenErrorPath(featureName, name) {
   return `.scratch/${featureName}/${name}`;
 }
 
-async function scanWorkspace(root) {
+export async function scanWorkspace(root) {
   const result = {
     root,
     scratchPresent: false,
@@ -830,6 +737,15 @@ export async function createPanelServer({
 
   return {
     url: `${origin}/`,
+    getRoot: async () => {
+      if (!state.root) return null;
+      try {
+        const root = await validateWorkspaceRoot(state.root);
+        return root === state.root ? root : null;
+      } catch {
+        return null;
+      }
+    },
     setSessionWorkspace,
     close: async () => {
       if (!server.listening) return;

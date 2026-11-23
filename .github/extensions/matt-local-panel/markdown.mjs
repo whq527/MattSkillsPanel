@@ -13,15 +13,15 @@ const KNOWN_STATUSES = new Set([
   ...TRIAGE_LABELS, 'claimed', 'resolved', 'open', 'closed', 'done', 'in-progress',
 ]);
 
-function normalized(value) {
+export function normalized(value) {
   return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
 }
 
-function unique(values) {
+export function unique(values) {
   return [...new Set(values.map((value) => String(value).trim()).filter(Boolean))];
 }
 
-function withoutFencedCode(markdown) {
+export function withoutFencedCode(markdown) {
   let inFence = false;
   return String(markdown).split(/\r?\n/).map((line) => {
     if (/^[ \t]*(```|~~~)/.test(line)) {
@@ -32,13 +32,13 @@ function withoutFencedCode(markdown) {
   });
 }
 
-function headerLines(markdown) {
+export function headerLines(markdown) {
   const lines = withoutFencedCode(markdown);
   const headingIndex = lines.findIndex((line) => /^#{1,6}[ \t]+/.test(line));
   return (headingIndex < 0 ? lines.slice(0, 16) : lines.slice(0, headingIndex));
 }
 
-function metadataValues(markdown, name) {
+export function metadataValues(markdown, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`^[ \\t]*<!--[ \\t]*${escaped}[ \\t]*:[ \\t]*(.*?)-->(?:[ \\t]*)$`, 'i');
   return headerLines(markdown).flatMap((line) => {
@@ -47,14 +47,14 @@ function metadataValues(markdown, name) {
   });
 }
 
-function markerValues(markdown) {
+export function markerValues(markdown) {
   return headerLines(markdown).flatMap((line) => {
     const match = /^[ \t]*<!--[ \t]*DSH-ISSUE-KIND[ \t]*:[ \t]*([a-z]+)[ \t]*-->[ \t]*$/i.exec(line);
     return match ? [match[1].toLowerCase()] : [];
   });
 }
 
-function visibleValues(lines, namePattern) {
+export function visibleValues(lines, namePattern) {
   const pattern = new RegExp(`^[ \\t]*(?:\\*\\*)?${namePattern}(?:\\*\\*)?[ \\t]*[:：][ \\t]*(?:\\*\\*)?[ \\t]*(.*?)\\s*$`, 'i');
   return lines.flatMap((line) => {
     const match = pattern.exec(line);
@@ -63,7 +63,7 @@ function visibleValues(lines, namePattern) {
   });
 }
 
-function splitList(value) {
+export function splitList(value) {
   return String(value ?? '').split(/[,\uFF0C\u3001]+/).map((part) => {
     let text = part.trim();
     while (text.length > 1 && ['`', '"', "'"].includes(text[0]) && text.at(-1) === text[0]) {
@@ -73,18 +73,18 @@ function splitList(value) {
   }).filter(Boolean);
 }
 
-function firstHeading(markdown) {
+export function firstHeading(markdown) {
   const match = /^#[ \t]+(.+)$/m.exec(withoutFencedCode(markdown).join('\n'));
   return match ? match[1].trim().replace(/^\d{1,3}:[ \t]*/, '') : '';
 }
 
-function fallbackTitle(kind, featureName, ticketNumber, relativePath) {
+export function fallbackTitle(kind, featureName, ticketNumber, relativePath) {
   if (kind === 'spec') return featureName || '未命名规格';
   if (kind === 'map') return featureName || '未命名探索地图';
   return ticketNumber ? `#${ticketNumber}` : (relativePath.split('/').at(-1) || '未知 Markdown 文件');
 }
 
-function descriptionFrom(outsideFence) {
+export function descriptionFrom(outsideFence) {
   const withoutComments = outsideFence.join('\n').replace(/<!--[\s\S]*?-->/g, '');
   const ignoredField = /^[ \t]*(?:\*\*)?(?:Type|Status|Assignee|Blocked[ \t]+by|Labels?)(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?/i;
   let paragraph = [];
@@ -106,7 +106,7 @@ function descriptionFrom(outsideFence) {
   return flush();
 }
 
-function blockedValues(rawValue) {
+export function blockedValues(rawValue) {
   const value = String(rawValue ?? '').trim();
   if (!value || /^(?:[-—–]|none|null|no)(?:\s*\([^)]*\))?[.!]?$/i.test(value)) {
     return { values: [], invalid: [] };
@@ -125,7 +125,7 @@ function blockedValues(rawValue) {
   };
 }
 
-function blockedFieldValues(rawValues) {
+export function blockedFieldValues(rawValues) {
   const parsed = rawValues.map(blockedValues);
   const signatures = new Set(parsed.map(({ values }) => values.slice().sort().join('|')));
   const conflict = signatures.size > 1;
@@ -136,7 +136,7 @@ function blockedFieldValues(rawValues) {
   };
 }
 
-function sameBlockedValues(left, right) {
+export function sameBlockedValues(left, right) {
   const signature = ({ values, invalid }) => JSON.stringify([
     values.slice().sort(),
     invalid.slice().sort(),
@@ -294,7 +294,7 @@ export function parseMattMarkdown({
   const triageStatus = unique(labels.map(normalized).filter((label) => TRIAGE_LABELS.has(label)));
   if ((visibleStatus || metadataStatus) && triageStatus.length === 1
     && normalized(status) !== triageStatus[0]) {
-    addFinding('Status 与 triage 标签冲突。', true);
+    addFinding('Status 与 triage 标签冲突。');
   }
   if (kind === 'ticket' && parentKind === 'map'
     && status !== '未记录' && !['claimed', 'resolved'].includes(normalized(status))) {
