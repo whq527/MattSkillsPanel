@@ -84,11 +84,14 @@ test('scan assigns tickets by Type when spec and map coexist and keeps both pare
   const map = snapshot.parents.find((item) => item.kind === 'map');
   assert.ok(spec);
   assert.ok(map);
+  assert.equal(spec.ticketNumber, undefined);
 
   const task = snapshot.tickets.find((item) => item.ticketType === 'task');
   const decision = snapshot.tickets.find((item) => item.ticketType === 'research');
   assert.ok(task);
   assert.ok(decision);
+  assert.equal(task.ticketNumber, null);
+  assert.equal(decision.ticketNumber, '19');
   assert.match(task.findings.join(' '), /不符合 NN-slug\.md/);
   assert.equal(task.parentKind, 'spec');
   assert.equal(task.parentId, spec.id);
@@ -107,6 +110,11 @@ test('scan assigns tickets by Type when spec and map coexist and keeps both pare
   assert.equal(preview.object.relativePath, task.relativePath);
   assert.deepEqual(preview.object.findings, task.findings);
   assert.equal(preview.object.recognition, task.recognition);
+
+  const decisionPreviewResponse = await readObject(panel, decision.id);
+  assert.equal(decisionPreviewResponse.status, 200);
+  const decisionPreview = await decisionPreviewResponse.json();
+  assert.equal(decisionPreview.object.ticketNumber, '19');
 });
 
 test('ticket with a missing Type-specific parent is grouped under one synthetic unknown parent', async (t) => {
@@ -603,6 +611,7 @@ test('unreadable children count toward a denominator but never toward completion
   const unknownParent = snapshot.parents.find((item) => item.kind === 'virtual-parent');
 
   assert.ok(broken.readError, 'the oversized ticket must be reported as unreadable');
+  assert.equal(broken.ticketNumber, '02');
   assert.deepEqual(spec.progress, { done: 1, total: 1, percent: 100 });
   assert.deepEqual(unknownParent.progress, { done: 0, total: 1, percent: 0 });
 });

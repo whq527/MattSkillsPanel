@@ -171,9 +171,55 @@ function addChip(container, className, text) {
   container.appendChild(makeElement('span', className, text));
 }
 
-function progressText(progress) {
-  if (!progress) return '未记录';
-  return `${progress.percent}%`;
+function statusTone(status) {
+  const value = String(status ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
+  if (['done', 'resolved', 'closed'].includes(value)) return 'tone-complete';
+  if (['in-progress', 'claimed'].includes(value)) return 'tone-active';
+  if (['ready-for-agent', 'ready-for-human'].includes(value)) return 'tone-ready';
+  if (value === 'open') return 'tone-open';
+  if (['needs-triage', 'needs-info'].includes(value)) return 'tone-attention';
+  return 'tone-neutral';
+}
+
+function progressLabel(progress) {
+  return progress ? `进度 ${progress.percent}%（${progress.done}/${progress.total}）` : '进度未记录';
+}
+
+function progressRing(progress) {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'progress-ring');
+  const track = document.createElementNS(namespace, 'circle');
+  track.setAttribute('class', 'progress-ring-track');
+  const value = document.createElementNS(namespace, 'circle');
+  value.setAttribute('class', 'progress-ring-value');
+  for (const circle of [track, value]) {
+    circle.setAttribute('cx', '10');
+    circle.setAttribute('cy', '10');
+    circle.setAttribute('r', '8');
+    svg.appendChild(circle);
+  }
+  value.setAttribute('pathLength', '100');
+  value.setAttribute('stroke-dasharray', `${progress.percent} ${100 - progress.percent}`);
+  if (progress.percent <= 0) value.classList.add('is-empty');
+  return svg;
+}
+
+function progressMeter(progress) {
+  const meter = makeElement('span', 'progress-meter');
+  if (!progress) {
+    meter.classList.add('pending');
+    meter.textContent = '未记录';
+    return meter;
+  }
+  meter.setAttribute('role', 'img');
+  meter.setAttribute('aria-label', progressLabel(progress));
+  meter.title = progressLabel(progress);
+  meter.appendChild(progressRing(progress));
+  meter.appendChild(makeElement('span', 'progress-fraction', `${progress.done}/${progress.total}`));
+  return meter;
 }
 
 const showsProgress = (item) => item.kind !== 'ticket';
@@ -187,13 +233,14 @@ function createCard(item, child = false) {
   button.setAttribute('aria-pressed', String(item.id === selectedId));
 
   const line = makeElement('span', 'card-line');
+  if (item.ticketNumber) addChip(line, 'number-chip', `#${item.ticketNumber}`);
   addChip(line, 'type-chip', item.typeLabel || '未知类型');
   const recognitionClass = item.recognition === '格式冲突'
     ? 'recognition-chip conflict'
     : item.recognition === '已识别' ? 'recognition-chip' : 'recognition-chip partial';
   addChip(line, recognitionClass, item.recognition || '部分识别');
-  addChip(line, 'status-chip', `Status：${item.status || '未记录'}`);
-  if (showsProgress(item)) addChip(line, 'progress-chip', `进度：${progressText(item.progress)}`);
+  addChip(line, `status-chip ${statusTone(item.status)}`, `Status：${item.status || '未记录'}`);
+  if (showsProgress(item)) line.appendChild(progressMeter(item.progress));
   if (item.blocked) addChip(line, 'blocked-chip', '被阻塞');
   line.appendChild(makeElement('span', 'card-title', item.title || '未命名对象'));
   button.appendChild(line);
@@ -540,11 +587,14 @@ function renderPreview(item, markdown) {
   if (hasRecordedValue(item.assignee)) values.push(['Assignee', item.assignee]);
   if (item.blockedBy?.length) values.push(['Blocked by', item.blockedBy.join(', ')]);
   if (item.blocked) values.push(['阻塞', '被阻塞：存在未完成的依赖票']);
-  if (showsProgress(item)) values.push(['进度', progressText(item.progress)]);
+  if (showsProgress(item)) values.push(['进度', progressMeter(item.progress)]);
   values.push(['Label', item.labels?.length ? item.labels.join(', ') : '未记录']);
   for (const [label, value] of values) {
     fields.appendChild(makeElement('dt', '', label));
-    fields.appendChild(makeElement('dd', '', value));
+    const cell = makeElement('dd', '');
+    if (typeof value === 'string') cell.textContent = value;
+    else cell.appendChild(value);
+    fields.appendChild(cell);
   }
   preview.appendChild(fields);
 
@@ -577,11 +627,13 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
   }
   const requestId = ++previewRequest;
   if (selectedPreviewRecord?.virtual) {
+    const progressRow = makeElement('div', 'preview-progress-row');
+    progressRow.appendChild(progressMeter(selectedPreviewRecord.progress));
     preview.replaceChildren(
       makeElement('h3', 'preview-title', selectedPreviewRecord.title || '未知父级'),
       makeElement('code', 'card-path', selectedPreviewRecord.relativePath || '路径未知'),
       makeElement('p', 'preview-unavailable', '该父级由面板合成，无对应文件。'),
-      makeElement('p', 'empty-note', `进度：${progressText(selectedPreviewRecord.progress)}`),
+      progressRow,
       makeElement('p', 'empty-note', selectedPreviewRecord.virtualReason || '票据无法对应到可读取的父文件。'),
     );
     setNotice('所选父级由面板合成，无对应文件。');
