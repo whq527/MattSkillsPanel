@@ -534,6 +534,161 @@ test('deleted scan fingerprints do not remain on surviving objects', async (t) =
     .some((item) => item.contentHash === deleted.contentHash), false);
 });
 
+test('parent progress counts only each ticket kind completion state', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'progress');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Progress spec\n');
+  await writeFile(path.join(feature, 'map.md'), '# Progress map\n');
+  await writeFile(path.join(issues, '01-done-task.md'), '# Done task\n\nType: task\nStatus: done\n');
+  await writeFile(path.join(issues, '02-done-task.md'), '# Second done task\n\nType: task\nStatus: done\n');
+  await writeFile(path.join(issues, '03-open-task.md'), '# Open task\n\nType: task\nStatus: ready-for-agent\n');
+  await writeFile(path.join(issues, '04-resolved.md'), '# Resolved research\n\nType: research\nStatus: resolved\n');
+  await writeFile(path.join(issues, '05-resolved.md'), '# Second resolved research\n\nType: research\nStatus: resolved\n');
+  await writeFile(path.join(issues, '06-claimed.md'), '# Claimed research\n\nType: research\nStatus: claimed\n');
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const spec = snapshot.parents.find((item) => item.kind === 'spec');
+  const map = snapshot.parents.find((item) => item.kind === 'map');
+
+  assert.deepEqual(spec.progress, { done: 2, total: 3, percent: 67 });
+  assert.deepEqual(map.progress, { done: 2, total: 3, percent: 67 });
+
+  const task = snapshot.tickets.find((item) => item.relativePath.endsWith('03-open-task.md'));
+  assert.equal(Object.hasOwn(task, 'progress'), false);
+});
+
+test('parent without children reports zero percent and an unknown children set reports null', async (t) => {
+  const root = await createWorkspace(t);
+  const emptyFeature = path.join(root, '.scratch', 'empty');
+  await mkdir(emptyFeature, { recursive: true });
+  await writeFile(path.join(emptyFeature, 'spec.md'), '# Empty spec\n');
+  await writeFile(path.join(emptyFeature, 'map.md'), '# Empty map\n');
+
+  const blockedFeature = path.join(root, '.scratch', 'blocked');
+  await mkdir(blockedFeature, { recursive: true });
+  await writeFile(path.join(blockedFeature, 'spec.md'), '# Blocked spec\n');
+  await writeFile(path.join(blockedFeature, 'map.md'), '# Blocked map\n');
+  await writeFile(path.join(blockedFeature, 'issues'), 'not a directory\n');
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const emptySpec = snapshot.parents.find((item) => item.relativePath.startsWith('.scratch/empty/'));
+  const blockedSpec = snapshot.parents.find((item) => item.relativePath.startsWith('.scratch/blocked/'));
+
+  assert.deepEqual(emptySpec.progress, { done: 0, total: 0, percent: 0 });
+  assert.equal(blockedSpec.progress, null);
+  const readBlocked = await (await readObject(panel, blockedSpec.id)).json();
+  assert.equal(readBlocked.object.progress, null);
+});
+
+test('unreadable children count toward a denominator but never toward completion', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'broken-child');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Broken child spec\n');
+  await writeFile(path.join(issues, '01-done.md'), '# Done\n\nType: task\nStatus: done\n');
+  await writeFile(
+    path.join(issues, '02-oversized.md'),
+    `# Oversized\n\nType: task\nStatus: done\n\n${'x'.repeat(1024 * 1024 + 16)}`,
+  );
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const broken = snapshot.tickets.find((item) => item.relativePath.endsWith('02-oversized.md'));
+  const spec = snapshot.parents.find((item) => item.kind === 'spec');
+  const unknownParent = snapshot.parents.find((item) => item.kind === 'virtual-parent');
+
+  assert.ok(broken.readError, 'the oversized ticket must be reported as unreadable');
+  assert.deepEqual(spec.progress, { done: 1, total: 1, percent: 100 });
+  assert.deepEqual(unknownParent.progress, { done: 0, total: 1, percent: 0 });
+});
+
+test('duplicate and self-referencing dependencies do not derive a blocked conclusion', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'ambiguous-dependency');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Ambiguous spec\n');
+  await writeFile(path.join(issues, '01-first.md'), '# First\n\nType: task\nStatus: done\n');
+  await writeFile(path.join(issues, '01-second.md'), '# Second\n\nType: task\nStatus: needs-triage\n');
+  await writeFile(path.join(issues, '02-self.md'), '# Self\n\nType: task\nStatus: needs-triage\nBlocked by: 02\n');
+  await writeFile(path.join(issues, '03-duplicate.md'), '# Duplicate\n\nType: task\nStatus: needs-triage\nBlocked by: 01\n');
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const blocked = (name) => snapshot.tickets.find((item) => item.relativePath.endsWith(name)).blocked;
+
+  assert.equal(blocked('02-self.md'), false);
+  assert.equal(blocked('03-duplicate.md'), false);
+});
+
+test('parent status never overrides the child-derived progress', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'closed-parent');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Finished spec\n\nStatus: done\n');
+  await writeFile(path.join(issues, '01-open.md'), '# Still open\n\nType: task\nStatus: needs-triage\n');
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const spec = snapshot.parents.find((item) => item.kind === 'spec');
+  assert.equal(spec.status, 'done');
+  assert.deepEqual(spec.progress, { done: 0, total: 1, percent: 0 });
+});
+
+test('a ticket is blocked when any declared dependency is not complete', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'blocking');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Blocking spec\n');
+  await writeFile(path.join(feature, 'map.md'), '# Blocking map\n');
+  await writeFile(path.join(issues, '01-done.md'), '# Finished\n\nType: task\nStatus: done\n');
+  await writeFile(path.join(issues, '02-open.md'), '# Unfinished\n\nType: task\nStatus: in-progress\n');
+  await writeFile(path.join(issues, '03-resolved.md'), '# Resolved\n\nType: research\nStatus: resolved\n');
+  await writeFile(path.join(issues, '04-after-done.md'), '# After done\n\nType: task\nStatus: needs-triage\nBlocked by: 01\n');
+  await writeFile(path.join(issues, '05-after-open.md'), '# After open\n\nType: task\nStatus: needs-triage\nBlocked by: 02\n');
+  await writeFile(path.join(issues, '06-after-resolved.md'), '# After resolved\n\nType: research\nStatus: claimed\nBlocked by: 03\n');
+  await writeFile(path.join(issues, '07-no-dependency.md'), '# No dependency\n\nType: task\nStatus: needs-triage\n');
+  await writeFile(path.join(issues, '08-missing-dependency.md'), '# Missing dependency\n\nType: task\nStatus: needs-triage\nBlocked by: —\n');
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const blocked = (name) => snapshot.tickets.find((item) => item.relativePath.endsWith(name)).blocked;
+
+  assert.equal(blocked('04-after-done.md'), false);
+  assert.equal(blocked('05-after-open.md'), true);
+  assert.equal(blocked('06-after-resolved.md'), false);
+  assert.equal(blocked('07-no-dependency.md'), false);
+  assert.equal(blocked('01-done.md'), false);
+});
+
+test('blocked and progress stay consistent when previewed', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'preview-consistency');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Preview spec\n');
+  await writeFile(path.join(issues, '01-open.md'), '# Open\n\nType: task\nStatus: needs-triage\n');
+  await writeFile(path.join(issues, '02-blocked.md'), '# Blocked\n\nType: task\nStatus: needs-triage\nBlocked by: 01\n');
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const spec = snapshot.parents.find((item) => item.kind === 'spec');
+  const blockedTicket = snapshot.tickets.find((item) => item.relativePath.endsWith('02-blocked.md'));
+  assert.equal(blockedTicket.blocked, true);
+
+  const specPreview = await (await readObject(panel, spec.id)).json();
+  assert.deepEqual(specPreview.object.progress, spec.progress);
+  const ticketPreview = await (await readObject(panel, blockedTicket.id)).json();
+  assert.equal(ticketPreview.object.blocked, true);
+});
+
 test('serves the refresh classifier as a same-origin JavaScript module', async (t) => {
   const panel = await createPanel(t);
   const response = await fetch(new URL('/refresh-change.mjs', panel.url));

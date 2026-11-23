@@ -171,6 +171,14 @@ function addChip(container, className, text) {
   container.appendChild(makeElement('span', className, text));
 }
 
+function progressText(progress) {
+  if (!progress) return '未记录';
+  return `${progress.percent}%`;
+}
+
+const showsProgress = (item) => item.kind !== 'ticket';
+const hasRecordedValue = (value) => !!value && !['未记录', '未读取'].includes(value);
+
 function createCard(item, child = false) {
   const entry = makeElement('article', `object-entry${child ? ' child-entry' : ''}`);
   const button = makeElement('button', `object-card${child ? ' child-card' : ''}`);
@@ -185,6 +193,8 @@ function createCard(item, child = false) {
     : item.recognition === '已识别' ? 'recognition-chip' : 'recognition-chip partial';
   addChip(line, recognitionClass, item.recognition || '部分识别');
   addChip(line, 'status-chip', `Status：${item.status || '未记录'}`);
+  if (showsProgress(item)) addChip(line, 'progress-chip', `进度：${progressText(item.progress)}`);
+  if (item.blocked) addChip(line, 'blocked-chip', '被阻塞');
   line.appendChild(makeElement('span', 'card-title', item.title || '未命名对象'));
   button.appendChild(line);
 
@@ -192,7 +202,7 @@ function createCard(item, child = false) {
 
   const facts = makeElement('span', 'card-facts');
   if (item.ticketType) addChip(facts, 'type-chip', `Type: ${item.ticketType}`);
-  if (item.assignee && item.assignee !== '未记录' && item.assignee !== '未读取') {
+  if (hasRecordedValue(item.assignee)) {
     addChip(facts, 'label-chip', `Assignee: ${item.assignee}`);
   }
   if (item.blockedBy?.length) addChip(facts, 'label-chip', `Blocked by: ${item.blockedBy.join(', ')}`);
@@ -526,10 +536,12 @@ function renderPreview(item, markdown) {
     ['识别状态', item.recognition || '部分识别'],
     ['Status', item.status || '未记录'],
     ['Status 来源', item.statusSource || '未记录'],
-    ['Assignee', item.assignee || '未记录'],
-    ['Blocked by', item.blockedBy?.length ? item.blockedBy.join(', ') : '未记录'],
-    ['Label', item.labels?.length ? item.labels.join(', ') : '未记录'],
   ];
+  if (hasRecordedValue(item.assignee)) values.push(['Assignee', item.assignee]);
+  if (item.blockedBy?.length) values.push(['Blocked by', item.blockedBy.join(', ')]);
+  if (item.blocked) values.push(['阻塞', '被阻塞：存在未完成的依赖票']);
+  if (showsProgress(item)) values.push(['进度', progressText(item.progress)]);
+  values.push(['Label', item.labels?.length ? item.labels.join(', ') : '未记录']);
   for (const [label, value] of values) {
     fields.appendChild(makeElement('dt', '', label));
     fields.appendChild(makeElement('dd', '', value));
@@ -569,6 +581,7 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
       makeElement('h3', 'preview-title', selectedPreviewRecord.title || '未知父级'),
       makeElement('code', 'card-path', selectedPreviewRecord.relativePath || '路径未知'),
       makeElement('p', 'preview-unavailable', '该父级由面板合成，无对应文件。'),
+      makeElement('p', 'empty-note', `进度：${progressText(selectedPreviewRecord.progress)}`),
       makeElement('p', 'empty-note', selectedPreviewRecord.virtualReason || '票据无法对应到可读取的父文件。'),
     );
     setNotice('所选父级由面板合成，无对应文件。');

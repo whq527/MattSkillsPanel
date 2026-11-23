@@ -411,7 +411,7 @@ button:disabled { cursor: wait; opacity: .7; }
 .object-card[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 3px 0 var(--accent); }
 .card-line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
 .card-title { flex: 1 1 150px; font-size: .92rem; font-weight: 750; }
-.type-chip, .recognition-chip, .status-chip, .label-chip {
+.type-chip, .recognition-chip, .status-chip, .label-chip, .progress-chip, .blocked-chip {
   display: inline-flex;
   max-width: 100%;
   padding: 2px 7px;
@@ -424,7 +424,8 @@ button:disabled { cursor: wait; opacity: .7; }
   overflow-wrap: anywhere;
 }
 .status-chip { color: var(--accent); border-color: #9eb9a8; background: var(--accent-soft); }
-.recognition-chip.partial, .recognition-chip.conflict {
+.progress-chip { color: var(--accent); }
+.blocked-chip, .recognition-chip.partial, .recognition-chip.conflict {
   color: var(--danger);
   border-color: #dfb4ad;
   background: var(--danger-bg);

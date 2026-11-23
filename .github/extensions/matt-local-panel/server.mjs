@@ -4,7 +4,7 @@ import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseMattMarkdown, parseTicketNumber } from './markdown.mjs';
+import { parseMattMarkdown, parseTicketNumber, isCompletedStatus } from './markdown.mjs';
 import { MAX_MARKDOWN_BYTES, RequestError, hashMarkdown, isWithin, readSafeMarkdown, toRelativePath, unique, validateWorkspaceRoot } from './workspace.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -15,8 +15,8 @@ const MAX_TICKETS = 5000;
 function publicObject(record) {
   const keys = [
     'id', 'relativePath', 'kind', 'typeLabel', 'ticketType', 'title', 'description',
-    'status', 'statusSource', 'assignee', 'blockedBy', 'labels', 'parentKind', 'parentId',
-    'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'readError', 'virtual', 'virtualReason', 'contentHash',
+    'status', 'statusSource', 'assignee', 'blockedBy', 'blocked', 'labels', 'parentKind', 'parentId',
+    'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'childrenKnown', 'progress', 'readError', 'virtual', 'virtualReason', 'contentHash',
   ];
   return Object.fromEntries(keys.filter((key) => key in record).map((key) => [key, record[key]]));
 }
@@ -192,20 +192,29 @@ export async function scanWorkspace(root) {
     }
 
     result.parents.push(...candidateParents);
+    const setChildrenKnown = (known) => {
+      for (const parent of candidateParents) parent.childrenKnown = known;
+    };
+    setChildrenKnown(true);
     const issuesPath = path.join(featurePath, 'issues');
     let issuesInfo;
     try {
       issuesInfo = await fs.lstat(issuesPath);
     } catch (error) {
-      if (error.code !== 'ENOENT') addError(hiddenErrorPath(featureEntry.name, 'issues'), `无法检查票据目录：${error.message}`);
+      if (error.code !== 'ENOENT') {
+        addError(hiddenErrorPath(featureEntry.name, 'issues'), `无法检查票据目录：${error.message}`);
+        setChildrenKnown(false);
+      }
       continue;
     }
     if (issuesInfo.isSymbolicLink()) {
       addError(hiddenErrorPath(featureEntry.name, 'issues'), '票据目录是符号链接；为避免越界读取已拒绝。');
+      setChildrenKnown(false);
       continue;
     }
     if (!issuesInfo.isDirectory()) {
       addError(hiddenErrorPath(featureEntry.name, 'issues'), 'issues 路径存在，但不是目录。');
+      setChildrenKnown(false);
       continue;
     }
 
@@ -214,12 +223,14 @@ export async function scanWorkspace(root) {
       issueEntries = await fs.readdir(issuesPath, { withFileTypes: true });
     } catch (error) {
       addError(hiddenErrorPath(featureEntry.name, 'issues'), `无法列出票据目录：${error.message}`);
+      setChildrenKnown(false);
       continue;
     }
     const markdownEntries = issueEntries.filter((entry) => /\.md$/i.test(entry.name));
     ticketCount += markdownEntries.length;
     if (ticketCount > MAX_TICKETS) {
       addError('.scratch', `票据数量超过 ${MAX_TICKETS} 上限；扫描不完整。`);
+      setChildrenKnown(false);
       break;
     }
 
@@ -260,6 +271,7 @@ export async function scanWorkspace(root) {
           recognition: '部分识别',
           findings: [],
           childIds: [],
+          childrenKnown: true,
           virtual: true,
           virtualReason: '',
           contentHash: null,
@@ -370,6 +382,36 @@ export async function scanWorkspace(root) {
     const parent = ticket.parentId ? parentsById.get(ticket.parentId) : null;
     if (parent) parent.childIds.push(ticket.id);
     else result.unowned.push(ticket);
+  }
+
+  const ticketsByFeature = new Map();
+  for (const ticket of result.tickets) {
+    if (!ticket.featureName || !ticket.ticketNumber) continue;
+    if (!ticketsByFeature.has(ticket.featureName)) ticketsByFeature.set(ticket.featureName, new Map());
+    const siblings = ticketsByFeature.get(ticket.featureName);
+    const group = siblings.get(ticket.ticketNumber);
+    if (group) group.push(ticket);
+    else siblings.set(ticket.ticketNumber, [ticket]);
+  }
+  const deriveBlocked = (record) => !!(record.blockedBy || []).some((number) => {
+    if (number === record.ticketNumber) return false;
+    const group = ticketsByFeature.get(record.featureName)?.get(number);
+    if (!group) return true;
+    if (group.length > 1) return false;
+    return !isCompletedStatus(group[0].ticketType, group[0].status);
+  });
+  for (const record of [...result.parents, ...result.tickets]) record.blocked = deriveBlocked(record);
+
+  const ticketsById = new Map(result.tickets.map((ticket) => [ticket.id, ticket]));
+  for (const parent of result.parents) {
+    const children = parent.childIds.map((id) => ticketsById.get(id)).filter(Boolean);
+    if (parent.childrenKnown === false) {
+      parent.progress = null;
+      continue;
+    }
+    const total = children.length;
+    const done = children.filter((child) => isCompletedStatus(child.ticketType, child.status)).length;
+    parent.progress = { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
   }
 
   return { result, internals };
@@ -676,13 +718,19 @@ export async function createPanelServer({
           const realScratch = await fs.realpath(scratchRoot);
           const markdown = await readSafeMarkdown(state.root, realScratch, context.relativePath);
           const parsed = parseMattMarkdown({ ...context, markdown });
+          const scanFacts = Object.fromEntries(
+            ['childIds', 'childrenKnown', 'progress', 'blocked']
+              .filter((key) => key in current)
+              .map((key) => [key, current[key]]),
+          );
           const record = context.kind === 'ticket'
-            ? finalizeTicketRecord(parsed, context)
+            ? { ...finalizeTicketRecord(parsed, context), ...scanFacts }
             : {
               ...parsed,
               id: context.id,
               relativePath: context.relativePath,
               parentId: context.parentId,
+              ...scanFacts,
             };
           const contentHash = hashMarkdown(markdown);
           record.contentHash = contentHash;

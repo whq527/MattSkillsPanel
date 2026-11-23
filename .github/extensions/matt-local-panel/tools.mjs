@@ -430,22 +430,13 @@ async function listIssues(root, args) {
   if (args.blocked !== undefined && typeof args.blocked !== 'boolean') throw new Error('blocked 必须是布尔值。');
   const { result } = await scanWorkspace(root);
   const candidates = [...result.parents, ...result.tickets].filter((record) => !record.virtual);
-  const ticketsByNumber = new Map();
-  for (const ticket of result.tickets) {
-    if (!ticket.virtual && ticket.ticketNumber) ticketsByNumber.set(`${ticket.featureName}\0${ticket.ticketNumber}`, ticket);
-  }
   const items = candidates.filter((record) => (!feature || record.relativePath.startsWith(`.scratch/${feature}/`))
       && (!kind || record.kind === kind)
       && (args.ticketType === undefined || record.ticketType === args.ticketType)
       && (args.status === undefined || normalized(record.status) === normalized(args.status)))
     .filter((record) => {
       if (args.blocked === undefined) return true;
-      const featureName = record.featureName || record.relativePath.split('/')[1];
-      const blocked = record.blockedBy.some((number) => {
-        const ticket = ticketsByNumber.get(`${featureName}\0${number}`);
-        return !ticket || !['done', 'resolved'].includes(normalized(ticket.status));
-      });
-      return args.blocked ? blocked : !blocked;
+      return args.blocked ? !!record.blocked : !record.blocked;
     })
     .map((record) => ({
       number: record.ticketNumber ? Number(record.ticketNumber) : null, relativePath: record.relativePath,

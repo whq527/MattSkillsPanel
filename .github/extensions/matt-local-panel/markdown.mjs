@@ -17,6 +17,18 @@ export function normalized(value) {
   return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
 }
 
+const COMPLETION_STATUS = {
+  task: 'done',
+  research: 'resolved',
+  prototype: 'resolved',
+  grilling: 'resolved',
+};
+
+export function isCompletedStatus(ticketType, status) {
+  const expected = COMPLETION_STATUS[normalized(ticketType)];
+  return !!expected && normalized(status) === expected;
+}
+
 export function unique(values) {
   return [...new Set(values.map((value) => String(value).trim()).filter(Boolean))];
 }
