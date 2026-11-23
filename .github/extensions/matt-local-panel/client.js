@@ -1,3 +1,4 @@
+import { buildActionPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 
@@ -10,6 +11,8 @@ const initializeButton = document.getElementById('initialize-project');
 const refreshButton = document.getElementById('refresh-workspace');
 const requirementButton = document.getElementById('new-requirement');
 const bugButton = document.getElementById('new-bug');
+const handoffButton = document.getElementById('handoff');
+const fixateButton = document.getElementById('fixate');
 const entryChooser = document.getElementById('entry-chooser');
 const closeEntryChooserButton = document.getElementById('close-entry-chooser');
 const pathDialog = document.getElementById('path-dialog');
@@ -257,12 +260,39 @@ function createCard(item, child = false) {
   if (facts.childNodes.length) button.appendChild(facts);
   entry.appendChild(button);
 
+  entry.appendChild(createCardAction(item));
+
   if (item.findings?.length) {
     const list = makeElement('ul', 'findings');
     for (const finding of item.findings) list.appendChild(makeElement('li', '', finding));
     entry.appendChild(list);
   }
   return entry;
+}
+
+// 卡片动作只有「复制提示词」一件事：按钮文字取派生出的动作名，条件不足时按钮禁用并给出原因。
+function createCardAction(item) {
+  const row = makeElement('div', 'card-actions');
+  let prepared;
+  try {
+    prepared = buildActionPrompt(item);
+  } catch (error) {
+    prepared = { actionKind: null, label: null, text: undefined, unavailableReason: error.message };
+  }
+
+  if (!prepared.actionKind) {
+    const reason = makeElement('span', 'action-unavailable', prepared.unavailableReason || '条件不足，未生成提示词。');
+    reason.setAttribute('role', 'note');
+    row.appendChild(reason);
+    return row;
+  }
+
+  const actionButton = makeElement('button', 'card-action-button', `复制「${prepared.label}」提示词`);
+  actionButton.type = 'button';
+  actionButton.title = `复制${prepared.label}动作的固定提示词；只写入剪贴板，不会创建、切换、预填或发送会话。`;
+  actionButton.addEventListener('click', () => void copyObjectAction(item));
+  row.appendChild(actionButton);
+  return row;
 }
 
 function renderErrors() {
@@ -715,6 +745,65 @@ async function copyPrompt(kind, label) {
   }
 }
 
+// 卡片与独立动作共用一条复制路径：结果只有「已复制」或「不可用/失败」，绝不声称会话操作成功。
+async function copyPreparedPrompt(prepared, label) {
+  if (!prepared.text) {
+    setNotice(`「${label}」不可用：${prepared.unavailableReason || '条件不足，未生成提示词。'}`, true);
+    return;
+  }
+  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+    setNotice('此 Canvas 宿主未提供剪贴板写入能力；提示词未复制。', true);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(prepared.text);
+    setNotice(`已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`);
+  } catch (error) {
+    setNotice(`复制「${label}」提示词失败：${error instanceof Error ? error.message : String(error)}`, true);
+  }
+}
+
+async function copyObjectAction(item) {
+  if (!item) return;
+  if (!snapshotStale.hidden) {
+    setNotice('当前目录刷新失败，无法确认对象状态；请修复原因后刷新再复制提示词。', true);
+    return;
+  }
+  try {
+    await copyPreparedPrompt(buildActionPrompt(item), item.title || '该对象');
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+async function copyShortcut(kind, extra = {}) {
+  if (!snapshotStale.hidden) {
+    setNotice('当前目录刷新失败，无法确认工作区状态；请修复原因后刷新再复制提示词。', true);
+    return;
+  }
+  // 「交接」两步走：已有交接文档就读它，没有就生成写入第一击的时间戳；不猜路径。
+  if (kind === 'handoff') {
+    let found;
+    try {
+      found = await postJson('/api/handoff', {});
+    } catch (error) {
+      setNotice(`无法确认交接文档：${error instanceof Error ? error.message : String(error)}`, true);
+      return;
+    }
+    const prepared = found.path
+      ? buildShortcutPrompt('handoff2', { path: found.path })
+      : buildShortcutPrompt('handoff1', { timestamp: handoffTimestamp() });
+    await copyPreparedPrompt(prepared, prepared.label || '交接');
+    return;
+  }
+  try {
+    const prepared = buildShortcutPrompt(kind, extra);
+    await copyPreparedPrompt(prepared, prepared.label || kind);
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
 async function openSelectedDirectory() {
   if (busy) return;
   if (!snapshot?.root) {
@@ -863,6 +952,8 @@ initializeButton.addEventListener('click', () => {
 });
 refreshButton.addEventListener('click', () => void refreshWorkspace());
 bugButton.addEventListener('click', () => void copyPrompt('newBugWayfinder', '新增 Bug'));
+handoffButton.addEventListener('click', () => void copyShortcut('handoff'));
+fixateButton.addEventListener('click', () => void copyShortcut('fixate'));
 
 requirementButton.addEventListener('click', () => {
   if (entryChooserOpen) {

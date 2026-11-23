@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseMattMarkdown, parseTicketNumber, isCompletedStatus } from './markdown.mjs';
-import { MAX_MARKDOWN_BYTES, RequestError, hashMarkdown, isWithin, readSafeMarkdown, toRelativePath, unique, validateWorkspaceRoot } from './workspace.mjs';
+import { MAX_MARKDOWN_BYTES, RequestError, findLatestHandoffDocument, hashMarkdown, isWithin, readSafeMarkdown, toRelativePath, unique, validateWorkspaceRoot } from './workspace.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -514,6 +514,9 @@ export async function createPanelServer({
   const client = await fs.readFile(path.join(extensionDirectory, 'client.js'));
   const styles = await fs.readFile(path.join(extensionDirectory, 'styles.css'));
   const prompts = await fs.readFile(path.join(extensionDirectory, 'prompts.mjs'));
+  const actions = await fs.readFile(path.join(extensionDirectory, 'actions.mjs'));
+  const actionTemplates = await fs.readFile(path.join(extensionDirectory, 'action-templates.mjs'));
+  const markdown = await fs.readFile(path.join(extensionDirectory, 'markdown.mjs'));
   const refreshChange = await fs.readFile(path.join(extensionDirectory, 'refresh-change.mjs'));
 
   let server;
@@ -579,6 +582,15 @@ export async function createPanelServer({
     return renderSnapshot();
   });
 
+  // 三条接口都要「把已记录根重新校验成真实路径，且必须与记录值一致」；这是同一件事，只写一遍。
+  const resolveConfirmedRoot = async (mismatchMessage) => {
+    if (!state.root) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
+    const recordedRoot = state.root;
+    const root = await validateWorkspaceRoot(recordedRoot);
+    if (root !== recordedRoot) throw new RequestError(409, mismatchMessage);
+    return root;
+  };
+
   const handle = async (request, response) => {
     const host = request.headers.host;
     const remote = request.socket.remoteAddress;
@@ -602,6 +614,9 @@ export async function createPanelServer({
       if (url.pathname === '/client.js') return sendFile(response, client, 'text/javascript; charset=utf-8');
       if (url.pathname === '/styles.css') return sendFile(response, styles, 'text/css; charset=utf-8');
       if (url.pathname === '/prompts.mjs') return sendFile(response, prompts, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/actions.mjs') return sendFile(response, actions, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/action-templates.mjs') return sendFile(response, actionTemplates, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/markdown.mjs') return sendFile(response, markdown, 'text/javascript; charset=utf-8');
       if (url.pathname === '/refresh-change.mjs') return sendFile(response, refreshChange, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);
       throw new RequestError(404, '请求资源不存在。');
@@ -646,20 +661,13 @@ export async function createPanelServer({
 
     if (url.pathname === '/api/open-workspace') {
       return enqueue(async () => {
-        if (!state.root) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
-        const recordedRoot = state.root;
         let root;
         try {
-          root = await validateWorkspaceRoot(recordedRoot);
+          root = await resolveConfirmedRoot('当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
-          return jsonResponse(response, 409, {
-            error: `当前已选目录不可用，未尝试打开其他路径：${detail}`,
-          }, origin);
-        }
-        if (root !== recordedRoot) {
-          return jsonResponse(response, 409, {
-            error: '当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。',
+          return jsonResponse(response, error.status || 409, {
+            error: error.status === 409 ? detail : `当前已选目录不可用，未尝试打开其他路径：${detail}`,
           }, origin);
         }
         try {
@@ -675,6 +683,27 @@ export async function createPanelServer({
           requested: true,
           message: '已向 Windows 文件资源管理器发送打开请求。',
         }, origin);
+      });
+    }
+
+    if (url.pathname === '/api/handoff') {
+      return enqueue(async () => {
+        let root;
+        try {
+          root = await resolveConfirmedRoot('当前目录真实路径已变化；为避免读取其他目录，已拒绝本次操作。');
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          return jsonResponse(response, error.status || 409, {
+            error: error.status === 409 ? detail : `当前已选目录不可用：${detail}`,
+          }, origin);
+        }
+        try {
+          const found = await findLatestHandoffDocument(root);
+          return jsonResponse(response, 200, found, origin);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          return jsonResponse(response, 500, { error: detail }, origin);
+        }
       });
     }
 

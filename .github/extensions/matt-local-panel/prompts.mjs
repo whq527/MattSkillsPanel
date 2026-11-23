@@ -113,13 +113,22 @@ const SETUP = `/setup-matt-pocock-skills
 
 const REQUIREMENT_PREFIX = '需求描述：';
 
-function expandShared(source) {
-  return source.replace(/\{\{shared:([A-Za-z][A-Za-z0-9]*)\}\}/g, (marker, name) => {
-    if (!Object.prototype.hasOwnProperty.call(SHARED, name)) {
-      throw new Error(`提示词缺少公共片段：${name}`);
-    }
-    return SHARED[name];
-  });
+export const SHARED_SECTIONS = SHARED;
+
+const SHARED_CYCLE_GUARD_LIMIT = 8;
+
+export function expandShared(source, sections = SHARED) {
+  let current = String(source);
+  for (let depth = 0; depth < SHARED_CYCLE_GUARD_LIMIT; depth += 1) {
+    if (!current.includes('{{shared:')) return current;
+    current = current.replace(/\{\{shared:([A-Za-z][A-Za-z0-9]*)\}\}/g, (marker, name) => {
+      if (!Object.prototype.hasOwnProperty.call(sections, name)) {
+        throw new Error(`提示词缺少公共片段：${name}`);
+      }
+      return sections[name];
+    });
+  }
+  throw new Error('公共片段互相引用形成环；已停止复制。');
 }
 
 function expandRepo(source, root) {

@@ -65,6 +65,37 @@ export async function validateWorkspaceRoot(input) {
   return realPath;
 }
 
+// 交接文档由会话写入 .scratch/handoff/，文件名固定为 <YYYYMMDD-HHMMSS-mmm>-<短标题>.md。
+// 面板只按文件名里的时间戳前缀取最新一份，不读正文、不推测路径。
+const HANDOFF_FILE_PATTERN = /^(\d{8}-\d{6}-\d{3})-[^\\/]+\.md$/i;
+
+export async function findLatestHandoffDocument(root) {
+  const scratchRoot = path.join(root, '.scratch');
+  const handoffRoot = path.join(scratchRoot, 'handoff');
+  let entries;
+  try {
+    entries = await fs.readdir(handoffRoot, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { file: null, path: null };
+    throw new Error(`无法列出 .scratch/handoff：${error.message}`);
+  }
+  const candidates = entries.filter((entry) => entry.isFile() && HANDOFF_FILE_PATTERN.test(entry.name));
+  if (!candidates.length) return { file: null, path: null };
+  const names = [];
+  for (const entry of candidates.sort((a, b) => HANDOFF_FILE_PATTERN.exec(a.name)[1].localeCompare(HANDOFF_FILE_PATTERN.exec(b.name)[1]))) {
+    const relativePath = toRelativePath(root, path.join(handoffRoot, entry.name));
+    try {
+      await readSafeMarkdown(root, scratchRoot, relativePath);
+      names.push(entry.name);
+    } catch {
+      // 不可安全读取的交接文档不参与「最新」判定，也不冒充可用路径。
+    }
+  }
+  if (!names.length) return { file: null, path: null };
+  const file = names.at(-1);
+  return { file, path: path.join(root, '.scratch', 'handoff', file) };
+}
+
 export async function readSafeMarkdown(root, scratchRoot, relativePath) {
   const parts = String(relativePath).split('/');
   if (!parts.length || parts.some((part) => !part || part === '.' || part === '..')) {

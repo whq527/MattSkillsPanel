@@ -29,6 +29,13 @@ export function isCompletedStatus(ticketType, status) {
   return !!expected && normalized(status) === expected;
 }
 
+// 解析层用这几个字面量表示「这一格没有可用值」；其他模块引用它们，不要各自再抄一遍。
+export const UNRECORDED_VALUES = Object.freeze(['未记录', '未读取', '不适用']);
+
+export function hasRecordedValue(value) {
+  return !!value && !UNRECORDED_VALUES.includes(String(value).trim());
+}
+
 export function unique(values) {
   return [...new Set(values.map((value) => String(value).trim()).filter(Boolean))];
 }

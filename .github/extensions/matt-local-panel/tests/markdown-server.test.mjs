@@ -705,3 +705,33 @@ test('serves the refresh classifier as a same-origin JavaScript module', async (
   assert.match(response.headers.get('content-type'), /^text\/javascript; charset=utf-8/);
   assert.match(await response.text(), /export function classifyRefreshChange/);
 });
+
+test('serves the action modules the panel imports, and only same-origin', async (t) => {
+  const panel = await createPanel(t);
+  for (const [pathname, marker] of [
+    ['/actions.mjs', /export function buildActionPrompt/],
+    ['/action-templates.mjs', /export const TICKET_TEMPLATES/],
+    ['/markdown.mjs', /export function isCompletedStatus/],
+  ]) {
+    const response = await fetch(new URL(pathname, panel.url));
+    assert.equal(response.status, 200, pathname);
+    assert.match(response.headers.get('content-type'), /^text\/javascript; charset=utf-8/, pathname);
+    assert.match(await response.text(), marker, pathname);
+  }
+});
+
+test('the page wires a copy-only action control for cards and shortcuts', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  assert.match(html, /id="handoff"/);
+  assert.match(html, /id="fixate"/);
+
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  assert.match(client, /buildActionPrompt/);
+  assert.match(client, /buildShortcutPrompt/);
+  assert.match(client, /createCardAction/);
+  const copyCalls = [...client.matchAll(/navigator\.clipboard\.writeText\(/g)];
+  assert.equal(copyCalls.length, 2, 'only copyPreparedPrompt and the legacy entry copy write to the clipboard');
+  // 任何路径都不得触碰会话草稿、创建或切换会话。
+  assert.doesNotMatch(client, /joinSession|createSession|switchSession|sessionDraft|insertText/);
+});
