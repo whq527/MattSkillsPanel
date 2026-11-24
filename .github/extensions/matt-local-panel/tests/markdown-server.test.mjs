@@ -711,6 +711,7 @@ test('serves the action modules the panel imports, and only same-origin', async 
   for (const [pathname, marker] of [
     ['/actions.mjs', /export function buildActionPrompt/],
     ['/action-templates.mjs', /export const TICKET_TEMPLATES/],
+    ['/prompt-overrides.mjs', /export function promptTemplateText/],
     ['/markdown.mjs', /export function isCompletedStatus/],
   ]) {
     const response = await fetch(new URL(pathname, panel.url));
@@ -718,6 +719,22 @@ test('serves the action modules the panel imports, and only same-origin', async 
     assert.match(response.headers.get('content-type'), /^text\/javascript; charset=utf-8/, pathname);
     assert.match(await response.text(), marker, pathname);
   }
+});
+
+test('the prompt-template editor exposes explicit save, cancel and preview controls', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+
+  assert.match(html, /id="prompt-templates"/);
+  assert.match(html, /id="prompt-template-list"/);
+  assert.match(html, /id="prompt-template-editor"/);
+  assert.match(html, /id="prompt-template-preview-button"/);
+  assert.match(html, /id="prompt-template-save"/);
+  assert.match(html, /id="prompt-template-cancel"/);
+  assert.doesNotMatch(html, /恢复默认/);
+  assert.match(client, /\/api\/prompt-templates\/preview/);
+  assert.match(client, /放弃草稿并切换条目/);
 });
 
 test('the page wires a copy-only action control for cards and shortcuts', async (t) => {

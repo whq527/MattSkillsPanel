@@ -6,6 +6,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseMattMarkdown, parseTicketNumber, isCompletedStatus } from './markdown.mjs';
 import { MAX_MARKDOWN_BYTES, RequestError, findLatestHandoffDocument, hashMarkdown, isWithin, readSafeMarkdown, toRelativePath, unique, validateWorkspaceRoot } from './workspace.mjs';
+import {
+  listPromptTemplates, loadPromptConfiguration, previewPromptTemplate, savePromptTemplate, validatePromptTemplate,
+} from './prompt-templates.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -499,8 +502,10 @@ function openWorkspaceDirectory(root) {
 export async function createPanelServer({
   sessionWorkingDirectory,
   openDirectory = openWorkspaceDirectory,
+  promptConfigDirectory = extensionDirectory,
 } = {}) {
   if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
+  const promptConfiguration = await loadPromptConfiguration(promptConfigDirectory);
   const state = {
     root: null,
     snapshot: null,
@@ -508,12 +513,16 @@ export async function createPanelServer({
     internals: new Map(),
     workspaceSource: null,
     workspaceMessage: null,
+    promptConfigDirectory,
+    promptTemplateConfig: promptConfiguration.config,
+    promptTemplateNotice: promptConfiguration.notice,
     queue: Promise.resolve(),
   };
   const page = await fs.readFile(path.join(extensionDirectory, 'index.html'));
   const client = await fs.readFile(path.join(extensionDirectory, 'client.js'));
   const styles = await fs.readFile(path.join(extensionDirectory, 'styles.css'));
   const prompts = await fs.readFile(path.join(extensionDirectory, 'prompts.mjs'));
+  const promptOverrides = await fs.readFile(path.join(extensionDirectory, 'prompt-overrides.mjs'));
   const actions = await fs.readFile(path.join(extensionDirectory, 'actions.mjs'));
   const actionTemplates = await fs.readFile(path.join(extensionDirectory, 'action-templates.mjs'));
   const markdown = await fs.readFile(path.join(extensionDirectory, 'markdown.mjs'));
@@ -536,7 +545,20 @@ export async function createPanelServer({
     tickets: (state.snapshot?.tickets ?? []).map(publicObject),
     unowned: (state.snapshot?.unowned ?? []).map(publicObject),
     errors: state.snapshot?.errors ?? (state.snapshotError ? [state.snapshotError] : []),
+    promptTemplates: state.promptTemplateConfig,
+    promptTemplateNotice: state.promptTemplateNotice,
   });
+
+  const reloadPromptConfiguration = async () => {
+    try {
+      const loaded = await loadPromptConfiguration(state.promptConfigDirectory);
+      state.promptTemplateConfig = loaded.config;
+      state.promptTemplateNotice = loaded.notice;
+      return loaded;
+    } catch (error) {
+      throw new RequestError(500, `提示词模板配置加载失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
 
   const setSessionWorkspace = (workingDirectory) => enqueue(async () => {
     state.root = null;
@@ -614,11 +636,29 @@ export async function createPanelServer({
       if (url.pathname === '/client.js') return sendFile(response, client, 'text/javascript; charset=utf-8');
       if (url.pathname === '/styles.css') return sendFile(response, styles, 'text/css; charset=utf-8');
       if (url.pathname === '/prompts.mjs') return sendFile(response, prompts, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/prompt-overrides.mjs') return sendFile(response, promptOverrides, 'text/javascript; charset=utf-8');
       if (url.pathname === '/actions.mjs') return sendFile(response, actions, 'text/javascript; charset=utf-8');
       if (url.pathname === '/action-templates.mjs') return sendFile(response, actionTemplates, 'text/javascript; charset=utf-8');
       if (url.pathname === '/markdown.mjs') return sendFile(response, markdown, 'text/javascript; charset=utf-8');
       if (url.pathname === '/refresh-change.mjs') return sendFile(response, refreshChange, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);
+      if (url.pathname === '/api/prompt-template-config') {
+        await reloadPromptConfiguration();
+        return jsonResponse(response, 200, {
+          config: state.promptTemplateConfig,
+          notice: state.promptTemplateNotice,
+        }, origin);
+      }
+      if (url.pathname === '/api/prompt-templates') {
+        await reloadPromptConfiguration();
+        return jsonResponse(response, 200, {
+          templateSetVersion: state.promptTemplateConfig.templateSetVersion,
+          config: state.promptTemplateConfig,
+          items: listPromptTemplates(state.promptTemplateConfig),
+          notice: state.promptTemplateNotice,
+          fileName: 'prompt-templates.json',
+        }, origin);
+      }
       throw new RequestError(404, '请求资源不存在。');
     }
 
@@ -631,6 +671,51 @@ export async function createPanelServer({
       throw new RequestError(403, '拒绝非同源页面读取本地文件。');
     }
     const body = await readJsonBody(request);
+
+    if (url.pathname === '/api/prompt-templates/preview') {
+      if (typeof body.id !== 'string' || typeof body.text !== 'string') {
+        throw new RequestError(400, '预览请求必须包含模板标识和正文。');
+      }
+      const latest = await reloadPromptConfiguration();
+      if (latest.notice) {
+        throw new RequestError(409, `模板集版本已更新并重置；请重新打开编辑器后再预览。${latest.notice}`);
+      }
+      try {
+        const text = previewPromptTemplate(body.id, body.text, state.promptTemplateConfig);
+        return jsonResponse(response, 200, { text }, origin);
+      } catch (error) {
+        throw new RequestError(400, error instanceof Error ? error.message : String(error));
+      }
+    }
+
+    if (url.pathname === '/api/prompt-templates/save') {
+      if (typeof body.id !== 'string' || typeof body.text !== 'string') {
+        throw new RequestError(400, '保存请求必须包含模板标识和正文。');
+      }
+      const latest = await reloadPromptConfiguration();
+      if (latest.notice) {
+        throw new RequestError(409, `模板集版本已更新并重置；请重新打开编辑器后再保存。${latest.notice}`);
+      }
+      try {
+        validatePromptTemplate(body.id, body.text, state.promptTemplateConfig);
+      } catch (error) {
+        throw new RequestError(400, error instanceof Error ? error.message : String(error));
+      }
+      try {
+        state.promptTemplateConfig = await savePromptTemplate(
+          state.promptConfigDirectory,
+          body.id,
+          body.text,
+        );
+        state.promptTemplateNotice = null;
+        return jsonResponse(response, 200, {
+          config: state.promptTemplateConfig,
+          items: listPromptTemplates(state.promptTemplateConfig),
+        }, origin);
+      } catch (error) {
+        throw new RequestError(500, `保存失败；上一次有效配置保持不变：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
 
     if (url.pathname === '/api/refresh') {
       return enqueue(async () => {
@@ -786,7 +871,7 @@ export async function createPanelServer({
       }
       const status = error instanceof RequestError ? error.status : 500;
       jsonResponse(response, status, {
-        error: status === 500 ? '面板请求失败；未将读取失败显示为空项目。' : error.message,
+        error: error instanceof RequestError ? error.message : '面板请求失败；未将读取失败显示为空项目。',
       }, origin);
     });
   });

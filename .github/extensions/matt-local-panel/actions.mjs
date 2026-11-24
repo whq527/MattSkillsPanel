@@ -3,6 +3,7 @@ import {
 } from './action-templates.mjs';
 import { hasRecordedValue, isCompletedStatus, normalized } from './markdown.mjs';
 import { SHARED_SECTIONS, expandShared } from './prompts.mjs';
+import { promptSharedSections, promptTemplateText } from './prompt-overrides.mjs';
 
 // 公共小节与模板均逐字取自参考项目，与 prompts.mjs 的既有做法一致：
 // 复制出来的文本可以直接粘到任何存在该技能套件的仓库里。
@@ -132,8 +133,9 @@ function containerValues(item, kind) {
   return values;
 }
 
-function render(template, values) {
-  const expanded = expandShared(template, SHARED);
+function render(template, values, configuration, id) {
+  const source = promptTemplateText(configuration, id, template);
+  const expanded = expandShared(source, promptSharedSections(configuration, SHARED));
   const missing = [];
   const text = expanded.replace(PLACEHOLDER, (marker, name) => {
     if (!Object.prototype.hasOwnProperty.call(values, name)) {
@@ -150,7 +152,7 @@ function unavailable(reason) {
   return { actionKind: null, label: null, text: undefined, unavailableReason: reason };
 }
 
-export function buildActionPrompt(item) {
+export function buildActionPrompt(item, configuration) {
   if (!item || typeof item !== 'object') throw new TypeError('需要一个已解析的本地 Markdown 对象。');
   if (isUnreadable(item)) {
     return unavailable('这个文件当前无法读取；没有以缓存内容生成提示词。修复读取原因后再试。');
@@ -167,7 +169,7 @@ export function buildActionPrompt(item) {
     return {
       actionKind: container.kind,
       label: CONTAINER_LABELS[container.kind],
-      text: render(template.text, containerValues(item, container.kind)),
+      text: render(template.text, containerValues(item, container.kind), configuration, template.template),
       unavailableReason: null,
     };
   }
@@ -179,7 +181,7 @@ export function buildActionPrompt(item) {
   return {
     actionKind: kind,
     label: ACTION_LABELS[kind],
-    text: render(template.text, { url: item.relativePath || '' }),
+    text: render(template.text, { url: item.relativePath || '' }, configuration, template.template),
     unavailableReason: null,
   };
 }
@@ -192,12 +194,13 @@ export function handoffTimestamp(date = new Date()) {
 }
 
 // handoff1 需要时间戳，handoff2 需要上一次会话产出的交接文档路径：两者面板都无法凭空生成。
-export function buildShortcutPrompt(kind, options = {}) {
+export function buildShortcutPrompt(kind, options = {}, configuration) {
   if (kind === 'fixate') {
+    const template = OTHER_TEMPLATES.fixate;
     return {
       actionKind: 'fixate',
       label: SHORTCUT_LABELS.fixate,
-      text: render(OTHER_TEMPLATES.fixate.text, {}),
+      text: render(template.text, {}, configuration, template.template),
       unavailableReason: null,
     };
   }
@@ -205,10 +208,11 @@ export function buildShortcutPrompt(kind, options = {}) {
     if (!options.timestamp) {
       return unavailable('交接第一击需要一个交接文档时间戳，由会话生成交接文档时才产生；面板无法凭空生成，暂不可用。');
     }
+    const template = SHORTCUT_TEMPLATES.handoff1;
     return {
       actionKind: 'handoff1',
       label: SHORTCUT_LABELS.handoff1,
-      text: render(SHORTCUT_TEMPLATES.handoff1.text, { ts: options.timestamp }),
+      text: render(template.text, { ts: options.timestamp }, configuration, template.template),
       unavailableReason: null,
     };
   }
@@ -216,18 +220,19 @@ export function buildShortcutPrompt(kind, options = {}) {
     if (!options.path) {
       return unavailable('交接第二击要读上一会话生成的交接文档，路径由那次会话产出；面板无法凭空生成，暂不可用。');
     }
+    const template = SHORTCUT_TEMPLATES.handoff2;
     return {
       actionKind: 'handoff2',
       label: SHORTCUT_LABELS.handoff2,
-      text: render(SHORTCUT_TEMPLATES.handoff2.text, { path: options.path }),
+      text: render(template.text, { path: options.path }, configuration, template.template),
       unavailableReason: null,
     };
   }
   if (kind === 'handoff') {
     // 有交接文档就读它，没有就给出写入第一击（时间戳由此刻生成，不猜已有文件）。
     return options.path
-      ? buildShortcutPrompt('handoff2', options)
-      : buildShortcutPrompt('handoff1', { timestamp: options.timestamp || handoffTimestamp() });
+      ? buildShortcutPrompt('handoff2', options, configuration)
+      : buildShortcutPrompt('handoff1', { timestamp: options.timestamp || handoffTimestamp() }, configuration);
   }
   return unavailable(`未知的独立动作「${kind}」，没有复制任何内容。`);
 }

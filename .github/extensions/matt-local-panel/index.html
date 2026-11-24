@@ -35,6 +35,9 @@
           <span class="toolbar-icon refresh-icon" aria-hidden="true">↻</span>
           <span>刷新</span>
         </button>
+        <button type="button" id="prompt-templates" class="toolbar-button">
+          <span>提示词模板</span>
+        </button>
 
         <button type="button" id="new-requirement" class="toolbar-button requirement-button"
           aria-haspopup="dialog" aria-expanded="false" aria-controls="entry-chooser">
@@ -190,6 +193,40 @@
           </div>
           <div id="preview" class="preview-content" aria-live="polite">
             <p class="empty-note">选择一张卡片以只读读取并预览对应文件。</p>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section id="prompt-template-view" class="prompt-template-view" hidden aria-labelledby="prompt-template-heading">
+      <div class="prompt-template-heading">
+        <div>
+          <h2 id="prompt-template-heading">提示词模板</h2>
+          <p>编辑只影响提示词正文和共享片段；入口名称、动作路由与可用条件保持不变。</p>
+        </div>
+        <button type="button" id="prompt-template-cancel" class="secondary-button">取消并返回</button>
+      </div>
+      <div class="prompt-template-layout">
+        <section class="prompt-template-list-panel" aria-labelledby="prompt-template-list-heading">
+          <h3 id="prompt-template-list-heading">模板与共享片段</h3>
+          <div id="prompt-template-list" class="prompt-template-list" role="listbox" aria-label="选择提示词模板"></div>
+        </section>
+        <section class="prompt-template-editor-panel" aria-labelledby="prompt-template-name">
+          <h3 id="prompt-template-name" tabindex="-1">选择模板</h3>
+          <p id="prompt-template-impact" class="prompt-template-impact" hidden></p>
+          <label class="sr-only" for="prompt-template-editor">提示词模板正文</label>
+          <textarea id="prompt-template-editor" rows="18" spellcheck="false" aria-describedby="prompt-template-preview-error"></textarea>
+          <p id="prompt-template-preview-error" class="prompt-template-error" role="alert"></p>
+          <div class="prompt-template-actions">
+            <button type="button" id="prompt-template-preview-button" class="secondary-button">预览</button>
+            <button type="button" id="prompt-template-save" disabled>保存</button>
+          </div>
+          <div class="prompt-template-preview-panel">
+            <h4>示例展开预览</h4>
+            <p>预览只显示文本，不会复制、创建或操作会话，也不会发送提示词。</p>
+            <div id="prompt-template-preview" class="prompt-template-preview" aria-live="polite">
+              <p class="empty-note">编辑正文后点击“预览”。</p>
+            </div>
           </div>
         </section>
       </div>

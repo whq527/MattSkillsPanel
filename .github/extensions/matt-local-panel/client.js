@@ -9,6 +9,7 @@ const directoryMenu = document.getElementById('directory-menu');
 const manualRootButton = document.getElementById('manual-root');
 const initializeButton = document.getElementById('initialize-project');
 const refreshButton = document.getElementById('refresh-workspace');
+const promptTemplatesButton = document.getElementById('prompt-templates');
 const requirementButton = document.getElementById('new-requirement');
 const bugButton = document.getElementById('new-bug');
 const handoffButton = document.getElementById('handoff');
@@ -31,8 +32,26 @@ const preview = document.getElementById('preview');
 const columns = document.querySelector('.columns');
 const previewHeading = document.getElementById('preview-heading');
 const returnToListButton = document.getElementById('return-to-list');
+const promptTemplateView = document.getElementById('prompt-template-view');
+const promptTemplateList = document.getElementById('prompt-template-list');
+const promptTemplateName = document.getElementById('prompt-template-name');
+const promptTemplateImpact = document.getElementById('prompt-template-impact');
+const promptTemplateEditor = document.getElementById('prompt-template-editor');
+const promptTemplatePreview = document.getElementById('prompt-template-preview');
+const promptTemplatePreviewError = document.getElementById('prompt-template-preview-error');
+const promptTemplatePreviewButton = document.getElementById('prompt-template-preview-button');
+const promptTemplateSaveButton = document.getElementById('prompt-template-save');
+const promptTemplateCancelButton = document.getElementById('prompt-template-cancel');
 
 let snapshot = null;
+let promptConfiguration = null;
+let promptCatalog = [];
+let selectedPromptTemplate = null;
+let promptDraft = '';
+let promptBaseline = '';
+let previewedDraft = null;
+let promptPreviewRequest = 0;
+let promptEditorBusy = false;
 const collapsedParents = new Set();
 let selectedId = null;
 let selectedContentHash = null;
@@ -154,11 +173,196 @@ async function postJson(endpoint, value) {
   return result;
 }
 
+async function getJson(endpoint) {
+  const response = await fetch(endpoint, {
+    method: 'GET',
+    mode: 'same-origin',
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+  });
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error('本地面板返回了无法识别的响应。');
+  }
+  if (!response.ok) throw new Error(result.error || `本地面板请求失败（${response.status}）。`);
+  return result;
+}
+
+async function refreshPromptConfiguration() {
+  const result = await getJson('/api/prompt-template-config');
+  promptConfiguration = result.config;
+  return result.notice;
+}
+
 function makeElement(tag, className, text) {
   const element = document.createElement(tag);
   if (className) element.className = className;
   if (text !== undefined) element.textContent = String(text);
   return element;
+}
+
+function promptTemplateIsDirty() {
+  return selectedPromptTemplate !== null && promptDraft !== promptBaseline;
+}
+
+function updatePromptEditorButtons() {
+  promptTemplatePreviewButton.disabled = promptEditorBusy;
+  promptTemplateCancelButton.disabled = promptEditorBusy;
+  promptTemplateSaveButton.disabled = promptEditorBusy
+    || !promptTemplateIsDirty()
+    || previewedDraft !== promptDraft;
+  promptTemplateEditor.disabled = promptEditorBusy;
+  promptTemplateList.setAttribute('aria-busy', String(promptEditorBusy));
+  for (const button of promptTemplateList.querySelectorAll('button')) {
+    button.disabled = promptEditorBusy;
+  }
+}
+
+function renderPromptTemplateList() {
+  promptTemplateList.replaceChildren();
+  const groups = new Map();
+  for (const item of promptCatalog) {
+    if (!groups.has(item.group)) groups.set(item.group, []);
+    groups.get(item.group).push(item);
+  }
+  for (const [group, items] of groups) {
+    const section = makeElement('section', 'prompt-template-group');
+    section.appendChild(makeElement('h3', '', group));
+    for (const item of items) {
+      const button = makeElement('button', 'prompt-template-choice', item.label);
+      button.type = 'button';
+      button.dataset.templateId = item.id;
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(item.id === selectedPromptTemplate));
+      button.addEventListener('click', () => selectPromptTemplate(item.id));
+      section.appendChild(button);
+    }
+    promptTemplateList.appendChild(section);
+  }
+}
+
+function selectPromptTemplate(id) {
+  if (id === selectedPromptTemplate) return;
+  if (promptTemplateIsDirty()
+    && !window.confirm('当前模板有未保存草稿；放弃草稿并切换条目吗？')) return;
+  const item = promptCatalog.find((entry) => entry.id === id);
+  if (!item) return;
+
+  selectedPromptTemplate = id;
+  promptDraft = item.text;
+  promptBaseline = item.text;
+  previewedDraft = null;
+  promptPreviewRequest += 1;
+  promptTemplateEditor.value = promptDraft;
+  promptTemplateName.textContent = `${item.group} · ${item.label}`;
+  promptTemplateImpact.hidden = !item.usedBy;
+  promptTemplateImpact.textContent = item.usedBy
+    ? (item.usedBy.length
+      ? `修改后会影响：${item.usedBy.join('、')}`
+      : '目前没有提示词入口引用此片段。')
+    : '';
+  promptTemplatePreview.replaceChildren(makeElement('p', 'empty-note', '编辑正文后点击“预览”，用示例值检查展开结果。'));
+  promptTemplatePreviewError.textContent = '';
+  for (const button of promptTemplateList.querySelectorAll('[data-template-id]')) {
+    button.setAttribute('aria-selected', String(button.dataset.templateId === id));
+  }
+  updatePromptEditorButtons();
+}
+
+function closePromptTemplateEditor() {
+  if (promptEditorBusy) return;
+  if (promptTemplateIsDirty()
+    && !window.confirm('当前模板有未保存草稿；放弃草稿并关闭编辑器吗？')) return;
+  promptTemplateView.hidden = true;
+  workspaceView.hidden = !snapshot?.root;
+  promptPreviewRequest += 1;
+  selectedPromptTemplate = null;
+  promptDraft = '';
+  promptBaseline = '';
+  previewedDraft = null;
+  setNotice('提示词模板编辑已取消；未保存内容未生效。');
+  promptTemplatesButton.focus();
+}
+
+async function openPromptTemplateEditor() {
+  if (!promptTemplateView.hidden) {
+    promptTemplateEditor.focus();
+    return;
+  }
+  closeDirectoryMenu(false);
+  closeEntryChooser(false);
+  promptTemplatesButton.disabled = true;
+  setNotice('正在读取已保存的提示词模板…');
+  try {
+    const result = await getJson('/api/prompt-templates');
+    promptConfiguration = result.config;
+    promptCatalog = result.items;
+    promptTemplateView.hidden = false;
+    workspaceView.hidden = true;
+    renderPromptTemplateList();
+    selectPromptTemplate(promptCatalog[0]?.id);
+    promptTemplateEditor.focus();
+    setNotice(result.notice || `模板保存在扩展目录的 ${result.fileName} 中；任务工作区不会写入配置。`);
+  } catch (error) {
+    setNotice(`无法打开提示词模板：${error.message}`, true);
+  } finally {
+    promptTemplatesButton.disabled = false;
+  }
+}
+
+async function previewPromptDraft() {
+  if (!selectedPromptTemplate || promptEditorBusy) return;
+  const request = ++promptPreviewRequest;
+  promptEditorBusy = true;
+  promptTemplatePreviewError.textContent = '';
+  updatePromptEditorButtons();
+  try {
+    const result = await postJson('/api/prompt-templates/preview', {
+      id: selectedPromptTemplate,
+      text: promptDraft,
+    });
+    if (request !== promptPreviewRequest) return;
+    previewedDraft = promptDraft;
+    promptTemplatePreview.replaceChildren(makeElement('pre', 'prompt-template-preview-text', result.text));
+    setNotice('预览已更新；仅显示文本，未复制或操作会话。');
+  } catch (error) {
+    if (request !== promptPreviewRequest) return;
+    previewedDraft = null;
+    promptTemplatePreviewError.textContent = error.message;
+    promptTemplatePreview.replaceChildren(makeElement('p', 'empty-note', '模板校验失败，无法生成预览。'));
+    setNotice(`无法预览提示词模板：${error.message}`, true);
+  } finally {
+    if (request === promptPreviewRequest) {
+      promptEditorBusy = false;
+      updatePromptEditorButtons();
+    }
+  }
+}
+
+async function savePromptDraft() {
+  if (!selectedPromptTemplate || !promptTemplateIsDirty() || previewedDraft !== promptDraft || promptEditorBusy) return;
+  promptEditorBusy = true;
+  updatePromptEditorButtons();
+  try {
+    const result = await postJson('/api/prompt-templates/save', {
+      id: selectedPromptTemplate,
+      text: promptDraft,
+    });
+    promptConfiguration = result.config;
+    promptCatalog = result.items;
+    promptBaseline = promptDraft;
+    renderPromptTemplateList();
+    if (snapshot?.root) renderList();
+    setNotice('提示词模板已保存；后续生成将使用新正文。');
+  } catch (error) {
+    setNotice(`保存提示词模板失败：${error.message}`, true);
+  } finally {
+    promptEditorBusy = false;
+    updatePromptEditorButtons();
+  }
 }
 
 function currentObjects() {
@@ -275,7 +479,7 @@ function createCardAction(item) {
   const row = makeElement('div', 'card-actions');
   let prepared;
   try {
-    prepared = buildActionPrompt(item);
+    prepared = buildActionPrompt(item, promptConfiguration);
   } catch (error) {
     prepared = { actionKind: null, label: null, text: undefined, unavailableReason: error.message };
   }
@@ -378,7 +582,8 @@ function renderList() {
 
 function renderSnapshot(nextSnapshot) {
   snapshot = nextSnapshot;
-  workspaceView.hidden = !snapshot?.root;
+  promptConfiguration = nextSnapshot?.promptTemplates || promptConfiguration;
+  workspaceView.hidden = !snapshot?.root || !promptTemplateView.hidden;
   updateDirectoryButton(snapshot);
   if (!snapshot?.root) {
     collapsedParents.clear();
@@ -730,36 +935,39 @@ function showPathDialog() {
 }
 
 async function copyPrompt(kind, label) {
+  let configNotice;
   try {
     if (!snapshotStale.hidden) {
       throw new Error('当前目录刷新失败，无法确认工作区状态；请修复原因后刷新或重新选择目录，再复制提示词。');
     }
-    const text = buildCopyPrompt(kind, snapshot?.root);
+    configNotice = await refreshPromptConfiguration();
+    const text = buildCopyPrompt(kind, snapshot?.root, promptConfiguration);
     if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
       throw new Error('此 Canvas 宿主未提供剪贴板写入能力；提示词未复制。');
     }
     await navigator.clipboard.writeText(text);
-    setNotice(`已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`);
+    setNotice([configNotice, `已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`]
+      .filter(Boolean).join(' '));
   } catch (error) {
-    setNotice(error instanceof Error ? error.message : String(error), true);
+    setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
   }
 }
 
 // 卡片与独立动作共用一条复制路径：结果只有「已复制」或「不可用/失败」，绝不声称会话操作成功。
-async function copyPreparedPrompt(prepared, label) {
+async function copyPreparedPrompt(prepared, label, prefix = '') {
   if (!prepared.text) {
-    setNotice(`「${label}」不可用：${prepared.unavailableReason || '条件不足，未生成提示词。'}`, true);
+    setNotice(`${prefix ? `${prefix} ` : ''}「${label}」不可用：${prepared.unavailableReason || '条件不足，未生成提示词。'}`, true);
     return;
   }
   if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-    setNotice('此 Canvas 宿主未提供剪贴板写入能力；提示词未复制。', true);
+    setNotice(`${prefix ? `${prefix} ` : ''}此 Canvas 宿主未提供剪贴板写入能力；提示词未复制。`, true);
     return;
   }
   try {
     await navigator.clipboard.writeText(prepared.text);
-    setNotice(`已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`);
+    setNotice(`${prefix ? `${prefix} ` : ''}已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`);
   } catch (error) {
-    setNotice(`复制「${label}」提示词失败：${error instanceof Error ? error.message : String(error)}`, true);
+    setNotice(`${prefix ? `${prefix} ` : ''}复制「${label}」提示词失败：${error instanceof Error ? error.message : String(error)}`, true);
   }
 }
 
@@ -769,10 +977,12 @@ async function copyObjectAction(item) {
     setNotice('当前目录刷新失败，无法确认对象状态；请修复原因后刷新再复制提示词。', true);
     return;
   }
+  let configNotice;
   try {
-    await copyPreparedPrompt(buildActionPrompt(item), item.title || '该对象');
+    configNotice = await refreshPromptConfiguration();
+    await copyPreparedPrompt(buildActionPrompt(item, promptConfiguration), item.title || '该对象', configNotice || '');
   } catch (error) {
-    setNotice(error instanceof Error ? error.message : String(error), true);
+    setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
   }
 }
 
@@ -781,26 +991,40 @@ async function copyShortcut(kind, extra = {}) {
     setNotice('当前目录刷新失败，无法确认工作区状态；请修复原因后刷新再复制提示词。', true);
     return;
   }
+  let configNotice;
+  try {
+    configNotice = await refreshPromptConfiguration();
+  } catch (error) {
+    setNotice(`读取提示词模板配置失败：${error instanceof Error ? error.message : String(error)}`, true);
+    return;
+  }
   // 「交接」两步走：已有交接文档就读它，没有就生成写入第一击的时间戳；不猜路径。
   if (kind === 'handoff') {
     let found;
     try {
       found = await postJson('/api/handoff', {});
     } catch (error) {
-      setNotice(`无法确认交接文档：${error instanceof Error ? error.message : String(error)}`, true);
+      setNotice([
+        configNotice,
+        `无法确认交接文档：${error instanceof Error ? error.message : String(error)}`,
+      ].filter(Boolean).join(' '), true);
       return;
     }
-    const prepared = found.path
-      ? buildShortcutPrompt('handoff2', { path: found.path })
-      : buildShortcutPrompt('handoff1', { timestamp: handoffTimestamp() });
-    await copyPreparedPrompt(prepared, prepared.label || '交接');
+    try {
+      const prepared = found.path
+        ? buildShortcutPrompt('handoff2', { path: found.path }, promptConfiguration)
+        : buildShortcutPrompt('handoff1', { timestamp: handoffTimestamp() }, promptConfiguration);
+      await copyPreparedPrompt(prepared, prepared.label || '交接', configNotice || '');
+    } catch (error) {
+      setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
+    }
     return;
   }
   try {
-    const prepared = buildShortcutPrompt(kind, extra);
-    await copyPreparedPrompt(prepared, prepared.label || kind);
+    const prepared = buildShortcutPrompt(kind, extra, promptConfiguration);
+    await copyPreparedPrompt(prepared, prepared.label || kind, configNotice || '');
   } catch (error) {
-    setNotice(error instanceof Error ? error.message : String(error), true);
+    setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
   }
 }
 
@@ -951,6 +1175,18 @@ initializeButton.addEventListener('click', () => {
   void copyPrompt('setupRun', '初始化');
 });
 refreshButton.addEventListener('click', () => void refreshWorkspace());
+promptTemplatesButton.addEventListener('click', () => void openPromptTemplateEditor());
+promptTemplateEditor.addEventListener('input', () => {
+  promptDraft = promptTemplateEditor.value;
+  previewedDraft = null;
+  promptPreviewRequest += 1;
+  promptTemplatePreviewError.textContent = '';
+  promptTemplatePreview.replaceChildren(makeElement('p', 'empty-note', '草稿已更改；点击“预览”检查展开结果后再保存。'));
+  updatePromptEditorButtons();
+});
+promptTemplatePreviewButton.addEventListener('click', () => void previewPromptDraft());
+promptTemplateSaveButton.addEventListener('click', () => void savePromptDraft());
+promptTemplateCancelButton.addEventListener('click', closePromptTemplateEditor);
 bugButton.addEventListener('click', () => void copyPrompt('newBugWayfinder', '新增 Bug'));
 handoffButton.addEventListener('click', () => void copyShortcut('handoff'));
 fixateButton.addEventListener('click', () => void copyShortcut('fixate'));
@@ -1011,7 +1247,10 @@ document.addEventListener('pointerdown', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    if (entryChooserOpen) {
+    if (!promptTemplateView.hidden) {
+      event.preventDefault();
+      closePromptTemplateEditor();
+    } else if (entryChooserOpen) {
       event.preventDefault();
       closeEntryChooser(true);
     } else if (!directoryMenu.hidden) {
@@ -1068,6 +1307,7 @@ async function restoreSessionState() {
     });
     if (!response.ok) throw new Error(`本地面板状态读取失败（${response.status}）。`);
     const restored = await response.json();
+    promptConfiguration = restored.promptTemplates || null;
     if (restored.root) {
       renderSnapshot(restored);
       setNotice(restored.workspaceSource === 'automatic'
@@ -1080,6 +1320,7 @@ async function restoreSessionState() {
     } else {
       setNotice(restored.workspaceMessage || '请手动选择并确认目录，包括空项目。');
     }
+    if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
   } catch (error) {
     setNotice(error.message, true);
   }

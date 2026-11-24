@@ -1,3 +1,5 @@
+import { promptSharedSections, promptTemplateText } from './prompt-overrides.mjs';
+
 // Snapshot of the Chinese templates from:
 // dsh-mattpocock-skills-deck/config/prompts/ticket-creation.yaml
 // (newWayfinder v31, newSpec v7, newBugWayfinder v18, newBugFields fragment),
@@ -114,6 +116,12 @@ const SETUP = `/setup-matt-pocock-skills
 const REQUIREMENT_PREFIX = '需求描述：';
 
 export const SHARED_SECTIONS = SHARED;
+export const COPY_PROMPT_TEMPLATES = Object.freeze({
+  newWayfinder: `${WAYFINDER}\n\n${REQUIREMENT_PREFIX}`,
+  newSpec: `${SPEC}\n\n${REQUIREMENT_PREFIX}`,
+  newBugWayfinder: `${BUG}${BUG_FIELDS}`,
+  setupRun: SETUP,
+});
 
 const SHARED_CYCLE_GUARD_LIMIT = 8;
 
@@ -139,28 +147,25 @@ function expandRepo(source, root) {
 }
 
 function assertExpanded(source) {
-  if (/\{\{shared:|\{repo\}/.test(source)) {
+  if (/\{\{shared:|\{[A-Za-z][A-Za-z0-9]*\}/.test(source)) {
     throw new Error('提示词仍含未展开的公共片段或占位符；已停止复制。');
   }
   return source;
 }
 
+function buildRepositoryPrompt(template, root, shared) {
+  if (!root) throw new Error('请先选择或手动输入项目目录，再复制提示词。');
+  return assertExpanded(expandRepo(expandShared(template, shared), root));
+}
 
-export function buildCopyPrompt(kind, root) {
-  if (kind === 'newWayfinder') {
-    if (!root) throw new Error('请先选择或手动输入项目目录，再复制提示词。');
-    return assertExpanded(`${expandRepo(expandShared(WAYFINDER), root)}\n\n${REQUIREMENT_PREFIX}`);
-  }
-  if (kind === 'newSpec') {
-    if (!root) throw new Error('请先选择或手动输入项目目录，再复制提示词。');
-    return assertExpanded(`${expandRepo(expandShared(SPEC), root)}\n\n${REQUIREMENT_PREFIX}`);
-  }
-  if (kind === 'newBugWayfinder') {
-    if (!root) throw new Error('请先选择或手动输入项目目录，再复制提示词。');
-    return assertExpanded(`${expandRepo(expandShared(BUG), root)}${BUG_FIELDS}`);
+export function buildCopyPrompt(kind, root, configuration) {
+  const template = promptTemplateText(configuration, kind, COPY_PROMPT_TEMPLATES[kind]);
+  const shared = promptSharedSections(configuration, SHARED);
+  if (['newWayfinder', 'newSpec', 'newBugWayfinder'].includes(kind)) {
+    return buildRepositoryPrompt(template, root, shared);
   }
   if (kind === 'setupRun') {
-    return SETUP;
+    return assertExpanded(expandShared(template, shared));
   }
   throw new Error('未知提示词类型；未复制任何内容。');
 }

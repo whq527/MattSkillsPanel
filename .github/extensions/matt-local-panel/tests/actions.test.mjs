@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { buildActionPrompt, buildShortcutPrompt, handoffTimestamp } from '../actions.mjs';
+import { buildCopyPrompt, COPY_PROMPT_TEMPLATES } from '../prompts.mjs';
 import { createPanelServer } from '../server.mjs';
 
 function ticket(overrides = {}) {
@@ -70,6 +71,38 @@ test('a ready-for-agent implementation ticket gets the implement action with its
   assert.equal(first, '/implement');
   assert.equal(second, '.scratch/demo/issues/20-example.md');
   assertFullyExpanded(result.text);
+});
+
+test('saved prompt overrides affect generated text without changing action selection', () => {
+  const configuration = {
+    overrides: {
+      'tpl.implement': '/custom-implement\n{url}\n{{shared:firstPrinciples}}',
+      specExecute: '/custom-parent\n{url}\n{closed}/{total}\n{{shared:firstPrinciples}}',
+      'tpl.handoff1': '/custom-handoff\n{ts}\n{{shared:firstPrinciples}}',
+      newWayfinder: COPY_PROMPT_TEMPLATES.newWayfinder.replace('/wayfinder', '/custom-wayfinder'),
+      'shared.firstPrinciples': '自定义共享原则。',
+    },
+  };
+
+  const action = buildActionPrompt(ticket(), configuration);
+  assert.equal(action.actionKind, 'implement');
+  assert.equal(action.label, '实施');
+  assert.match(action.text, /^\/custom-implement/);
+  assert.match(action.text, /自定义共享原则。/);
+
+  const entry = buildCopyPrompt('newWayfinder', 'E:\\demo', configuration);
+  assert.match(entry, /^\/custom-wayfinder/);
+  assert.match(entry, /E:\\demo/);
+  assert.match(entry, /自定义共享原则。/);
+
+  const parentAction = buildActionPrompt(parent(), configuration);
+  assert.equal(parentAction.actionKind, 'specExecute');
+  assert.match(parentAction.text, /^\/custom-parent/);
+  assert.match(parentAction.text, /0\/2/);
+
+  const shortcut = buildShortcutPrompt('handoff1', { timestamp: '20261124-100000-000' }, configuration);
+  assert.match(shortcut.text, /^\/custom-handoff/);
+  assert.match(shortcut.text, /自定义共享原则。/);
 });
 
 test('decision ticket types map to discuss, research and prototype', () => {
