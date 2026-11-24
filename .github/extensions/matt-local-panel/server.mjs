@@ -528,6 +528,7 @@ export async function createPanelServer({
   const actionTemplates = await fs.readFile(path.join(extensionDirectory, 'action-templates.mjs'));
   const markdown = await fs.readFile(path.join(extensionDirectory, 'markdown.mjs'));
   const refreshChange = await fs.readFile(path.join(extensionDirectory, 'refresh-change.mjs'));
+  const cardFilter = await fs.readFile(path.join(extensionDirectory, 'card-filter.mjs'));
 
   let server;
   let origin;
@@ -642,6 +643,7 @@ export async function createPanelServer({
       if (url.pathname === '/action-templates.mjs') return sendFile(response, actionTemplates, 'text/javascript; charset=utf-8');
       if (url.pathname === '/markdown.mjs') return sendFile(response, markdown, 'text/javascript; charset=utf-8');
       if (url.pathname === '/refresh-change.mjs') return sendFile(response, refreshChange, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/card-filter.mjs') return sendFile(response, cardFilter, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);
       if (url.pathname === '/api/prompt-template-config') {
         await reloadPromptConfiguration();

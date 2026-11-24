@@ -713,6 +713,7 @@ test('serves the action modules the panel imports, and only same-origin', async 
     ['/action-templates.mjs', /export const TICKET_TEMPLATES/],
     ['/prompt-overrides.mjs', /export function promptTemplateText/],
     ['/markdown.mjs', /export function isCompletedStatus/],
+    ['/card-filter.mjs', /export function deriveCardFilterView/],
   ]) {
     const response = await fetch(new URL(pathname, panel.url));
     assert.equal(response.status, 200, pathname);

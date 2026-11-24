@@ -1,6 +1,7 @@
 import { buildActionPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
+import { deriveCardFilterView } from './card-filter.mjs';
 
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
@@ -28,6 +29,7 @@ const snapshotStale = document.getElementById('snapshot-stale');
 const objectList = document.getElementById('object-list');
 const readErrors = document.getElementById('read-errors');
 const listSummary = document.getElementById('list-summary');
+const cardFilter = document.getElementById('card-filter');
 const preview = document.getElementById('preview');
 const previewActions = document.getElementById('preview-actions');
 const columns = document.querySelector('.columns');
@@ -46,6 +48,7 @@ const promptTemplateSaveButton = document.getElementById('prompt-template-save')
 const promptTemplateCancelButton = document.getElementById('prompt-template-cancel');
 
 let snapshot = null;
+let cardFilterMode = 'unfinished';
 let promptConfiguration = null;
 let promptCatalog = [];
 let selectedPromptTemplate = null;
@@ -559,13 +562,15 @@ function renderList() {
     return;
   }
 
-  const ticketsById = new Map(snapshot.tickets.map((item) => [item.id, item]));
-  for (const parent of snapshot.parents) {
-    const children = (parent.childIds || []).map((id) => ticketsById.get(id)).filter(Boolean);
+  const view = deriveCardFilterView(snapshot, cardFilterMode);
+  for (const { parent, showParent, children } of view.groups) {
     const collapsed = collapsedParents.has(parent.id);
     const group = makeElement('section', 'object-group');
     const heading = makeElement('div', 'object-group-heading');
-    heading.appendChild(makeElement('h3', '', parent.typeLabel || '父对象'));
+    const headingText = parent.typeLabel || '父对象';
+    heading.appendChild(makeElement('h3', '', showParent
+      ? headingText
+      : `${headingText}：${parent.title || '未命名对象'}`));
     const childCount = (parent.childIds || []).length;
     const countLabel = parent.virtual
       ? `${childCount} 张归属未确定票据`
@@ -582,7 +587,7 @@ function renderList() {
       heading.appendChild(collapseButton);
     }
     group.appendChild(heading);
-    group.appendChild(createCard(parent));
+    if (showParent) group.appendChild(createCard(parent));
 
     if (children.length) {
       const childList = makeElement('div', 'child-list');
@@ -595,25 +600,31 @@ function renderList() {
     objectList.appendChild(group);
   }
 
-  if (snapshot.unowned.length) {
+  if (view.unowned.length) {
     const section = makeElement('section', 'unowned-section');
     section.appendChild(makeElement('h3', '', '归属不明确的票据候选'));
     section.appendChild(makeElement('p', '', '保留路径、原因和可读预览；不猜测父级。'));
-    for (const item of snapshot.unowned) section.appendChild(createCard(item, true));
+    for (const item of view.unowned) section.appendChild(createCard(item, true));
     objectList.appendChild(section);
   }
 
-  const visibleCount = snapshot.parents.length + snapshot.tickets.length;
-  if (visibleCount === 0 && snapshot.errors.length) {
+  if (view.visibleCount === 0 && view.totalCount > 0) {
+    const emptyNote = makeElement('p', 'empty-note', '当前筛选没有匹配的卡片。');
+    const showAllButton = makeElement('button', 'secondary-button', '显示全部');
+    showAllButton.type = 'button';
+    showAllButton.dataset.cardFilterReset = 'true';
+    emptyNote.appendChild(showAllButton);
+    objectList.appendChild(emptyNote);
+  } else if (view.totalCount === 0 && snapshot.errors.length) {
     objectList.appendChild(makeElement('p', 'empty-note', '无法完整读取约定目录；上方错误不是空项目状态。'));
-  } else if (visibleCount === 0) {
+  } else if (view.totalCount === 0) {
     const message = snapshot.scratchPresent
       ? '约定目录中没有可识别的规格、探索地图或票据。可识别文件位置：.scratch/<feature>/spec.md、map.md 与 issues/*.md。'
       : '你已手动选择的目录没有 .scratch 约定目录；当前没有可识别的本地对象。面板不会创建目录或文件。';
     objectList.appendChild(makeElement('p', 'empty-note', message));
   }
 
-  listSummary.textContent = `${snapshot.parents.length} 个父对象 · ${snapshot.tickets.length} 张目录内票据`
+  listSummary.textContent = `显示 ${view.visibleCount} / 共 ${view.totalCount} 张卡片`
     + (snapshot.errors.length ? ` · ${snapshot.errors.length} 项读取错误` : '');
   objectList.scrollTop = scrollTop;
   window.scrollTo(0, pageScrollTop);
@@ -1170,6 +1181,8 @@ rootForm.addEventListener('submit', (event) => {
   selectedContentHash = null;
   selectedPreviewRecord = null;
   narrowPreviewOpen = false;
+  cardFilterMode = 'unfinished';
+  cardFilter.value = cardFilterMode;
   savedListScrollTop = 0;
   savedWindowScrollY = 0;
   updateResponsiveView();
@@ -1207,6 +1220,10 @@ rootForm.addEventListener('submit', (event) => {
 
 returnToListButton.addEventListener('click', returnToList);
 window.addEventListener('resize', updateResponsiveView);
+cardFilter.addEventListener('change', () => {
+  cardFilterMode = cardFilter.value;
+  renderList();
+});
 updateResponsiveView();
 
 directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
@@ -1313,6 +1330,14 @@ document.addEventListener('keydown', (event) => {
 
 objectList.addEventListener('click', (event) => {
   if (busy) return;
+  const resetFilterButton = event.target.closest('[data-card-filter-reset]');
+  if (resetFilterButton && objectList.contains(resetFilterButton)) {
+    cardFilterMode = 'all';
+    cardFilter.value = cardFilterMode;
+    renderList();
+    return;
+  }
+
   const collapseButton = event.target.closest('[data-collapse-parent]');
   if (collapseButton && objectList.contains(collapseButton)) {
     const parentId = collapseButton.dataset.collapseParent;
