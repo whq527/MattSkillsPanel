@@ -308,7 +308,10 @@ export const CONTAINER_TEMPLATES = Object.freeze({
   mapExecute: Object.freeze({
     template: 'mapExecute',
     version: 24,
-    text: `{{shared:firstPrinciples}}
+    text: `/wayfinder
+{url}
+
+{{shared:firstPrinciples}}
 
 请按 wayfinder 技能推进这张 map。
 

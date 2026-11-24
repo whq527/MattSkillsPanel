@@ -162,6 +162,7 @@ test('the HTTP editor previews without side effects and saves only under the ext
   t.after(() => stalePanel.close());
 
   const catalog = await (await fetch(new URL('/api/prompt-templates', panel.url))).json();
+  assert.equal(catalog.filePath, path.resolve(extensionDirectory, 'prompt-templates.json'));
   const template = catalog.items.find(({ id }) => id === 'newWayfinder');
   const customized = template.text.replace('/wayfinder', '/custom-wayfinder');
   const previewResponse = await postPanel(panel, '/api/prompt-templates/preview', {

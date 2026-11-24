@@ -107,7 +107,7 @@
             <span class="entry-chain-node entry-chain-next">/to-spec</span><span class="entry-chain-arrow" aria-hidden="true">→</span>
             <span class="entry-chain-node entry-chain-next">/to-tickets</span>
           </span>
-          <span class="entry-card-action">复制探索提示词</span>
+          <span class="entry-card-action"><svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3.5v9l7.5-4.5z" fill="currentColor"/></svg>执行</span>
         </button>
         <button type="button" class="entry-card implementation-card" data-copy-prompt="newSpec">
           <span class="entry-card-main">
@@ -139,7 +139,7 @@
             <span class="entry-chain-node entry-chain-next">/to-spec</span><span class="entry-chain-arrow" aria-hidden="true">→</span>
             <span class="entry-chain-node entry-chain-next">/to-tickets</span>
           </span>
-          <span class="entry-card-action">复制实施提示词</span>
+          <span class="entry-card-action"><svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3.5v9l7.5-4.5z" fill="currentColor"/></svg>执行</span>
         </button>
       </div>
       <p class="popover-help">点击卡片只复制提示词；不会创建、切换或预填会话，也不会自动发送。</p>
@@ -185,11 +185,14 @@
         </section>
         <section class="preview-panel" aria-labelledby="preview-heading">
           <div class="panel-heading preview-panel-heading">
-            <div class="preview-heading-copy">
-              <h2 id="preview-heading" tabindex="-1">Markdown 预览</h2>
-              <p>安全的只读 Markdown 呈现；HTML 不执行。</p>
+            <div class="preview-panel-toolbar">
+              <div class="preview-heading-copy">
+                <h2 id="preview-heading" tabindex="-1">Markdown 预览</h2>
+                <p>安全的只读 Markdown 呈现；HTML 不执行。</p>
+              </div>
+              <button type="button" id="return-to-list" class="secondary-button" hidden>返回列表</button>
             </div>
-            <button type="button" id="return-to-list" class="secondary-button" hidden>返回列表</button>
+            <div id="preview-actions" class="preview-header-actions" hidden></div>
           </div>
           <div id="preview" class="preview-content" aria-live="polite">
             <p class="empty-note">选择一张卡片以只读读取并预览对应文件。</p>
@@ -214,6 +217,23 @@
         <section class="prompt-template-editor-panel" aria-labelledby="prompt-template-name">
           <h3 id="prompt-template-name" tabindex="-1">选择模板</h3>
           <p id="prompt-template-impact" class="prompt-template-impact" hidden></p>
+          <p class="prompt-template-file-path">
+            <span>模板配置文件：</span><code id="prompt-template-file-path"></code>
+          </p>
+          <details id="prompt-placeholder-help" class="prompt-placeholder-help">
+            <summary>占位符说明</summary>
+            <p>不同入口支持的占位符不同；保存前会校验当前模板。</p>
+            <ul>
+              <li><code>{repo}</code>：当前项目根目录</li>
+              <li><code>{url}</code>：当前票据或父级 issue 的链接/路径</li>
+              <li><code>{total}</code> / <code>{closed}</code>：子项总数 / 已关闭数</li>
+              <li><code>{n}</code>：issue 编号</li>
+              <li><code>{title}</code>：issue 标题</li>
+              <li><code>{subIssue}</code>：创建子 issue 的关联说明</li>
+              <li><code>{ts}</code>：交接文档时间戳</li>
+              <li><code>{path}</code>：交接文档路径</li>
+            </ul>
+          </details>
           <label class="sr-only" for="prompt-template-editor">提示词模板正文</label>
           <textarea id="prompt-template-editor" rows="18" spellcheck="false" aria-describedby="prompt-template-preview-error"></textarea>
           <p id="prompt-template-preview-error" class="prompt-template-error" role="alert"></p>

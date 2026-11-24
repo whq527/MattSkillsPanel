@@ -254,8 +254,15 @@ test('a spec carrying ready-for-agent is never given the ticket implement action
 });
 
 test('map containers pick execute or complete from their own child progress', () => {
-  const running = buildActionPrompt(parent({ kind: 'map', typeLabel: '探索地图', progress: { done: 3, total: 5, percent: 60 } }));
+  const mapPath = '.scratch/demo/map.md';
+  const running = buildActionPrompt(parent({
+    kind: 'map',
+    relativePath: mapPath,
+    typeLabel: '探索地图',
+    progress: { done: 3, total: 5, percent: 60 },
+  }));
   assert.equal(running.actionKind, 'mapExecute');
+  assert.deepEqual(running.text.split('\n').slice(0, 2), ['/wayfinder', mapPath]);
   assertFullyExpanded(running.text);
 
   const done = buildActionPrompt(parent({ kind: 'map', typeLabel: '探索地图', progress: { done: 5, total: 5, percent: 100 } }));

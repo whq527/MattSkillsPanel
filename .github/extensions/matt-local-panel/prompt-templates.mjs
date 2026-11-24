@@ -9,7 +9,7 @@ import { expandShared, SHARED_SECTIONS, COPY_PROMPT_TEMPLATES } from './prompts.
 import { promptSharedSections, promptTemplateText } from './prompt-overrides.mjs';
 
 // Bump only when bundled prompt templates or shared sections change.
-export const PROMPT_TEMPLATE_SET_VERSION = 1;
+export const PROMPT_TEMPLATE_SET_VERSION = 2;
 export const PROMPT_CONFIGURATION_FILENAME = 'prompt-templates.json';
 
 const SHARED_TEMPLATES = Object.freeze({ ...SHARED_SECTIONS, ...EXTRA_SHARED });

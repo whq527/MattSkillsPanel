@@ -29,6 +29,7 @@ const objectList = document.getElementById('object-list');
 const readErrors = document.getElementById('read-errors');
 const listSummary = document.getElementById('list-summary');
 const preview = document.getElementById('preview');
+const previewActions = document.getElementById('preview-actions');
 const columns = document.querySelector('.columns');
 const previewHeading = document.getElementById('preview-heading');
 const returnToListButton = document.getElementById('return-to-list');
@@ -36,6 +37,7 @@ const promptTemplateView = document.getElementById('prompt-template-view');
 const promptTemplateList = document.getElementById('prompt-template-list');
 const promptTemplateName = document.getElementById('prompt-template-name');
 const promptTemplateImpact = document.getElementById('prompt-template-impact');
+const promptTemplateFilePath = document.getElementById('prompt-template-file-path');
 const promptTemplateEditor = document.getElementById('prompt-template-editor');
 const promptTemplatePreview = document.getElementById('prompt-template-preview');
 const promptTemplatePreviewError = document.getElementById('prompt-template-preview-error');
@@ -298,8 +300,12 @@ async function openPromptTemplateEditor() {
   setNotice('正在读取已保存的提示词模板…');
   try {
     const result = await getJson('/api/prompt-templates');
+    if (typeof result.filePath !== 'string' || !result.filePath) {
+      throw new Error('无法获取提示词模板配置文件路径。');
+    }
     promptConfiguration = result.config;
     promptCatalog = result.items;
+    promptTemplateFilePath.textContent = result.filePath;
     promptTemplateView.hidden = false;
     workspaceView.hidden = true;
     renderPromptTemplateList();
@@ -372,6 +378,31 @@ function currentObjects() {
 
 function findObject(id) {
   return currentObjects().find((item) => item.id === id) || null;
+}
+
+const ICON_PATHS = {
+  play: 'M5 3.5v9l7.5-4.5z',
+  copy: 'M5.5 5.5h6v7h-6zM3.5 10.5v-7h7',
+  chevronRight: 'M6 3.5l4.5 4.5-4.5 4.5',
+  chevronDown: 'M3.5 6 8 10.5 12.5 6',
+};
+
+function makeIcon(name) {
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.classList.add('btn-icon');
+  const path = document.createElementNS(svgNs, 'path');
+  path.setAttribute('d', ICON_PATHS[name]);
+  path.setAttribute('fill', name === 'play' ? 'currentColor' : 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.6');
+  path.setAttribute('stroke-linejoin', 'round');
+  path.setAttribute('stroke-linecap', 'round');
+  svg.appendChild(path);
+  return svg;
 }
 
 function addChip(container, className, text) {
@@ -491,9 +522,16 @@ function createCardAction(item) {
     return row;
   }
 
-  const actionButton = makeElement('button', 'card-action-button', `复制「${prepared.label}」提示词`);
+  const actionButton = makeElement('button', 'card-action-button');
   actionButton.type = 'button';
+  actionButton.appendChild(makeIcon('play'));
+  actionButton.appendChild(makeElement('span', 'card-action-label', '执行'));
+  actionButton.setAttribute('aria-label', `执行「${prepared.label}」：复制提示词`);
   actionButton.title = `复制${prepared.label}动作的固定提示词；只写入剪贴板，不会创建、切换、预填或发送会话。`;
+  const command = prepared.text.split('\n', 1)[0];
+  if (item.kind === 'ticket' && command.startsWith('/')) {
+    actionButton.appendChild(makeElement('span', 'card-action-command', command));
+  }
   actionButton.addEventListener('click', () => void copyObjectAction(item));
   row.appendChild(actionButton);
   return row;
@@ -537,6 +575,7 @@ function renderList() {
     if (children.length) {
       const collapseButton = makeElement('button', 'collapse-button', collapsed ? '展开子票' : '收起子票');
       collapseButton.type = 'button';
+      collapseButton.appendChild(makeIcon(collapsed ? 'chevronRight' : 'chevronDown'));
       collapseButton.setAttribute('aria-expanded', String(!collapsed));
       collapseButton.setAttribute('aria-controls', `children-${parent.id}`);
       collapseButton.dataset.collapseParent = parent.id;
@@ -807,6 +846,9 @@ function markSnapshotStale(message) {
 
 function renderPreview(item, markdown) {
   preview.replaceChildren();
+  previewActions.replaceChildren();
+  previewActions.hidden = item.kind !== 'ticket';
+  if (item.kind === 'ticket') previewActions.appendChild(createCardAction(item));
   const heading = makeElement('h3', 'preview-title', item.title || '未命名对象');
   preview.appendChild(heading);
   preview.appendChild(makeElement('code', 'card-path', item.relativePath || '路径未知'));

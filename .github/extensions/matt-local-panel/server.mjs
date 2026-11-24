@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { parseMattMarkdown, parseTicketNumber, isCompletedStatus } from './markdown.mjs';
 import { MAX_MARKDOWN_BYTES, RequestError, findLatestHandoffDocument, hashMarkdown, isWithin, readSafeMarkdown, toRelativePath, unique, validateWorkspaceRoot } from './workspace.mjs';
 import {
-  listPromptTemplates, loadPromptConfiguration, previewPromptTemplate, savePromptTemplate, validatePromptTemplate,
+  PROMPT_CONFIGURATION_FILENAME, listPromptTemplates, loadPromptConfiguration,
+  previewPromptTemplate, savePromptTemplate, validatePromptTemplate,
 } from './prompt-templates.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -656,7 +657,8 @@ export async function createPanelServer({
           config: state.promptTemplateConfig,
           items: listPromptTemplates(state.promptTemplateConfig),
           notice: state.promptTemplateNotice,
-          fileName: 'prompt-templates.json',
+          fileName: PROMPT_CONFIGURATION_FILENAME,
+          filePath: path.resolve(promptConfigDirectory, PROMPT_CONFIGURATION_FILENAME),
         }, origin);
       }
       throw new RequestError(404, '请求资源不存在。');

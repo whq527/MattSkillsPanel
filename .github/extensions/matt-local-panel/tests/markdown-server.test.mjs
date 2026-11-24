@@ -729,11 +729,16 @@ test('the prompt-template editor exposes explicit save, cancel and preview contr
   assert.match(html, /id="prompt-templates"/);
   assert.match(html, /id="prompt-template-list"/);
   assert.match(html, /id="prompt-template-editor"/);
+  assert.match(html, /id="prompt-template-file-path"/);
+  assert.match(html, /<details id="prompt-placeholder-help"/);
+  assert.match(html, /<summary>占位符说明<\/summary>/);
+  assert.match(html, /\{repo\}.*当前项目根目录/);
   assert.match(html, /id="prompt-template-preview-button"/);
   assert.match(html, /id="prompt-template-save"/);
   assert.match(html, /id="prompt-template-cancel"/);
   assert.doesNotMatch(html, /恢复默认/);
   assert.match(client, /\/api\/prompt-templates\/preview/);
+  assert.match(client, /promptTemplateFilePath\.textContent = result\.filePath/);
   assert.match(client, /放弃草稿并切换条目/);
 });
 
