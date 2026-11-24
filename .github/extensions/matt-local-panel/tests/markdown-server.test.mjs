@@ -95,6 +95,7 @@ test('scan assigns tickets by Type when spec and map coexist and keeps both pare
   assert.match(task.findings.join(' '), /不符合 NN-slug\.md/);
   assert.equal(task.parentKind, 'spec');
   assert.equal(task.parentId, spec.id);
+  assert.equal(task.featureName, 'ambiguous');
   assert.equal(task.ownershipConfirmed, true);
   assert.equal(decision.parentKind, 'map');
   assert.equal(decision.parentId, map.id);

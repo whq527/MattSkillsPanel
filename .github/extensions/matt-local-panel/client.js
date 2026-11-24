@@ -29,7 +29,7 @@ const snapshotStale = document.getElementById('snapshot-stale');
 const objectList = document.getElementById('object-list');
 const readErrors = document.getElementById('read-errors');
 const listSummary = document.getElementById('list-summary');
-const cardFilter = document.getElementById('card-filter');
+const cardFilterControls = document.getElementById('card-filter-controls');
 const preview = document.getElementById('preview');
 const previewActions = document.getElementById('preview-actions');
 const columns = document.querySelector('.columns');
@@ -48,7 +48,7 @@ const promptTemplateSaveButton = document.getElementById('prompt-template-save')
 const promptTemplateCancelButton = document.getElementById('prompt-template-cancel');
 
 let snapshot = null;
-let cardFilterMode = 'unfinished';
+let cardFilters = { status: 'unfinished', types: [], labels: [] };
 let promptConfiguration = null;
 let promptCatalog = [];
 let selectedPromptTemplate = null;
@@ -552,17 +552,68 @@ function renderErrors() {
   }
 }
 
+function filterChip(group, value, label, selected, clear = false) {
+  const button = makeElement('button', 'filter-chip', label);
+  button.type = 'button';
+  button.dataset.filterGroup = group;
+  button.dataset.filterValue = value;
+  if (clear) button.dataset.filterClear = 'true';
+  button.setAttribute('aria-pressed', String(selected));
+  return button;
+}
+
+function renderCardFilterControls(view) {
+  const focused = document.activeElement?.closest?.('button[data-filter-group]');
+  const focusGroup = focused?.dataset.filterGroup;
+  const focusValue = focused?.dataset.filterValue;
+  const wasClear = focused?.dataset.filterClear === 'true';
+  cardFilterControls.replaceChildren();
+
+  const appendGroup = (key, label, options, selectedValues, multi = false) => {
+    const group = makeElement('div', 'card-filter-group');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', `${label}筛选`);
+    group.appendChild(makeElement('span', 'filter-group-label', label));
+    if (multi) {
+      group.appendChild(filterChip(key, '', '全部', selectedValues.length === 0, true));
+    }
+    for (const option of options) {
+      const selected = multi ? selectedValues.includes(option.value) : selectedValues === option.value;
+      group.appendChild(filterChip(key, option.value, option.label, selected));
+    }
+    cardFilterControls.appendChild(group);
+  };
+
+  appendGroup('status', '状态', [
+    { value: 'unfinished', label: '未完成' },
+    { value: 'ended', label: '已结束' },
+    { value: 'all', label: '全部' },
+    { value: 'blocked', label: '被阻塞' },
+  ], cardFilters.status);
+  appendGroup('types', 'Type', view.typeOptions, cardFilters.types, true);
+  appendGroup('labels', 'Label', view.labelOptions.map((label) => ({ value: label, label })), cardFilters.labels, true);
+
+  if (focusGroup) {
+    const nextFocus = [...cardFilterControls.querySelectorAll('[data-filter-group]')]
+      .find((button) => button.dataset.filterGroup === focusGroup
+        && (wasClear ? button.dataset.filterClear === 'true' : button.dataset.filterValue === focusValue));
+    nextFocus?.focus({ preventScroll: true });
+  }
+}
+
 function renderList() {
   const scrollTop = objectList.scrollTop;
   const pageScrollTop = window.scrollY;
   objectList.replaceChildren();
   if (!snapshot) {
+    cardFilterControls.replaceChildren();
     objectList.scrollTop = scrollTop;
     window.scrollTo(0, pageScrollTop);
     return;
   }
 
-  const view = deriveCardFilterView(snapshot, cardFilterMode);
+  const view = deriveCardFilterView(snapshot, cardFilters);
+  renderCardFilterControls(view);
   for (const { parent, showParent, children } of view.groups) {
     const collapsed = collapsedParents.has(parent.id);
     const group = makeElement('section', 'object-group');
@@ -610,10 +661,10 @@ function renderList() {
 
   if (view.visibleCount === 0 && view.totalCount > 0) {
     const emptyNote = makeElement('p', 'empty-note', '当前筛选没有匹配的卡片。');
-    const showAllButton = makeElement('button', 'secondary-button', '显示全部');
-    showAllButton.type = 'button';
-    showAllButton.dataset.cardFilterReset = 'true';
-    emptyNote.appendChild(showAllButton);
+    const clearButton = makeElement('button', 'secondary-button', '清除筛选');
+    clearButton.type = 'button';
+    clearButton.dataset.cardFilterReset = 'true';
+    emptyNote.appendChild(clearButton);
     objectList.appendChild(emptyNote);
   } else if (view.totalCount === 0 && snapshot.errors.length) {
     objectList.appendChild(makeElement('p', 'empty-note', '无法完整读取约定目录；上方错误不是空项目状态。'));
@@ -1181,8 +1232,7 @@ rootForm.addEventListener('submit', (event) => {
   selectedContentHash = null;
   selectedPreviewRecord = null;
   narrowPreviewOpen = false;
-  cardFilterMode = 'unfinished';
-  cardFilter.value = cardFilterMode;
+  cardFilters = { status: 'unfinished', types: [], labels: [] };
   savedListScrollTop = 0;
   savedWindowScrollY = 0;
   updateResponsiveView();
@@ -1220,10 +1270,6 @@ rootForm.addEventListener('submit', (event) => {
 
 returnToListButton.addEventListener('click', returnToList);
 window.addEventListener('resize', updateResponsiveView);
-cardFilter.addEventListener('change', () => {
-  cardFilterMode = cardFilter.value;
-  renderList();
-});
 updateResponsiveView();
 
 directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
@@ -1332,9 +1378,11 @@ objectList.addEventListener('click', (event) => {
   if (busy) return;
   const resetFilterButton = event.target.closest('[data-card-filter-reset]');
   if (resetFilterButton && objectList.contains(resetFilterButton)) {
-    cardFilterMode = 'all';
-    cardFilter.value = cardFilterMode;
+    cardFilters = { status: 'all', types: [], labels: [] };
     renderList();
+    [...cardFilterControls.querySelectorAll('button[data-filter-group]')]
+      .find((button) => button.dataset.filterGroup === 'status' && button.dataset.filterValue === 'all')
+      ?.focus({ preventScroll: true });
     return;
   }
 
@@ -1355,6 +1403,23 @@ objectList.addEventListener('click', (event) => {
   const button = event.target.closest('[data-object-id]');
   if (!button || !objectList.contains(button) || button.disabled) return;
   void loadPreview(button.dataset.objectId);
+});
+
+cardFilterControls.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-filter-group]');
+  if (!button || !cardFilterControls.contains(button)) return;
+
+  const { filterGroup, filterValue, filterClear } = button.dataset;
+  if (filterGroup === 'status') {
+    cardFilters.status = filterValue;
+  } else if (filterGroup === 'types' || filterGroup === 'labels') {
+    const current = cardFilters[filterGroup];
+    if (filterClear === 'true') cardFilters[filterGroup] = [];
+    else cardFilters[filterGroup] = current.includes(filterValue)
+      ? current.filter((value) => value !== filterValue)
+      : [...current, filterValue];
+  }
+  renderList();
 });
 
 function updateCopyCardHeading() {

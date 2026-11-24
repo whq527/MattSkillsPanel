@@ -418,16 +418,32 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   background: var(--surface-muted);
 }
 .panel-heading p { margin: 4px 0 0; color: var(--muted); font-size: .78rem; }
-.card-filter-control { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-.card-filter-control label { margin: 0; color: var(--muted); }
-.card-filter-control select {
+.card-filter-controls { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.card-filter-group { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.filter-group-label { flex: none; min-width: 46px; color: var(--muted); font-size: .75rem; }
+.filter-chip {
   min-height: 32px;
-  padding: 4px 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  color: var(--ink);
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
   background: var(--surface);
+  box-shadow: none;
+  font-size: .74rem;
+  font-weight: 650;
 }
+.filter-chip:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-muted);
+  box-shadow: none;
+  transform: none;
+}
+.filter-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.filter-chip:active:not(:disabled) { transform: translateY(1px); box-shadow: none; }
 .preview-panel-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .preview-heading-copy { min-width: 0; }
 .preview-panel-toolbar .secondary-button { flex: none; }

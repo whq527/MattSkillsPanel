@@ -18,7 +18,7 @@ const MAX_FEATURES = 500;
 const MAX_TICKETS = 5000;
 function publicObject(record) {
   const keys = [
-    'id', 'relativePath', 'ticketNumber', 'kind', 'typeLabel', 'ticketType', 'title', 'description',
+    'id', 'relativePath', 'featureName', 'ticketNumber', 'kind', 'typeLabel', 'ticketType', 'title', 'description',
     'status', 'statusSource', 'assignee', 'blockedBy', 'blocked', 'labels', 'parentKind', 'parentId',
     'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'childrenKnown', 'progress', 'readError', 'virtual', 'virtualReason', 'contentHash',
   ];
