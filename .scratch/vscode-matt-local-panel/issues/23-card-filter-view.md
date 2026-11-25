@@ -1,7 +1,7 @@
 # 23: 增加卡片筛选视图
 
 Type: task
-Status: in-progress
+Status: done
 Label: enhancement
 Blocked by: —
 **What to build:** 用户通过点击药丸在「未完成 / 已结束 / 全部 / 被阻塞」状态视图间切换，并可按 Type、Label 多选过滤规格、探索地图、子票及归属未确定票据。被阻塞视图展示未结束目标票及其未结束直接阻塞票。筛选保留匹配子票的父级分组上下文、汇总计数和进度规则，不修改状态或 Markdown。
