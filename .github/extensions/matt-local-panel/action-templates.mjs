@@ -1,5 +1,16 @@
-// 由参考项目配置逐字生成的模板快照；不要手改正文，改动请先同步参考项目再重新生成。
-// 来源：dsh-mattpocock-skills-deck/config/prompts/{ticket-action-templates,map-advancement,shared-sections}.yaml（zh）
+// 内置提示词模板的默认正文。
+//
+// 本文件里的正文是参考项目 dsh-mattpocock-skills-deck/config/prompts/ 下三份 YAML 的中文初始快照
+// （ticket-action-templates、map-advancement、shared-sections）。快照只代表建文件那一刻的状态：
+// 之后按实际需要直接改这里的默认值，不必等参考项目跟上，也不要为了「保持一致」把本地改进改回去。
+// 参考项目只提供起点与占位符约定，不是长期同步目标。
+//
+// 改任何一条默认正文或共享片段，必须同时把 prompt-templates.mjs 的 PROMPT_TEMPLATE_SET_VERSION 加一，
+// 否则已保存的工作区配置不会重置，用户拿到的仍是旧默认。这条规则只写在这里，别处引用即可。
+//
+// 各条的 version 只是来源标注，指向快照当时的参考版本号，运行时没有任何代码读取，本地改动后不必跟着改。
+// template 不同：它是保存覆盖项用的稳定标识（prompt-templates.json 的键），不能改名；
+// 改名会让已保存的配置在下次加载时被判为未知模板而直接报错。
 
 export const TICKET_TEMPLATES = Object.freeze({
   diagnose: Object.freeze({

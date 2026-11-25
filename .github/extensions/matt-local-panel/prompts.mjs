@@ -1,16 +1,15 @@
 import { promptSharedSections, promptTemplateText } from './prompt-overrides.mjs';
 
-// Snapshot of the Chinese templates from:
-// dsh-mattpocock-skills-deck/config/prompts/ticket-creation.yaml
-// (newWayfinder v31, newSpec v7, newBugWayfinder v18, newBugFields fragment),
-// The exact user-provided setupRun prompt is kept as a literal below.
-// config/prompts/shared-sections.yaml (firstPrinciples, investigation,
-// sharedTools); entry card copy is from config/copy/cards.yaml
-// and the appended requirement prefix is from config/copy/word.yaml.
+// 内置的建票类提示词与公共小节的默认正文。
 //
-// The user-level extension cannot depend on the reference checkout being
-// present. When updating these literals, sync the named source versions and
-// every referenced shared section, then verify the assembled Chinese output.
+// 措辞最初取自参考项目 dsh-mattpocock-skills-deck/config/prompts/ 下的 ticket-creation.yaml
+// （newWayfinder v31、newSpec v7、newBugWayfinder v18、newBugFields 片段）、
+// shared-sections.yaml（firstPrinciples、investigation、sharedTools）、
+// copy/cards.yaml 与 copy/word.yaml；setupRun 保持用户提供的原文。
+// 初始来源只说明起点，不是长期同步目标：按实际需要直接改这里的默认值即可。
+// 改默认值时要升的版本常量与原因见 action-templates.mjs 文件头。
+//
+// 用户级扩展不能依赖参考仓检出存在，所以默认值必须留在这个文件里。
 
 const SHARED = Object.freeze({
   firstPrinciples: '从第一性原理出发。',

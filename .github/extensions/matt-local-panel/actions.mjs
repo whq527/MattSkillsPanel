@@ -5,8 +5,8 @@ import { hasRecordedValue, isCompletedStatus, normalized } from './markdown.mjs'
 import { SHARED_SECTIONS, expandShared } from './prompts.mjs';
 import { promptSharedSections, promptTemplateText } from './prompt-overrides.mjs';
 
-// 公共小节与模板均逐字取自参考项目，与 prompts.mjs 的既有做法一致：
-// 复制出来的文本可以直接粘到任何存在该技能套件的仓库里。
+// 公共小节：默认值来自 action-templates.mjs，措辞最初取自参考项目；按需直接改默认值。
+// 改默认值时要升的版本常量与原因见 action-templates.mjs 文件头。
 const SHARED = Object.freeze({
   ...SHARED_SECTIONS,
   ...EXTRA_SHARED,

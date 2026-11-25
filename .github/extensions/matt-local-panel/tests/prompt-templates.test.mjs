@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   PROMPT_TEMPLATE_SET_VERSION,
   listPromptTemplates,
@@ -205,4 +206,37 @@ test('the HTTP editor previews without side effects and saves only under the ext
   t.after(() => reloadedPanel.close());
   const reloaded = await (await fetch(new URL('/api/prompt-templates', reloadedPanel.url))).json();
   assert.equal(reloaded.config.overrides[template.id], customized);
+});
+
+test('the bundled template snapshot is documented as an initial source, not a sync-only mirror', async () => {
+  const directory = fileURLToPath(new URL('..', import.meta.url));
+  const header = (await readFile(path.join(directory, 'action-templates.mjs'), 'utf8'))
+    .split('export const')[0];
+
+  assert.match(header, /初始|初次|起初|一开始/, 'the header must say the snapshot is the initial state');
+  assert.match(header, /按需|实际需要|需要时/, 'the header must allow changing defaults on demand');
+  assert.match(header, /PROMPT_TEMPLATE_SET_VERSION/, 'the header must name the constant that gates saved configs');
+  assert.doesNotMatch(header, /不要手改正文/, 'the header must not forbid editing the bundled defaults');
+
+  // 只有 version 是无害的来源标注；template 是覆盖项的键，注释必须把两者分开说。
+  assert.match(header, /template[^\n]{0,80}不能改名|不能改名[^\n]{0,80}template/,
+    'the header must warn that template ids cannot be renamed');
+});
+
+// 这条断言的是行为而不是注释：模板标识一旦改名，已保存的覆盖项就再也认不回来。
+test('a saved override cannot survive a renamed template id', async (t) => {
+  const directory = await createDirectory(t);
+  const stableId = 'tpl.diagnose';
+  const text = listPromptTemplates().find(({ id }) => id === stableId).text;
+  await writeFile(
+    path.join(directory, 'prompt-templates.json'),
+    `${JSON.stringify({ templateSetVersion: PROMPT_TEMPLATE_SET_VERSION, overrides: { [stableId]: text } }, null, 2)}\n`,
+  );
+  assert.equal((await loadPromptConfiguration(directory)).config.overrides[stableId], text);
+
+  await writeFile(
+    path.join(directory, 'prompt-templates.json'),
+    `${JSON.stringify({ templateSetVersion: PROMPT_TEMPLATE_SET_VERSION, overrides: { 'tpl.renamed': text } }, null, 2)}\n`,
+  );
+  await assert.rejects(() => loadPromptConfiguration(directory), /未知提示词模板：tpl\.renamed/);
 });
