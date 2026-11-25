@@ -8,7 +8,7 @@ Issues live as Local Markdown files under `.scratch/`. See `docs/agents/issue-tr
 
 ### Triage labels
 
-The five canonical triage labels are used as-is: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`. See `docs/agents/triage-labels.md`.
+State labels use the five canonical names as-is; category labels are `bug` and `enhancement`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
