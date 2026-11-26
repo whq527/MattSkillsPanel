@@ -455,7 +455,8 @@ test('copy prompt assembly expands shared sections and inserts the selected root
     assert.doesNotMatch(prompt, /\{\{shared:|\{repo\}/);
     assert.match(prompt, /从第一性原理出发。/);
     assert.match(prompt, /## 调查（建议先查后问）/);
-    assert.match(prompt, /deck_issue_report/);
+    assert.match(prompt, /matt-issue_list/);
+    assert.doesNotMatch(prompt, /deck_/);
     assert.match(prompt, /suggest_next_steps/);
     assert.ok(prompt.includes(root));
   }

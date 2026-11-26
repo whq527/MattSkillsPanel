@@ -67,6 +67,19 @@ test('the template catalog covers each existing prompt entry and shared section'
   assert.ok(templates.find(({ id }) => id === 'shared.firstPrinciples').usedBy.includes('新增需求 · 探索地图'));
 });
 
+test('issue prompts use the local Matt MCP tool names and supported operations', () => {
+  const templates = new Map(listPromptTemplates().map(({ id, text }) => [id, text]));
+  const allText = [...templates.values()].join('\n');
+
+  assert.doesNotMatch(allText, /deck_|\bdeck\b/i);
+  for (const name of ['matt-issue_create', 'matt-issue_get', 'matt-issue_list', 'matt-issue_patch']) {
+    assert.ok(allText.includes(name), `missing local MCP tool ${name}`);
+  }
+  assert.match(templates.get('specSplit'), /kind="ticket".*ticketType="task"/);
+  assert.match(templates.get('specComplete'), /status="closed".*工具没有 `close` 参数/);
+  assert.match(templates.get('shared.sharedTools'), /没有 issue_report 工具/);
+});
+
 test('template validation retains required markers and rejects unknown ones', () => {
   const template = listPromptTemplates().find(({ id }) => id === 'newWayfinder');
   assert.throws(
