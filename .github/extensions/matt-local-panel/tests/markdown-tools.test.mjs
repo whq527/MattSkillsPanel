@@ -100,6 +100,10 @@ test('schemas expose only four non-destructive tools with an optional root', () 
     assert.equal(tool.parameters.required?.includes('root') ?? false, false);
     for (const forbidden of ['parent', 'progress']) assert.equal(Object.hasOwn(tool.parameters.properties, forbidden), false);
   }
+  for (const name of ['issue_create', 'issue_patch']) {
+    const itemTypes = tools.find((tool) => tool.name === name).parameters.properties.blockedBy.items.anyOf.map((item) => item.type);
+    assert.deepEqual(itemTypes, ['integer', 'string']);
+  }
 });
 
 test('patch updates only existing visible or DSH syntax and synchronizes dual title representations', async (t) => {
@@ -201,6 +205,173 @@ test('blockedBy rejects self, missing, and cycles, then writes a parseable sorte
   assert.match(saved, /Blocked by: 02/);
   const parsed = parseMattMarkdown({ markdown: saved, kind: 'ticket', relativePath: '.scratch/success/issues/01-a.md', featureName: 'success', ticketNumber: '01', parentKind: 'spec', ticketNumbers: ['01', '02'] });
   assert.deepEqual(parsed.blockedBy, ['02']);
+});
+
+test('issue_list recognizes hand-edited multiline Blocked by paths to specs and task tickets', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const references = [
+    '02-plugin-task-protocol/issues/01-sync-task-events.md',
+    '02-plugin-task-protocol/issues/02-instance-task-lock.md',
+    '02-plugin-task-protocol/issues/06-plugin-task-lock-integration.md',
+    '07-plugin-mcp-integration/spec.md',
+    '03-mcp-connection-management/spec.md',
+  ];
+
+  await put(root, '02-plugin-task-protocol', 'spec.md', '# Protocol\n\nStatus: open\n\nProtocol spec.\n');
+  for (const [index, reference] of references.slice(0, 3).entries()) {
+    const fileName = reference.split('/').at(-1);
+    await put(root, '02-plugin-task-protocol', `issues/${fileName}`, `# Task ${index + 1}\n\nType: task\nStatus: in-progress\nBlocked by: —\n\nTask description.\n`);
+  }
+  await put(root, '07-plugin-mcp-integration', 'spec.md', '# MCP integration\n\nStatus: open\n\nMCP spec.\n');
+  await put(root, '03-mcp-connection-management', 'spec.md', '# Connection management\n\nStatus: open\n\nConnection spec.\n');
+  await put(root, 'consumer', 'spec.md', '# Consumer\n\nStatus: open\n\nConsumer spec.\n');
+  const manualTicket = [
+    '# 01: Lease recovery',
+    '',
+    'Type: task',
+    'Status: ready-for-agent',
+    '',
+    '**Blocked by:**',
+    ...references.map((reference) => `- \`${reference}\``),
+    '',
+    '**Category:** enhancement',
+    '**Label:** enhancement',
+    '',
+    'Recover task leases after plugin disconnects.',
+    '',
+  ].join('\n');
+  await put(root, 'consumer', 'issues/01-lease-recovery.md', manualTicket);
+
+  const result = await call(tools, 'list', { feature: 'consumer', kind: 'ticket' }, root);
+  assert.equal(result.status, 'saved');
+  assert.deepEqual(result.data.items[0].blockedBy, references);
+  assert.equal(result.data.items[0].recognition, '已识别');
+  const blocked = await call(tools, 'list', { feature: 'consumer', kind: 'ticket', blocked: true }, root);
+  assert.equal(blocked.data.items.length, 1);
+
+  const manualRead = await call(tools, 'get', { feature: 'consumer', kind: 'ticket', number: 1 }, root);
+  const patched = await call(tools, 'patch', {
+    feature: 'consumer',
+    kind: 'ticket',
+    number: 1,
+    expectedDigest: manualRead.data.digest,
+    blockedBy: references.slice(0, 2),
+  }, root);
+  assert.equal(patched.status, 'saved', JSON.stringify(patched));
+  const updated = await readFile(path.join(root, '.scratch', 'consumer', 'issues', '01-lease-recovery.md'), 'utf8');
+  assert.match(updated, /\*\*Blocked by:\*\*\r?\n- `02-plugin-task-protocol\/issues\/01-sync-task-events\.md`\r?\n- `02-plugin-task-protocol\/issues\/02-instance-task-lock\.md`/);
+  assert.doesNotMatch(updated, /06-plugin-task-lock-integration/);
+});
+
+test('create and patch add multiple path dependencies to specs and implementation tickets', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'closed-spec', 'spec.md', '# Closed spec\n\nStatus: closed\n\nComplete spec.\n');
+  await put(root, 'open-spec', 'spec.md', '# Open spec\n\nStatus: open\n\nOpen spec.\n');
+  await put(root, 'active-task', 'spec.md', '# Active task parent\n\nStatus: open\n\nTask parent.\n');
+  await put(root, 'active-task', 'issues/01-active.md', '# Active\n\nType: task\nStatus: in-progress\nBlocked by: —\n\nActive task.\n');
+  await put(root, 'done-task', 'spec.md', '# Done task parent\n\nStatus: open\n\nTask parent.\n');
+  await put(root, 'done-task', 'issues/01-done.md', '# Done\n\nType: task\nStatus: done\nBlocked by: —\n\nDone task.\n');
+
+  const spec = await call(tools, 'create', {
+    feature: 'spec-target',
+    kind: 'spec',
+    title: 'Spec target',
+    body: 'Spec target description.',
+    blockedBy: ['active-task/issues/01-active.md', 'closed-spec/spec.md'],
+  }, root);
+  assert.equal(spec.status, 'saved', JSON.stringify(spec));
+  const specText = await readFile(path.join(root, '.scratch', 'spec-target', 'spec.md'), 'utf8');
+  assert.match(specText, /Blocked by:\r?\n- `active-task\/issues\/01-active\.md`\r?\n- `closed-spec\/spec\.md`/);
+  const specRead = await call(tools, 'get', { feature: 'spec-target', kind: 'spec' }, root);
+  assert.deepEqual(specRead.data.blockedBy, ['active-task/issues/01-active.md', 'closed-spec/spec.md']);
+  const specBlocked = await call(tools, 'list', { feature: 'spec-target', kind: 'spec', blocked: true }, root);
+  assert.equal(specBlocked.status, 'saved', JSON.stringify(specBlocked));
+  assert.equal(specBlocked.data.items.length, 1);
+
+  const specPatch = await call(tools, 'patch', {
+    feature: 'spec-target',
+    kind: 'spec',
+    expectedDigest: specRead.data.digest,
+    blockedBy: ['closed-spec/spec.md', 'done-task/issues/01-done.md'],
+  }, root);
+  assert.equal(specPatch.status, 'saved', JSON.stringify(specPatch));
+  const updatedSpec = await call(tools, 'get', { feature: 'spec-target', kind: 'spec' }, root);
+  assert.deepEqual(updatedSpec.data.blockedBy, ['closed-spec/spec.md', 'done-task/issues/01-done.md']);
+  const unblockedSpec = await call(tools, 'list', { feature: 'spec-target', kind: 'spec', blocked: false }, root);
+  assert.equal(unblockedSpec.status, 'saved', JSON.stringify(unblockedSpec));
+  assert.equal(unblockedSpec.data.items.length, 1);
+
+  await call(tools, 'create', { feature: 'ticket-target', kind: 'spec', title: 'Ticket parent', body: 'Parent description.' }, root);
+  const task = await call(tools, 'create', {
+    feature: 'ticket-target',
+    kind: 'ticket',
+    ticketType: 'task',
+    title: 'Task target',
+    blockedBy: ['open-spec/spec.md', 'done-task/issues/01-done.md'],
+  }, root);
+  assert.equal(task.status, 'saved', JSON.stringify(task));
+  const taskRead = await call(tools, 'get', { feature: 'ticket-target', kind: 'ticket', number: task.data.number }, root);
+  assert.deepEqual(taskRead.data.blockedBy, ['done-task/issues/01-done.md', 'open-spec/spec.md']);
+  const taskBlocked = await call(tools, 'list', { feature: 'ticket-target', kind: 'ticket', blocked: true }, root);
+  assert.equal(taskBlocked.data.items.length, 1);
+
+  const taskPatch = await call(tools, 'patch', {
+    feature: 'ticket-target',
+    kind: 'ticket',
+    number: task.data.number,
+    expectedDigest: taskRead.data.digest,
+    blockedBy: ['active-task/issues/01-active.md', 'closed-spec/spec.md'],
+  }, root);
+  assert.equal(taskPatch.status, 'saved', JSON.stringify(taskPatch));
+  const updatedTask = await call(tools, 'get', { feature: 'ticket-target', kind: 'ticket', number: task.data.number }, root);
+  assert.deepEqual(updatedTask.data.blockedBy, ['active-task/issues/01-active.md', 'closed-spec/spec.md']);
+  const stillBlockedTask = await call(tools, 'list', { feature: 'ticket-target', kind: 'ticket', blocked: true }, root);
+  assert.equal(stillBlockedTask.data.items.length, 1);
+});
+
+test('path dependencies reject missing targets and cycles without changing the spec', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const specPath = await put(root, 'cycle-spec', 'spec.md', '# Cycle spec\n\nStatus: open\n\nCycle spec.\n');
+  await put(root, 'cycle-source', 'spec.md', '# Cycle source\n\nStatus: open\n\nCycle source.\n');
+  await put(root, 'cycle-source', 'issues/01-blocker.md', [
+    '# 01: Blocker',
+    '',
+    'Type: task',
+    'Status: in-progress',
+    '**Blocked by:**',
+    '- `cycle-spec/spec.md`',
+    '',
+    'A blocker that already depends on the target spec.',
+    '',
+  ].join('\n'));
+  const before = await readFile(specPath);
+  const digest = hash(before.toString('utf8'));
+
+  const missing = await call(tools, 'patch', {
+    feature: 'cycle-spec',
+    kind: 'spec',
+    expectedDigest: digest,
+    blockedBy: ['missing-feature/spec.md'],
+  }, root);
+  assert.equal(missing.status, 'rejected');
+  assert.match(missing.message, /路径 .* 不存在/);
+
+  const cycle = await call(tools, 'patch', {
+    feature: 'cycle-spec',
+    kind: 'spec',
+    expectedDigest: digest,
+    blockedBy: ['cycle-source/issues/01-blocker.md'],
+  }, root);
+  assert.equal(cycle.status, 'rejected');
+  assert.deepEqual(cycle.data.cycle, [
+    '.scratch/cycle-spec/spec.md',
+    '.scratch/cycle-source/issues/01-blocker.md',
+    '.scratch/cycle-spec/spec.md',
+  ]);
+  assert.deepEqual(await readFile(specPath), before);
 });
 
 test('body replacement requires matching digests and preserves other fields', async (t) => {

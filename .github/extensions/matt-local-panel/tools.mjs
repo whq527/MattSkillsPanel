@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { parseMattMarkdown, parseTicketNumber, normalized } from './markdown.mjs';
+import { blockedValues, parseMattMarkdown, parseTicketNumber, normalized } from './markdown.mjs';
 import { appendComment, atomicWrite, locateLine, readDocument, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
 import { ensureDirectoryWithin, isWithin, MAX_MARKDOWN_BYTES, validateWorkspaceRoot } from './workspace.mjs';
 import { scanWorkspace } from './server.mjs';
@@ -11,6 +11,12 @@ const TICKET_TYPES = new Set(['research', 'prototype', 'grilling', 'task']);
 const TRIAGE = ['needs-triage', 'needs-info', 'ready-for-agent', 'ready-for-human', 'wontfix'];
 const FEATURE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const WRITE_FIELDS = ['title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'comment'];
+const BLOCKED_BY_SCHEMA = {
+  type: 'array',
+  description: '票据可用同目录正整数票号；规格和实施任务票可用指向 .scratch 内 spec.md 或具体任务票的相对路径。',
+  items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', minLength: 1 }] },
+};
+// ponytail: dependency mutations serialize per workspace; use graph-component locks if contention matters.
 const directoryLocks = new Map();
 
 function receipt(status, message, data = {}) { return { status, message, data }; }
@@ -21,6 +27,9 @@ function withDirectoryLock(directory, operation) {
   const current = previous.catch(() => {}).then(operation);
   directoryLocks.set(directory, current);
   return current.finally(() => { if (directoryLocks.get(directory) === current) directoryLocks.delete(directory); });
+}
+function writeLockDirectory(root, args, targetDirectory) {
+  return Object.hasOwn(args, 'blockedBy') ? path.join(root, '.scratch') : targetDirectory;
 }
 function assertKeys(args, allowed) {
   const unexpected = Object.keys(args).filter((key) => !allowed.includes(key));
@@ -75,10 +84,33 @@ function labelChangeSummary(before, after) {
     removed: before.filter((label) => !afterValues.has(normalized(label))),
   };
 }
-function checkedBlockedBy(value) {
+function checkedBlockedBy(value, kind, ticketType) {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.some((number) => !Number.isSafeInteger(number) || number < 1)) throw new Error('blockedBy 必须是正整数票号数组。');
-  return [...new Set(value)].sort((a, b) => a - b);
+  if (!Array.isArray(value)) throw new Error('blockedBy 必须是票号或 .scratch 相对路径数组。');
+  const references = value.map((reference) => {
+    if (Number.isSafeInteger(reference) && reference > 0) {
+      if (kind === 'spec') throw new Error('规格的 blockedBy 必须使用 .scratch 相对路径。');
+      return reference;
+    }
+    if (typeof reference === 'string') {
+      const parsed = blockedValues(reference);
+      if (parsed.invalid.length || parsed.values.length !== 1 || !parsed.values[0].includes('/')) {
+        throw new Error('blockedBy 路径必须指向 .scratch 下的 spec.md 或具体任务票。');
+      }
+      if (kind !== 'spec' && !(kind === 'ticket' && ticketType === 'task')) {
+        throw new Error('只有规格和实施任务票可以使用 blockedBy 路径。');
+      }
+      return parsed.values[0];
+    }
+    throw new Error('blockedBy 只能包含正整数票号或有效的 .scratch 相对路径。');
+  });
+  if (kind === 'map') throw new Error('探索地图不支持 blockedBy。');
+  return [...new Set(references)].sort((left, right) => {
+    if (typeof left === 'number' && typeof right === 'number') return left - right;
+    if (typeof left === 'number') return -1;
+    if (typeof right === 'number') return 1;
+    return left.localeCompare(right);
+  });
 }
 function featurePaths(root, feature) {
   const featureDirectory = path.join(root, '.scratch', feature);
@@ -181,8 +213,10 @@ function createMarkdown({ kind, number, title, ticketType, status, labels = [], 
   if (kind === 'ticket') {
     const normalizedLabels = labelsForStatus(labels, status);
     if (normalizedLabels.length) lines.push(`Label: ${normalizedLabels.join(', ')}`);
-    lines.push(`Blocked by: ${blockedBy.length ? blockedBy.map((value) => String(value).padStart(2, '0')).join(', ') : '—'}`);
+    lines.push(...blockedRows(blockedBy));
     if (assignee) lines.push(`Assignee: ${assignee}`);
+  } else if (blockedBy.length) {
+    lines.push(...blockedRows(blockedBy));
   }
   lines.push('');
   let markdown = lines.join('\r\n');
@@ -190,7 +224,24 @@ function createMarkdown({ kind, number, title, ticketType, status, labels = [], 
   if (!markdown.endsWith('\r\n')) markdown += '\r\n';
   return markdown;
 }
-function normalizeBlocked(values) { return [...values].map((value) => String(value).padStart(2, '0')).sort((a, b) => Number(a) - Number(b)); }
+function normalizeBlocked(values) {
+  return [...values].map((value) => typeof value === 'number' ? String(value).padStart(2, '0') : String(value).replace(/^\.scratch\//, ''))
+    .sort((left, right) => {
+      const leftNumber = /^\d+$/.test(left);
+      const rightNumber = /^\d+$/.test(right);
+      if (leftNumber && rightNumber) return Number(left) - Number(right);
+      if (leftNumber) return -1;
+      if (rightNumber) return 1;
+      return left.localeCompare(right);
+    });
+}
+function blockedRows(values) {
+  const references = normalizeBlocked(values);
+  if (!references.length) return ['Blocked by: —'];
+  return references.some((reference) => reference.includes('/'))
+    ? ['Blocked by:', ...references.map((reference) => `- \`${reference}\``)]
+    : [`Blocked by: ${references.join(', ')}`];
+}
 function fieldFindings(field, parsed) {
   const patterns = {
     title: /标题|DSH-TITLE/i, status: /Status|DSH-STATUS|triage 标签/i,
@@ -248,6 +299,23 @@ function insertVisibleFields(lines, headerText, fields, eol, hadFinalNewline) {
   });
   lines.splice(insertionIndex, 0, ...inserted);
 }
+function replaceBlockedField(lines, values, eol, hadFinalNewline) {
+  const fieldPattern = /^([ \t]*(?:\*\*)?Blocked[ \t]+by(?:\*\*)?[ \t]*[:：](?:\*\*)?)[ \t]*(.*?)(?:\r\n|\n|\r)?$/i;
+  const listPattern = /^[ \t]*[-*+][ \t]+/;
+  const index = lines.findIndex((line) => fieldPattern.test(line));
+  if (index < 0) return;
+  const original = lines[index];
+  const match = fieldPattern.exec(original);
+  const lineEnding = /\r\n$/.test(original) ? '\r\n' : (/\n$/.test(original) ? '\n' : eol);
+  let end = index;
+  while (end + 1 < lines.length && listPattern.test(lines[end + 1])) end += 1;
+  const finalTerminator = end === lines.length - 1 && !hadFinalNewline ? '' : lineEnding;
+  const rows = blockedRows(values);
+  const replacement = rows.length > 1
+    ? [`${match[1]}${lineEnding}`, ...rows.slice(1).map((row, position) => `${row}${position === rows.length - 2 ? finalTerminator : lineEnding}`)]
+    : [`${match[1]} ${rows[0].slice('Blocked by:'.length).trim()}${finalTerminator}`];
+  lines.splice(index, end - index + 1, ...replacement);
+}
 function checkedFieldString(value, field) {
   if (typeof value !== 'string' || /[\r\n]/.test(value)) throw new Error(`${field} 必须是单行文本。`);
   if (field !== 'assignee' && !value.trim()) throw new Error(`${field} 不能为空。`);
@@ -259,51 +327,129 @@ function safeComment(comment) {
   if (typeof comment.text !== 'string' || !comment.text.trim()) throw new Error('comment.text 必须是非空文本。');
   return { author, text: comment.text };
 }
-function graphError(rootNumber, references, graph) {
-  for (const number of references) {
-    if (String(number).padStart(2, '0') === String(rootNumber).padStart(2, '0')) return { message: `Blocked by 不能引用自身票号 ${number}。`, data: { number } };
-    const count = graph.counts.get(String(number).padStart(2, '0')) || 0;
-    if (!count) return { message: `Blocked by 引用的同目录票号 ${number} 不存在。`, data: { number } };
-    if (count > 1) return { message: `Blocked by 引用的同目录票号 ${number} 重复。`, data: { number } };
+async function dependencyGraphError(root, relativePath, feature, kind, ticketNumber, references) {
+  if (!references.length) return null;
+  const { result } = await scanWorkspace(root);
+  const records = [...result.parents, ...result.tickets];
+  const recordsByPath = new Map(records.map((record) => [record.relativePath.toLowerCase(), record]));
+  const ticketsByFeature = new Map();
+  for (const record of result.tickets) {
+    if (!record.ticketNumber) continue;
+    const featureKey = record.featureName.toLowerCase();
+    if (!ticketsByFeature.has(featureKey)) ticketsByFeature.set(featureKey, new Map());
+    const numbers = ticketsByFeature.get(featureKey);
+    const group = numbers.get(record.ticketNumber) || [];
+    group.push(record);
+    numbers.set(record.ticketNumber, group);
   }
-  const source = String(rootNumber).padStart(2, '0');
-  const active = [source];
+  const sourcePath = relativePath.toLowerCase();
+  const source = recordsByPath.get(sourcePath) || {
+    relativePath, featureName: feature, kind, ticketNumber, blockedBy: [],
+  };
+  const resolve = (owner, reference) => {
+    const number = typeof reference === 'number'
+      ? String(reference).padStart(2, '0')
+      : (/^\d+$/.test(String(reference)) ? String(reference).padStart(2, '0') : null);
+    if (number) {
+      return {
+        number,
+        path: null,
+        records: owner.kind === 'ticket'
+          ? ticketsByFeature.get(owner.featureName.toLowerCase())?.get(number) || []
+          : [],
+      };
+    }
+    const normalizedPath = String(reference).replaceAll('\\', '/');
+    const targetPath = (normalizedPath.startsWith('.scratch/') ? normalizedPath : `.scratch/${normalizedPath}`).toLowerCase();
+    const target = targetPath === sourcePath ? source : recordsByPath.get(targetPath);
+    return { number: null, path: targetPath, records: target ? [target] : [] };
+  };
+  const display = (record) => record.kind === 'ticket' && record.featureName.toLowerCase() === feature.toLowerCase()
+    ? record.ticketNumber
+    : record.relativePath;
+  const resolutionFailure = (reference, resolution) => {
+    if (resolution.number) {
+      if (String(ticketNumber).padStart(2, '0') === resolution.number) {
+        return { message: `Blocked by 不能引用自身票号 ${reference}。`, data: { number: reference } };
+      }
+      if (!resolution.records.length) {
+        return { message: `Blocked by 引用的同目录票号 ${reference} 不存在。`, data: { number: reference } };
+      }
+      if (resolution.records.length > 1) {
+        return { message: `Blocked by 引用的同目录票号 ${reference} 重复。`, data: { number: reference } };
+      }
+    } else {
+      if (resolution.path === sourcePath) {
+        return { message: `Blocked by 不能引用自身文件 ${reference}。`, data: { relativePath: relativePath } };
+      }
+      if (!resolution.records.length) {
+        return { message: `Blocked by 引用的路径 ${reference} 不存在。`, data: { reference } };
+      }
+      const target = resolution.records[0];
+      if (!(target.kind === 'spec' || (target.kind === 'ticket' && target.ticketType === 'task'))) {
+        return { message: `Blocked by 路径必须指向规格或实施任务票：${reference}。`, data: { reference } };
+      }
+    }
+    const target = resolution.records[0];
+    if (target.recognition !== '已识别') {
+      return { message: `Blocked by 引用的对象无法完整识别：${reference}。`, data: { reference, findings: target.findings } };
+    }
+    return null;
+  };
+
+  const direct = [];
+  for (const reference of references) {
+    const resolution = resolve(source, reference);
+    const failure = resolutionFailure(reference, resolution);
+    if (failure) return failure;
+    direct.push(resolution.records[0]);
+  }
+
+  const active = [sourcePath];
   const done = new Set();
   let uncertain = null;
-  const visit = (number) => {
-    if (number === source) return [...active, source];
-    if (active.includes(number) || done.has(number)) return null;
-    const item = graph.records.get(number);
-    if (!item || !item.parsed || item.parsed.recognition !== '已识别') { uncertain = number; return null; }
-    active.push(number);
-    for (const dependency of item.parsed.blockedBy) {
-      const cycle = visit(String(dependency).padStart(2, '0'));
+  const visit = (record) => {
+    const recordPath = record.relativePath.toLowerCase();
+    if (active.includes(recordPath)) return [...active.slice(active.indexOf(recordPath)), recordPath];
+    if (done.has(recordPath)) return null;
+    if (record.recognition !== '已识别') {
+      uncertain = record;
+      return null;
+    }
+    active.push(recordPath);
+    for (const reference of record.blockedBy || []) {
+      const resolution = resolve(record, reference);
+      if (resolution.records.length !== 1) {
+        uncertain = record;
+        return null;
+      }
+      const dependency = resolution.records[0];
+      const cycle = visit(dependency);
       if (cycle) return cycle;
       if (uncertain) return null;
     }
     active.pop();
-    done.add(number);
+    done.add(recordPath);
     return null;
   };
-  for (const reference of references) {
-    const cycle = visit(String(reference).padStart(2, '0'));
-    if (cycle) return { message: `Blocked by 会形成依赖环：${cycle.join(' → ')}。`, data: { cycle } };
-    if (uncertain) return { message: `依赖图中的票号 ${uncertain} 无法完整识别，已拒绝猜测。`, data: { number: uncertain } };
+  for (const dependency of direct) {
+    const cycle = visit(dependency);
+    if (cycle) {
+      const cycleLabels = cycle.map((recordPath) => {
+        if (recordPath === sourcePath) return ticketNumber ? String(ticketNumber).padStart(2, '0') : relativePath;
+        return display(recordsByPath.get(recordPath));
+      });
+      return { message: `Blocked by 会形成依赖环：${cycleLabels.join(' → ')}。`, data: { cycle: cycleLabels } };
+    }
+    if (uncertain) {
+      const label = display(uncertain);
+      return {
+        message: `依赖图中的对象 ${label} 无法完整识别，已拒绝猜测。`,
+        data: { relativePath: uncertain.relativePath },
+      };
+    }
   }
   return null;
-}
-async function loadGraph(root, feature, entries) {
-  const info = ticketNumberInfo(entries);
-  const records = new Map();
-  for (const { entry, number } of info.numbered) {
-    const relativePath = relativeFeaturePath(feature, `issues/${entry.name}`);
-    try {
-      const doc = readDocument(await readSafeBuffer(root, relativePath));
-      const parsed = await parseRecord(root, { feature, kind: 'ticket', relativePath, markdown: doc.text, number, entries });
-      records.set(number, { parsed, relativePath });
-    } catch (error) { records.set(number, { parsed: null, error }); }
-  }
-  return { counts: info.counts, records };
 }
 async function titleIsPresent(markdown) {
   const lines = String(markdown).split(/(?<=\n)/);
@@ -325,14 +471,15 @@ async function createIssue(root, args) {
   const defaultStatus = kind === 'ticket' && ticketType !== 'task' ? 'claimed' : 'needs-triage';
   const status = checkedStatus(args.status, kind, ticketType, defaultStatus);
   const labels = checkedLabels(args.labels);
-  const blockedBy = checkedBlockedBy(args.blockedBy);
+  const blockedBy = checkedBlockedBy(args.blockedBy, kind, ticketType);
   const assignee = args.assignee === undefined ? '' : checkedFieldString(args.assignee, 'assignee');
   if (args.body !== undefined && typeof args.body !== 'string') throw new Error('body 必须是文本。');
   if (args.body && /\0/.test(args.body)) throw new Error('body 不能包含 NUL 字符。');
   const slug = slugify(args.slug === undefined ? title : requiredText(args.slug, 'slug'));
   const { featureDirectory, issuesDirectory } = featurePaths(root, feature);
   const targetDirectory = kind === 'ticket' ? issuesDirectory : featureDirectory;
-  return withDirectoryLock(targetDirectory, async () => {
+  const lockDirectory = writeLockDirectory(root, args, targetDirectory);
+  return withDirectoryLock(lockDirectory, async () => {
     let targetExisted = false;
     try {
       const info = await fs.lstat(targetDirectory);
@@ -346,11 +493,19 @@ async function createIssue(root, args) {
         const existing = readDocument(await readSafeBuffer(root, relativePath));
         const parsed = parseMattMarkdown({ markdown: existing.text, kind, relativePath, featureName: feature });
         if (await titleIsPresent(existing.text) && normalized(parsed.title) === normalized(title)) {
+          if (Object.hasOwn(args, 'blockedBy')
+            && normalizeBlocked(parsed.blockedBy).join('|') !== normalizeBlocked(blockedBy).join('|')) {
+            return receipt('rejected', '规格已存在；请使用 issue_patch 更新 Blocked by。', { relativePath });
+          }
           return receipt('saved', `${kind === 'spec' ? '规格' : '探索地图'}已存在，复用原文件。`, { number: null, relativePath, reused: true, digest: digest(existing.text) });
         }
         return receipt('rejected', `${kind === 'spec' ? '规格' : '探索地图'}文件已存在且标题不同，未覆盖原文件。`, { relativePath });
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      const markdown = createMarkdown({ kind, title, status, body: args.body });
+      if (kind === 'spec') {
+        const failure = await dependencyGraphError(root, relativePath, feature, kind, null, blockedBy);
+        if (failure) return receipt('rejected', failure.message, failure.data);
+      }
+      const markdown = createMarkdown({ kind, title, status, blockedBy, body: args.body });
       try { await atomicWrite(absolutePath, writeDocument({ text: markdown })); }
       catch (error) {
         const data = { directory: { status: targetExisted ? 'unchanged' : 'created', path: realDirectory }, file: { status: 'failed', path: relativePath } };
@@ -377,11 +532,10 @@ async function createIssue(root, args) {
     let allocated = 1;
     while (occupied.has(String(allocated).padStart(2, '0'))) allocated += 1;
     const number = String(allocated).padStart(2, '0');
-    const graph = await loadGraph(root, feature, entries);
-    const blockedFailure = graphError(number, blockedBy, graph);
-    if (blockedFailure) return receipt('rejected', blockedFailure.message, blockedFailure.data);
     const fileName = `${number}-${slug}.md`;
     const relativePath = relativeFeaturePath(feature, `issues/${fileName}`);
+    const blockedFailure = await dependencyGraphError(root, relativePath, feature, kind, number, blockedBy);
+    if (blockedFailure) return receipt('rejected', blockedFailure.message, blockedFailure.data);
     const absolutePath = path.join(realDirectory, fileName);
     const markdown = createMarkdown({ kind, number, title, ticketType, status, labels, blockedBy, assignee, body: args.body });
     try { await atomicWrite(absolutePath, writeDocument({ text: markdown })); }
@@ -460,7 +614,8 @@ async function patchIssue(root, args, now) {
   }
   const { featureDirectory, issuesDirectory } = featurePaths(root, feature);
   const targetDirectory = kind === 'ticket' ? issuesDirectory : featureDirectory;
-  return withDirectoryLock(targetDirectory, async () => {
+  const lockDirectory = writeLockDirectory(root, args, targetDirectory);
+  return withDirectoryLock(lockDirectory, async () => {
     let relativePath;
     let entries = [];
     let number = null;
@@ -488,7 +643,7 @@ async function patchIssue(root, args, now) {
     if (Object.hasOwn(args, 'status')) expected.status = checkedStatus(args.status, kind, parsed.ticketType);
     if (Object.hasOwn(args, 'assignee')) expected.assignee = checkedFieldString(args.assignee, 'assignee');
     if (Object.hasOwn(args, 'labels')) expected.labels = checkedLabels(args.labels);
-    if (Object.hasOwn(args, 'blockedBy')) expected.blockedBy = checkedBlockedBy(args.blockedBy);
+    if (Object.hasOwn(args, 'blockedBy')) expected.blockedBy = checkedBlockedBy(args.blockedBy, kind, parsed.ticketType);
     if (Object.hasOwn(args, 'body')) expected.body = args.body;
     if (Object.hasOwn(args, 'comment')) expected.comment = safeComment(args.comment);
     const explicitLabels = Object.hasOwn(expected, 'labels');
@@ -525,7 +680,7 @@ async function patchIssue(root, args, now) {
     const rowFormat = {
       status: () => `Status: ${expected.status}`,
       labels: () => `Label: ${expected.labels.join(', ')}`,
-      blockedBy: () => `Blocked by: ${expected.blockedBy.length ? normalizeBlocked(expected.blockedBy).join(', ') : '—'}`,
+      blockedBy: () => 'Blocked by: —',
       assignee: () => `Assignees: ${expected.assignee}`,
     };
     for (const field of ['status', 'labels', 'blockedBy', 'assignee']) {
@@ -538,8 +693,7 @@ async function patchIssue(root, args, now) {
       fieldLocations = patchFieldLocations(lines);
     }
     if (Object.hasOwn(expected, 'blockedBy')) {
-      const graph = await loadGraph(root, feature, entries);
-      const failure = graphError(number, expected.blockedBy, graph);
+      const failure = await dependencyGraphError(root, relativePath, feature, kind, number, expected.blockedBy);
       if (failure) return receipt('rejected', failure.message, failure.data);
     }
     let updatedLines = lines;
@@ -563,7 +717,7 @@ async function patchIssue(root, args, now) {
     }
     if (Object.hasOwn(expected, 'blockedBy')) {
       const value = expected.blockedBy.length ? normalizeBlocked(expected.blockedBy).join(', ') : '—';
-      if (fieldLocations.blockedBy.visible) replaceVisibleField(updatedLines, 'Blocked\\s+by', value);
+      if (fieldLocations.blockedBy.visible) replaceBlockedField(updatedLines, expected.blockedBy, before.eol, before.text.endsWith('\n'));
       if (fieldLocations.blockedBy.metadata) replaceMetadataField(updatedLines, 'DSH-BLOCKED-BY', value);
     }
     let updated = updatedLines.join('');
@@ -626,7 +780,8 @@ const schemas = {
       ticketType: { type: 'string', enum: ['research', 'prototype', 'grilling', 'task'] },
       title: { type: 'string', minLength: 1 }, slug: { type: 'string' }, status: { type: 'string' },
       labels: { type: 'array', items: { type: 'string' } }, assignee: { type: 'string' },
-      blockedBy: { type: 'array', items: { type: 'integer', minimum: 1 } }, body: { type: 'string' },
+      blockedBy: BLOCKED_BY_SCHEMA,
+      body: { type: 'string' },
     }, required: ['feature', 'kind', 'title'],
     allOf: [{ if: { properties: { kind: { const: 'ticket' } }, required: ['kind'] }, then: { required: ['ticketType'] } }],
   },
@@ -654,7 +809,8 @@ const schemas = {
       feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] },
       number: { type: 'integer', minimum: 1 }, expectedDigest: { type: 'string', minLength: 1 },
       title: { type: 'string' }, status: { type: 'string' }, assignee: { type: 'string' },
-      labels: { type: 'array', items: { type: 'string' } }, blockedBy: { type: 'array', items: { type: 'integer', minimum: 1 } },
+      labels: { type: 'array', items: { type: 'string' } },
+      blockedBy: BLOCKED_BY_SCHEMA,
       body: { type: 'string' }, bodyDigest: { type: 'string' },
       comment: { type: 'object', additionalProperties: false, properties: { author: { type: 'string', minLength: 1 }, text: { type: 'string', minLength: 1 } }, required: ['author', 'text'] },
     }, required: ['feature', 'kind', 'expectedDigest'],

@@ -4,7 +4,7 @@ import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseMattMarkdown, parseTicketNumber, isCompletedStatus, isProgressCompleteStatus } from './markdown.mjs';
+import { parseMattMarkdown, parseTicketNumber, normalized, isCompletedStatus, isProgressCompleteStatus } from './markdown.mjs';
 import { MAX_MARKDOWN_BYTES, RequestError, findLatestHandoffDocument, hashMarkdown, isWithin, readSafeMarkdown, toRelativePath, unique, validateWorkspaceRoot } from './workspace.mjs';
 import {
   PROMPT_CONFIGURATION_FILENAME, listPromptTemplates, loadPromptConfiguration,
@@ -390,9 +390,11 @@ export async function scanWorkspace(root) {
   }
 
   const ticketsByFeature = new Map();
-  const ticketsByPath = new Map();
+  const objectsByPath = new Map();
+  for (const object of [...result.parents, ...result.tickets]) {
+    objectsByPath.set(object.relativePath.toLowerCase(), object);
+  }
   for (const ticket of result.tickets) {
-    ticketsByPath.set(ticket.relativePath.toLowerCase(), ticket);
     if (!ticket.featureName || !ticket.ticketNumber) continue;
     if (!ticketsByFeature.has(ticket.featureName)) ticketsByFeature.set(ticket.featureName, new Map());
     const siblings = ticketsByFeature.get(ticket.featureName);
@@ -404,8 +406,10 @@ export async function scanWorkspace(root) {
     if (reference.includes('/')) {
       const relativePath = reference.startsWith('.scratch/') ? reference : `.scratch/${reference}`;
       if (relativePath.toLowerCase() === record.relativePath.toLowerCase()) return false;
-      const dependency = ticketsByPath.get(relativePath.toLowerCase());
-      return !dependency || !isCompletedStatus(dependency.ticketType, dependency.status);
+      const dependency = objectsByPath.get(relativePath.toLowerCase());
+      if (!dependency) return true;
+      if (dependency.kind === 'spec') return normalized(dependency.status) !== 'closed';
+      return !isCompletedStatus(dependency.ticketType, dependency.status);
     }
     if (reference === record.ticketNumber) return false;
     const group = ticketsByFeature.get(record.featureName)?.get(reference);

@@ -137,13 +137,14 @@ export function blockedValues(rawValue) {
     return { values: [], invalid: [] };
   }
 
-  const pathReferences = value.split(/[;,；，、]/).map((part) => part.trim());
-  const normalizedPaths = pathReferences.map((part) => {
-    const match = /^(?:\.scratch\/)?([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/issues\/\d{2,}-[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff\u{20000}-\u{2ebef}._-]+\.md)$/iu.exec(part);
+  const references = value.split(/[;,；，、]/).map((part) => part.trim()).map((part) => {
+    const number = /^#?(\d+)$/.exec(part);
+    if (number) return number[1].padStart(2, '0');
+    const match = /^(?:\.scratch\/)?([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/(?:spec\.md|issues\/\d{2,}-[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff\u{20000}-\u{2ebef}._-]+\.md))$/iu.exec(part);
     return match ? match[1] : null;
   });
-  if (normalizedPaths.length && normalizedPaths.every(Boolean)) {
-    return { values: normalizedPaths, invalid: [] };
+  if (references.length && references.every(Boolean)) {
+    return { values: references, invalid: [] };
   }
 
   const plainNumbers = /^#?\d+(?:(?:\s*[,，、]\s*|\s+)#?\d+)*$/.test(value);
@@ -168,6 +169,25 @@ export function blockedFieldValues(rawValues) {
     invalid: parsed.flatMap(({ invalid }) => invalid),
     conflict,
   };
+}
+
+function visibleBlockedFieldValues(lines) {
+  const values = [];
+  const fieldPattern = /^[ \t]*(?:\*\*)?Blocked[ \t]+by(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?[ \t]*(.*?)\s*$/i;
+  const listPattern = /^[ \t]*[-*+][ \t]+(.+?)[ \t]*$/;
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = fieldPattern.exec(lines[index]);
+    if (!match) continue;
+    const items = match[1] ? [match[1]] : [];
+    while (index + 1 < lines.length) {
+      const item = listPattern.exec(lines[index + 1]);
+      if (!item) break;
+      items.push(item[1].replace(/^`([^`]+)`$/, '$1').trim());
+      index += 1;
+    }
+    values.push(items.join(', '));
+  }
+  return values;
 }
 
 export function sameBlockedValues(left, right) {
@@ -368,7 +388,7 @@ export function parseMattMarkdown({
   const assigneeList = unique(assigneeValues.length ? visibleAssignees : metadataAssignees);
   const assignee = assigneeList.length ? assigneeList.join(', ') : '未记录';
 
-  const visibleBlockedValues = visibleValues(outside, 'Blocked\\s+by');
+  const visibleBlockedValues = visibleBlockedFieldValues(outside);
   const metadataBlockedValues = metadataValues(raw, 'DSH-BLOCKED-BY');
   const visibleBlocked = blockedFieldValues(visibleBlockedValues);
   const metadataBlocked = blockedFieldValues(metadataBlockedValues);
@@ -387,8 +407,21 @@ export function parseMattMarkdown({
   if (selectedBlocked.invalid.length) {
     addFinding(`Blocked by 含有无法识别的票号：${selectedBlocked.invalid.join(', ')}。`, true);
   }
-  if (kind !== 'ticket' && blockedBy.length) {
-    addFinding('规格或探索地图文件含有票据 Blocked by 字段。', true);
+  if (kind === 'map' && blockedBy.length) {
+    addFinding('探索地图文件含有票据 Blocked by 字段。', true);
+  }
+  if (kind === 'spec') {
+    for (const reference of blockedBy) {
+      if (!reference.includes('/')) {
+        addFinding('规格的 Blocked by 必须引用 .scratch 相对规格或任务票路径。', true);
+        continue;
+      }
+      const normalizedReference = reference.startsWith('.scratch/') ? reference : `.scratch/${reference}`;
+      const normalizedCurrentPath = relativePath?.replaceAll('\\', '/');
+      if (normalizedReference === normalizedCurrentPath) {
+        addFinding(`Blocked by 引用了自身文件 ${reference}。`, true);
+      }
+    }
   }
   if (kind === 'ticket') {
     if (duplicateTicketNumber) addFinding(`票号 ${ticketNumber} 在同一目录中重复。`, true);
