@@ -3,9 +3,25 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { buildActionPrompt, buildShortcutPrompt, handoffTimestamp } from '../actions.mjs';
-import { buildCopyPrompt, COPY_PROMPT_TEMPLATES } from '../prompts.mjs';
+import { fileURLToPath } from 'node:url';
+import {
+  buildActionPrompt as generateActionPrompt,
+  buildShortcutPrompt as generateShortcutPrompt,
+  handoffTimestamp,
+} from '../actions.mjs';
+import { buildCopyPrompt as generateCopyPrompt } from '../prompts.mjs';
+import { loadPromptConfiguration } from '../prompt-templates.mjs';
 import { createPanelServer } from '../server.mjs';
+
+const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
+const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
+const buildActionPrompt = (item, configuration = defaultPromptConfiguration) => generateActionPrompt(item, configuration);
+const buildShortcutPrompt = (kind, options = {}, configuration = defaultPromptConfiguration) => (
+  generateShortcutPrompt(kind, options, configuration)
+);
+const buildCopyPrompt = (kind, root, configuration = defaultPromptConfiguration) => (
+  generateCopyPrompt(kind, root, configuration)
+);
 
 function ticket(overrides = {}) {
   return {
@@ -75,11 +91,13 @@ test('a ready-for-agent implementation ticket gets the implement action with its
 
 test('saved prompt overrides affect generated text without changing action selection', () => {
   const configuration = {
+    ...defaultPromptConfiguration,
     overrides: {
+      ...defaultPromptConfiguration.overrides,
       'tpl.implement': '/custom-implement\n{url}\n{{shared:firstPrinciples}}',
       specExecute: '/custom-parent\n{url}\n{closed}/{total}\n{{shared:firstPrinciples}}',
       'tpl.handoff1': '/custom-handoff\n{ts}\n{{shared:firstPrinciples}}',
-      newWayfinder: COPY_PROMPT_TEMPLATES.newWayfinder.replace('/wayfinder', '/custom-wayfinder'),
+      newWayfinder: defaultPromptConfiguration.templates.newWayfinder.replace('/wayfinder', '/custom-wayfinder'),
       'shared.firstPrinciples': '自定义共享原则。',
     },
   };

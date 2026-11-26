@@ -1,22 +1,45 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { buildActionPrompt } from '../actions.mjs';
+import { buildCopyPrompt } from '../prompts.mjs';
 import {
-  PROMPT_TEMPLATE_SET_VERSION,
-  listPromptTemplates,
+  PROMPT_DEFAULTS_FILENAME,
+  listPromptTemplates as getPromptTemplates,
   loadPromptConfiguration,
-  previewPromptTemplate,
+  previewPromptTemplate as previewWithConfiguration,
   savePromptTemplate,
-  validatePromptTemplate,
+  validatePromptTemplate as validateWithConfiguration,
 } from '../prompt-templates.mjs';
 import { createPanelServer } from '../server.mjs';
 
-async function createDirectory(t) {
+const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
+const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
+
+function listPromptTemplates(configuration = defaultPromptConfiguration) {
+  return getPromptTemplates(configuration);
+}
+
+function validatePromptTemplate(id, text, configuration = defaultPromptConfiguration) {
+  return validateWithConfiguration(id, text, configuration);
+}
+
+function previewPromptTemplate(id, text, configuration = defaultPromptConfiguration) {
+  return previewWithConfiguration(id, text, configuration);
+}
+
+async function createDirectory(t, includeDefaults = true) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'matt-prompt-templates-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
+  if (includeDefaults) {
+    await copyFile(
+      path.join(extensionDirectory, PROMPT_DEFAULTS_FILENAME),
+      path.join(directory, PROMPT_DEFAULTS_FILENAME),
+    );
+  }
   return directory;
 }
 
@@ -68,7 +91,8 @@ test('template validation retains required markers and rejects unknown ones', ()
 test('preview expands sample values and the current shared-section override', () => {
   const template = listPromptTemplates().find(({ id }) => id === 'newWayfinder');
   const text = previewPromptTemplate('newWayfinder', template.text, {
-    overrides: { 'shared.firstPrinciples': '从自定义原则出发。' },
+    ...defaultPromptConfiguration,
+    overrides: { ...defaultPromptConfiguration.overrides, 'shared.firstPrinciples': '从自定义原则出发。' },
   });
   assert.match(text, /从自定义原则出发。/);
   assert.match(text, /C:\\example\\project/);
@@ -92,9 +116,81 @@ test('saving persists a validated override and reloading returns it', async (t) 
 
   assert.equal(saved.overrides[template.id], customized);
   assert.equal(loaded.config.overrides[template.id], customized);
-  assert.equal(loaded.config.templateSetVersion, PROMPT_TEMPLATE_SET_VERSION);
-  assert.equal(await readFile(path.join(directory, 'prompt-templates.json'), 'utf8'), `${JSON.stringify(saved, null, 2)}\n`);
+  assert.equal(loaded.config.templateSetVersion, defaultPromptConfiguration.templateSetVersion);
+  assert.equal(await readFile(path.join(directory, 'prompt-templates.json'), 'utf8'), `${JSON.stringify({
+    templateSetVersion: saved.templateSetVersion,
+    overrides: saved.overrides,
+  }, null, 2)}\n`);
   assert.equal(loaded.notice, null);
+});
+
+test('bundled JSON supplies the default prompt used by action generation', async (t) => {
+  const directory = await createDirectory(t);
+  const defaultsPath = path.join(extensionDirectory, PROMPT_DEFAULTS_FILENAME);
+  const defaults = JSON.parse(await readFile(defaultsPath, 'utf8'));
+  defaults.templates['tpl.implement'] = defaults.templates['tpl.implement'].replace('/implement', '/json-implement');
+  defaults.shared.firstPrinciples = '来自默认 JSON 的共享片段。';
+  await writeFile(path.join(directory, PROMPT_DEFAULTS_FILENAME), `${JSON.stringify(defaults, null, 2)}\n`);
+
+  const panel = await createPanelServer({ promptConfigDirectory: directory });
+  t.after(() => panel.close());
+  const session = await (await fetch(new URL('/api/session', panel.url))).json();
+  const catalog = await (await fetch(new URL('/api/prompt-templates', panel.url))).json();
+  const action = buildActionPrompt({
+    relativePath: '.scratch/demo/issues/01-example.md',
+    kind: 'ticket',
+    ticketType: 'task',
+    status: 'ready-for-agent',
+    labels: ['ready-for-agent'],
+  }, session.promptTemplates);
+
+  assert.ok(action.text.startsWith('/json-implement\n.scratch/demo/issues/01-example.md'));
+  assert.match(action.text, /来自默认 JSON 的共享片段。/);
+  assert.doesNotMatch(action.text, /\{\{shared:|\{[A-Za-z][A-Za-z0-9]*\}/);
+  assert.equal(catalog.items.find(({ id }) => id === 'tpl.implement').text, defaults.templates['tpl.implement']);
+
+  const customized = defaults.templates['tpl.implement'].replace('/json-implement', '/saved-json-override');
+  const saveResponse = await postPanel(panel, '/api/prompt-templates/save', {
+    id: 'tpl.implement',
+    text: customized,
+  });
+  assert.equal(saveResponse.status, 200);
+  const savedSession = await (await fetch(new URL('/api/session', panel.url))).json();
+  const savedAction = buildActionPrompt({
+    relativePath: '.scratch/demo/issues/01-example.md',
+    kind: 'ticket',
+    ticketType: 'task',
+    status: 'ready-for-agent',
+    labels: ['ready-for-agent'],
+  }, savedSession.promptTemplates);
+  assert.ok(savedAction.text.startsWith('/saved-json-override\n.scratch/demo/issues/01-example.md'));
+});
+
+test('panel startup fails explicitly when bundled default prompt data is missing', async (t) => {
+  const directory = await createDirectory(t, false);
+  let panel;
+  let startupError;
+  try {
+    panel = await createPanelServer({ promptConfigDirectory: directory });
+  } catch (error) {
+    startupError = error;
+  }
+  await panel?.close();
+  assert.match(startupError?.message ?? 'panel unexpectedly started', /读取默认提示词数据失败/);
+});
+
+test('malformed bundled default prompt data fails explicitly', async (t) => {
+  const directory = await createDirectory(t, false);
+  await writeFile(path.join(directory, PROMPT_DEFAULTS_FILENAME), '{not json');
+  await assert.rejects(loadPromptConfiguration(directory), /默认提示词数据不是有效 JSON/);
+});
+
+test('incomplete bundled default prompt data fails explicitly', async (t) => {
+  const directory = await createDirectory(t, false);
+  const defaults = JSON.parse(await readFile(path.join(extensionDirectory, PROMPT_DEFAULTS_FILENAME), 'utf8'));
+  delete defaults.templates['tpl.implement'];
+  await writeFile(path.join(directory, PROMPT_DEFAULTS_FILENAME), `${JSON.stringify(defaults, null, 2)}\n`);
+  await assert.rejects(loadPromptConfiguration(directory), /默认提示词数据标识不匹配/);
 });
 
 test('concurrent saves to the extension store retain both template overrides', async (t) => {
@@ -116,17 +212,21 @@ test('concurrent saves to the extension store retain both template overrides', a
 test('changing the template-set version backs up the old config and resets overrides', async (t) => {
   const directory = await createDirectory(t);
   const template = listPromptTemplates().find(({ id }) => id === 'newWayfinder');
+  const defaultsPath = path.join(directory, PROMPT_DEFAULTS_FILENAME);
+  const defaults = JSON.parse(await readFile(defaultsPath, 'utf8'));
   const oldConfig = {
-    templateSetVersion: PROMPT_TEMPLATE_SET_VERSION - 1,
+    templateSetVersion: defaults.templateSetVersion,
     overrides: { [template.id]: template.text },
   };
+  defaults.templateSetVersion += 1;
+  await writeFile(defaultsPath, `${JSON.stringify(defaults, null, 2)}\n`);
   await writeFile(path.join(directory, 'prompt-templates.json'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 
   const result = await loadPromptConfiguration(directory);
   const backupPath = result.notice.match(/备份：(.+)$/)?.[1];
 
   assert.ok(backupPath, result.notice);
-  assert.equal(result.config.templateSetVersion, PROMPT_TEMPLATE_SET_VERSION);
+  assert.equal(result.config.templateSetVersion, defaults.templateSetVersion);
   assert.deepEqual(result.config.overrides, {});
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 });
@@ -190,7 +290,10 @@ test('the HTTP editor previews without side effects and saves only under the ext
   assert.equal(refreshedConfig.config.overrides[template.id], customized);
   const snapshot = await (await fetch(new URL('/api/session', panel.url))).json();
   assert.equal(snapshot.promptTemplates.overrides[template.id], customized);
-  assert.equal(await readFile(path.join(extensionDirectory, 'prompt-templates.json'), 'utf8'), `${JSON.stringify(saved.config, null, 2)}\n`);
+  assert.equal(await readFile(path.join(extensionDirectory, 'prompt-templates.json'), 'utf8'), `${JSON.stringify({
+    templateSetVersion: saved.config.templateSetVersion,
+    overrides: saved.config.overrides,
+  }, null, 2)}\n`);
   await assert.rejects(readFile(path.join(workspaceDirectory, 'prompt-templates.json')), { code: 'ENOENT' });
 
   const beforeRejectedSave = await readFile(path.join(extensionDirectory, 'prompt-templates.json'), 'utf8');
@@ -206,21 +309,21 @@ test('the HTTP editor previews without side effects and saves only under the ext
   t.after(() => reloadedPanel.close());
   const reloaded = await (await fetch(new URL('/api/prompt-templates', reloadedPanel.url))).json();
   assert.equal(reloaded.config.overrides[template.id], customized);
+  assert.match(buildCopyPrompt('newWayfinder', 'E:\\demo', reloaded.config), /^\/custom-wayfinder/);
 });
 
-test('the bundled template snapshot is documented as an initial source, not a sync-only mirror', async () => {
-  const directory = fileURLToPath(new URL('..', import.meta.url));
-  const header = (await readFile(path.join(directory, 'action-templates.mjs'), 'utf8'))
-    .split('export const')[0];
+test('template bodies are bundled as JSON while code keeps stable template keys', async () => {
+  const actionMetadata = await readFile(path.join(extensionDirectory, 'action-templates.mjs'), 'utf8');
+  const copyMetadata = await readFile(path.join(extensionDirectory, 'prompts.mjs'), 'utf8');
+  const defaults = JSON.parse(await readFile(path.join(extensionDirectory, PROMPT_DEFAULTS_FILENAME), 'utf8'));
 
-  assert.match(header, /初始|初次|起初|一开始/, 'the header must say the snapshot is the initial state');
-  assert.match(header, /按需|实际需要|需要时/, 'the header must allow changing defaults on demand');
-  assert.match(header, /PROMPT_TEMPLATE_SET_VERSION/, 'the header must name the constant that gates saved configs');
-  assert.doesNotMatch(header, /不要手改正文/, 'the header must not forbid editing the bundled defaults');
-
-  // 只有 version 是无害的来源标注；template 是覆盖项的键，注释必须把两者分开说。
-  assert.match(header, /template[^\n]{0,80}不能改名|不能改名[^\n]{0,80}template/,
-    'the header must warn that template ids cannot be renamed');
+  assert.match(actionMetadata, /Stable template keys/);
+  assert.match(actionMetadata, /template: 'tpl\.implement'/);
+  assert.doesNotMatch(actionMetadata, /\btext\s*:/);
+  assert.ok(defaults.templates['tpl.implement']);
+  assert.ok(defaults.shared.firstPrinciples);
+  assert.doesNotMatch(copyMetadata, /按 \/implement 技能实施这张票/);
+  assert.doesNotMatch(copyMetadata, /从第一性原理出发/);
 });
 
 // 这条断言的是行为而不是注释：模板标识一旦改名，已保存的覆盖项就再也认不回来。
@@ -230,13 +333,13 @@ test('a saved override cannot survive a renamed template id', async (t) => {
   const text = listPromptTemplates().find(({ id }) => id === stableId).text;
   await writeFile(
     path.join(directory, 'prompt-templates.json'),
-    `${JSON.stringify({ templateSetVersion: PROMPT_TEMPLATE_SET_VERSION, overrides: { [stableId]: text } }, null, 2)}\n`,
+    `${JSON.stringify({ templateSetVersion: defaultPromptConfiguration.templateSetVersion, overrides: { [stableId]: text } }, null, 2)}\n`,
   );
   assert.equal((await loadPromptConfiguration(directory)).config.overrides[stableId], text);
 
   await writeFile(
     path.join(directory, 'prompt-templates.json'),
-    `${JSON.stringify({ templateSetVersion: PROMPT_TEMPLATE_SET_VERSION, overrides: { 'tpl.renamed': text } }, null, 2)}\n`,
+    `${JSON.stringify({ templateSetVersion: defaultPromptConfiguration.templateSetVersion, overrides: { 'tpl.renamed': text } }, null, 2)}\n`,
   );
   await assert.rejects(() => loadPromptConfiguration(directory), /未知提示词模板：tpl\.renamed/);
 });

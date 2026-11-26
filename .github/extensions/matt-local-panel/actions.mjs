@@ -1,16 +1,9 @@
 import {
-  CONTAINER_TEMPLATES, EXTRA_SHARED, OTHER_TEMPLATES, SHORTCUT_TEMPLATES, TICKET_TEMPLATES,
+  CONTAINER_TEMPLATES, OTHER_TEMPLATES, SHORTCUT_TEMPLATES, TICKET_TEMPLATES,
 } from './action-templates.mjs';
 import { hasRecordedValue, isCompletedStatus, normalized } from './markdown.mjs';
-import { SHARED_SECTIONS, expandShared } from './prompts.mjs';
+import { expandShared } from './prompts.mjs';
 import { promptSharedSections, promptTemplateText } from './prompt-overrides.mjs';
-
-// 公共小节：默认值来自 action-templates.mjs，措辞最初取自参考项目；按需直接改默认值。
-// 改默认值时要升的版本常量与原因见 action-templates.mjs 文件头。
-const SHARED = Object.freeze({
-  ...SHARED_SECTIONS,
-  ...EXTRA_SHARED,
-});
 
 export const ACTION_LABELS = Object.freeze({
   diagnose: '诊断',
@@ -133,9 +126,9 @@ function containerValues(item, kind) {
   return values;
 }
 
-function render(template, values, configuration, id) {
-  const source = promptTemplateText(configuration, id, template);
-  const expanded = expandShared(source, promptSharedSections(configuration, SHARED));
+function render(values, configuration, id) {
+  const source = promptTemplateText(configuration, id);
+  const expanded = expandShared(source, promptSharedSections(configuration));
   const missing = [];
   const text = expanded.replace(PLACEHOLDER, (marker, name) => {
     if (!Object.prototype.hasOwnProperty.call(values, name)) {
@@ -169,7 +162,7 @@ export function buildActionPrompt(item, configuration) {
     return {
       actionKind: container.kind,
       label: CONTAINER_LABELS[container.kind],
-      text: render(template.text, containerValues(item, container.kind), configuration, template.template),
+      text: render(containerValues(item, container.kind), configuration, template.template),
       unavailableReason: null,
     };
   }
@@ -184,7 +177,7 @@ export function buildActionPrompt(item, configuration) {
   return {
     actionKind: kind,
     label: ACTION_LABELS[kind],
-    text: render(template.text, { url: item.relativePath || '' }, configuration, template.template),
+    text: render({ url: item.relativePath || '' }, configuration, template.template),
     unavailableReason: null,
   };
 }
@@ -203,7 +196,7 @@ export function buildShortcutPrompt(kind, options = {}, configuration) {
     return {
       actionKind: 'fixate',
       label: SHORTCUT_LABELS.fixate,
-      text: render(template.text, {}, configuration, template.template),
+      text: render({}, configuration, template.template),
       unavailableReason: null,
     };
   }
@@ -215,7 +208,7 @@ export function buildShortcutPrompt(kind, options = {}, configuration) {
     return {
       actionKind: 'handoff1',
       label: SHORTCUT_LABELS.handoff1,
-      text: render(template.text, { ts: options.timestamp }, configuration, template.template),
+      text: render({ ts: options.timestamp }, configuration, template.template),
       unavailableReason: null,
     };
   }
@@ -227,7 +220,7 @@ export function buildShortcutPrompt(kind, options = {}, configuration) {
     return {
       actionKind: 'handoff2',
       label: SHORTCUT_LABELS.handoff2,
-      text: render(template.text, { path: options.path }, configuration, template.template),
+      text: render({ path: options.path }, configuration, template.template),
       unavailableReason: null,
     };
   }

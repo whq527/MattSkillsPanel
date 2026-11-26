@@ -3,9 +3,14 @@ import { chmod, mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createPanelServer } from '../server.mjs';
 import { parseMattMarkdown } from '../markdown.mjs';
 import { buildCopyPrompt } from '../prompts.mjs';
+import { loadPromptConfiguration } from '../prompt-templates.mjs';
+
+const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
+const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
 
 async function createWorkspace(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'matt-local-panel-'));
@@ -441,9 +446,9 @@ test('open-file resolves only a scanned safe Markdown object identifier', async 
 test('copy prompt assembly expands shared sections and inserts the selected root literally', () => {
   const root = path.join(os.tmpdir(), 'repo-$&');
   const prompts = [
-    buildCopyPrompt('newWayfinder', root),
-    buildCopyPrompt('newSpec', root),
-    buildCopyPrompt('newBugWayfinder', root),
+    buildCopyPrompt('newWayfinder', root, defaultPromptConfiguration),
+    buildCopyPrompt('newSpec', root, defaultPromptConfiguration),
+    buildCopyPrompt('newBugWayfinder', root, defaultPromptConfiguration),
   ];
 
   for (const prompt of prompts) {
@@ -472,12 +477,12 @@ test('setup prompt exactly matches the user-provided text regardless of root', a
 本次已选后端：Markdown — 生成 docs/agents/issue-tracker.md 时，把技能自带的本地模板（issue-tracker-local.md）逐字复制过去，模板里每一句做法说明都保持原样，不改写、不省略、不追加；仓库里票与规格的文件格式和位置，一律以这份模板为唯一依据。建票、认领、改状态这些动作仍然用 deck 工具执行，但它们写出来的文件要与模板完全一致。生成完读回这份文档，逐句核对与模板逐字相同。`;
   const root = await createWorkspace(t);
   for (const selectedRoot of [undefined, '', root]) {
-    assert.equal(buildCopyPrompt('setupRun', selectedRoot), expected);
+    assert.equal(buildCopyPrompt('setupRun', selectedRoot, defaultPromptConfiguration), expected);
   }
 
   for (const kind of ['newWayfinder', 'newSpec', 'newBugWayfinder']) {
-    assert.throws(() => buildCopyPrompt(kind), /请先选择或手动输入项目目录/);
-    assert.throws(() => buildCopyPrompt(kind, ''), /请先选择或手动输入项目目录/);
+    assert.throws(() => buildCopyPrompt(kind, undefined, defaultPromptConfiguration), /请先选择或手动输入项目目录/);
+    assert.throws(() => buildCopyPrompt(kind, '', defaultPromptConfiguration), /请先选择或手动输入项目目录/);
   }
 });
 
