@@ -53,6 +53,14 @@
           </svg>
           <span class="toolbar-button-label">设置</span>
         </button>
+        <button type="button" id="skills" class="toolbar-button"
+          aria-label="技能" title="浏览随扩展提供的 Matt 技能目录，复制斜杠命令">
+          <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+            <path d="M2.5 12.5 6 3.5h1.2l3.5 9M4 9.5h4.2M12 3.5v9" fill="none"
+              stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+          </svg>
+          <span class="toolbar-button-label">技能</span>
+        </button>
       </div>
 
       <div class="toolbar-row toolbar-shortcuts-row" role="group" aria-label="快捷操作">
@@ -270,6 +278,18 @@
           </div>
         </section>
       </div>
+    </section>
+
+    <section id="skill-view" class="skill-view" hidden aria-labelledby="skill-heading">
+      <div class="skill-heading">
+        <div>
+          <h2 id="skill-heading" tabindex="-1">Matt 技能目录</h2>
+          <p id="skill-intro">随扩展提供的 Matt Pocock 技能。点击“加载”只复制斜杠命令，不会执行技能、不写入或发送会话。</p>
+        </div>
+        <button type="button" id="close-skill-view" class="secondary-button" aria-label="关闭技能目录并返回">关闭</button>
+      </div>
+      <p id="skill-error" class="skill-error" role="alert"></p>
+      <ul id="skill-list" class="skill-list" aria-label="Matt 技能列表"></ul>
     </section>
 
     <dialog id="panel-settings-dialog" class="path-dialog settings-dialog" aria-labelledby="panel-settings-heading">

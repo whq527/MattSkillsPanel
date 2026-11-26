@@ -11,6 +11,11 @@ const manualRootButton = document.getElementById('manual-root');
 const initializeButton = document.getElementById('initialize-project');
 const refreshButton = document.getElementById('refresh-workspace');
 const promptTemplatesButton = document.getElementById('prompt-templates');
+const skillsButton = document.getElementById('skills');
+const skillView = document.getElementById('skill-view');
+const skillList = document.getElementById('skill-list');
+const skillError = document.getElementById('skill-error');
+const closeSkillViewButton = document.getElementById('close-skill-view');
 const panelSettingsButton = document.getElementById('panel-settings');
 const panelSettingsDialog = document.getElementById('panel-settings-dialog');
 const closePanelSettingsButton = document.getElementById('close-panel-settings');
@@ -329,6 +334,23 @@ function updatePromptEditorButtons() {
   }
 }
 
+function renderSkillList(skills) {
+  skillList.replaceChildren();
+  for (const skill of skills) {
+    const item = makeElement('li', 'skill-row');
+    item.append(
+      makeElement('span', 'skill-command', skill.command),
+      makeElement('span', 'skill-summary', skill.summary),
+    );
+    const load = makeElement('button', 'skill-load', '加载');
+    load.type = 'button';
+    load.setAttribute('aria-label', `加载 ${skill.command} 到剪贴板`);
+    load.addEventListener('click', () => void copySkillCommand(skill));
+    item.appendChild(load);
+    skillList.appendChild(item);
+  }
+}
+
 function renderPromptTemplateList() {
   promptTemplateList.replaceChildren();
   const groups = new Map();
@@ -385,7 +407,7 @@ function closePromptTemplateEditor() {
   if (promptTemplateIsDirty()
     && !window.confirm('当前模板有未保存草稿；放弃草稿并关闭编辑器吗？')) return;
   promptTemplateView.hidden = true;
-  workspaceView.hidden = !snapshot?.root;
+  syncViewVisibility();
   promptPreviewRequest += 1;
   selectedPromptTemplate = null;
   promptDraft = '';
@@ -402,6 +424,7 @@ async function openPromptTemplateEditor() {
   }
   closeDirectoryMenu(false);
   closeEntryChooser(false);
+  closeSkillView(false);
   promptTemplatesButton.disabled = true;
   setNotice('正在读取已保存的提示词模板…');
   try {
@@ -413,7 +436,7 @@ async function openPromptTemplateEditor() {
     promptCatalog = result.items;
     promptTemplateFilePath.textContent = result.filePath;
     promptTemplateView.hidden = false;
-    workspaceView.hidden = true;
+    syncViewVisibility();
     renderPromptTemplateList();
     selectPromptTemplate(promptCatalog[0]?.id);
     promptTemplateEditor.focus();
@@ -825,7 +848,7 @@ function renderList() {
 function renderSnapshot(nextSnapshot) {
   snapshot = nextSnapshot;
   promptConfiguration = nextSnapshot?.promptTemplates || promptConfiguration;
-  workspaceView.hidden = !snapshot?.root || !promptTemplateView.hidden;
+  syncViewVisibility();
   updateDirectoryButton(snapshot);
   if (!snapshot?.root) {
     collapsedParents.clear();
@@ -1180,6 +1203,67 @@ function showPathDialog() {
   rootInput.focus();
 }
 
+function syncViewVisibility() {
+  workspaceView.hidden = !snapshot?.root || !promptTemplateView.hidden || !skillView.hidden;
+}
+
+function closeSkillView(restoreFocus = true) {
+  if (skillView.hidden) return;
+  skillView.hidden = true;
+  syncViewVisibility();
+  if (restoreFocus) skillsButton.focus({ preventScroll: true });
+}
+
+async function openSkillView() {
+  if (!skillView.hidden) {
+    closeSkillView();
+    return;
+  }
+  if (!promptTemplateView.hidden) {
+    closePromptTemplateEditor();
+    if (!promptTemplateView.hidden) return;
+  }
+  closeDirectoryMenu(false);
+  closeEntryChooser(false);
+  skillsButton.disabled = true;
+  skillList.replaceChildren();
+  skillError.textContent = '';
+  // 先显示视图再加载，读取失败时错误区才可见。
+  skillView.hidden = false;
+  syncViewVisibility();
+  document.getElementById('skill-heading').focus();
+  try {
+    setNotice('正在读取随扩展提供的 Matt 技能目录…');
+    const result = await getJson('/api/skills');
+    renderSkillList(result.skills);
+    document.getElementById('skill-intro').textContent =
+      `随扩展提供的 ${result.skills.length} 个 Matt Pocock 技能。点击“加载”只复制斜杠命令，不会执行技能、不写入或发送会话。`;
+    setNotice(`技能目录共 ${result.skills.length} 项；点击“加载”只复制斜杠命令。`);
+  } catch (error) {
+    skillError.textContent = `无法读取技能目录：${error.message}`;
+    setNotice(`无法读取技能目录：${error.message}`, true);
+  } finally {
+    skillsButton.disabled = false;
+  }
+}
+
+// 所有复制路径共用一处剪贴板能力检查；失败原因由调用方决定如何报告。
+async function writeClipboard(text) {
+  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+    throw new Error('此 Canvas 宿主未提供剪贴板写入能力');
+  }
+  await navigator.clipboard.writeText(text);
+}
+
+async function copySkillCommand(skill) {
+  try {
+    await writeClipboard(skill.command);
+    setNotice(`已复制 ${skill.command}。仅复制斜杠命令，不会执行技能、写入草稿或自动发送。`);
+  } catch (error) {
+    setNotice(`复制 ${skill.command} 失败：${error instanceof Error ? error.message : String(error)}。`, true);
+  }
+}
+
 async function copyPrompt(kind, label) {
   let configNotice;
   try {
@@ -1188,10 +1272,7 @@ async function copyPrompt(kind, label) {
     }
     configNotice = await refreshPromptConfiguration();
     const text = buildCopyPrompt(kind, snapshot?.root, promptConfiguration);
-    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-      throw new Error('此 Canvas 宿主未提供剪贴板写入能力；提示词未复制。');
-    }
-    await navigator.clipboard.writeText(text);
+    await writeClipboard(text);
     setNotice([configNotice, `已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`]
       .filter(Boolean).join(' '));
   } catch (error) {
@@ -1205,15 +1286,11 @@ async function copyPreparedPrompt(prepared, label, prefix = '') {
     setNotice(`${prefix ? `${prefix} ` : ''}「${label}」不可用：${prepared.unavailableReason || '条件不足，未生成提示词。'}`, true);
     return;
   }
-  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-    setNotice(`${prefix ? `${prefix} ` : ''}此 Canvas 宿主未提供剪贴板写入能力；提示词未复制。`, true);
-    return;
-  }
   try {
-    await navigator.clipboard.writeText(prepared.text);
+    await writeClipboard(prepared.text);
     setNotice(`${prefix ? `${prefix} ` : ''}已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`);
   } catch (error) {
-    setNotice(`${prefix ? `${prefix} ` : ''}复制「${label}」提示词失败：${error instanceof Error ? error.message : String(error)}`, true);
+    setNotice(`${prefix ? `${prefix} ` : ''}复制「${label}」提示词失败：${error instanceof Error ? error.message : String(error)}。`, true);
   }
 }
 
@@ -1255,10 +1332,7 @@ async function copyObjectPath(item, button) {
     let absolutePath;
     try {
       absolutePath = absoluteMarkdownPath(item);
-      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-        throw new Error('此 Canvas 宿主未提供剪贴板写入能力。');
-      }
-      await navigator.clipboard.writeText(absolutePath);
+      await writeClipboard(absolutePath);
       setNotice(`已复制 Markdown 文件绝对路径：${absolutePath}`);
     } catch (error) {
       setNotice(`复制 Markdown 文件绝对路径失败：${error instanceof Error ? error.message : String(error)}`, true);
@@ -1477,6 +1551,8 @@ initializeButton.addEventListener('click', () => {
 });
 refreshButton.addEventListener('click', () => void refreshWorkspace());
 promptTemplatesButton.addEventListener('click', () => void openPromptTemplateEditor());
+skillsButton.addEventListener('click', () => void openSkillView());
+closeSkillViewButton.addEventListener('click', () => closeSkillView());
 panelSettingsButton.addEventListener('click', () => {
   closeDirectoryMenu(false);
   closeEntryChooser(false);
@@ -1565,7 +1641,10 @@ document.addEventListener('pointerdown', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    if (!promptTemplateView.hidden) {
+    if (!skillView.hidden) {
+      event.preventDefault();
+      closeSkillView();
+    } else if (!promptTemplateView.hidden) {
       event.preventDefault();
       closePromptTemplateEditor();
     } else if (entryChooserOpen) {

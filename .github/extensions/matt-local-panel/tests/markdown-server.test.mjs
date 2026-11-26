@@ -993,7 +993,7 @@ test('the page wires a copy-only action control for cards and shortcuts', async 
   const openIndex = client.indexOf("makeIcon('openFile')", toolStart);
   assert.ok(progressIndex < copyIndex && copyIndex < openIndex, 'card tools are ordered progress, copy path, open file');
   const copyCalls = [...client.matchAll(/navigator\.clipboard\.writeText\(/g)];
-  assert.equal(copyCalls.length, 3, 'clipboard writes are limited to prompt copying and absolute-path copying');
+  assert.equal(copyCalls.length, 1, 'clipboard writes are centralised in one guarded helper');
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
   assert.match(styles, /\.card-tools\s*\{[^}]*position:\s*absolute/);
   assert.doesNotMatch(styles, /\.object-card-layout/);
@@ -1001,4 +1001,112 @@ test('the page wires a copy-only action control for cards and shortcuts', async 
   assert.match(styles, /\.object-group--alternate\s*\{\s*background:\s*var\(--paper-deep\)/);
   // 任何路径都不得触碰会话草稿、创建或切换会话。
   assert.doesNotMatch(client, /joinSession|createSession|switchSession|sessionDraft|insertText/);
+});
+
+const MATT_SKILL_NAMES = [
+  'ask-matt', 'setup-matt-pocock-skills', 'wayfinder', 'grill-me', 'grill-with-docs',
+  'to-spec', 'to-tickets', 'implement', 'handoff', 'research', 'prototype', 'triage',
+  'wizard', 'code-review', 'diagnosing-bugs', 'retro', 'grilling', 'domain-modeling',
+  'to-questionnaire', 'implement-spec', 'tdd', 'codebase-design',
+  'improve-codebase-architecture', 'pr', 'teach', 'wait-what', 'writing-for-agents',
+];
+
+test('serves the bundled Matt skill catalog without a selected workspace', async (t) => {
+  const panel = await createPanel(t);
+  const response = await fetch(new URL('/api/skills', panel.url));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+
+  assert.deepEqual(body.skills.map((skill) => skill.name).sort(), [...MATT_SKILL_NAMES].sort());
+  for (const skill of body.skills) {
+    assert.deepEqual(Object.keys(skill).sort(), ['command', 'name', 'summary'], skill.name);
+    assert.equal(skill.command, `/${skill.name}`);
+    assert.match(skill.summary, /[\u4e00-\u9fff]/, `${skill.name} carries a Chinese summary`);
+    assert.ok(skill.summary.length <= 60, `${skill.name} has a short summary`);
+  }
+  assert.ok(!body.skills.some((skill) => skill.name === 'find-skills'), 'user-installed skills stay out');
+});
+
+test('the skills entry sits at the end of the refresh toolbar row and copies only slash commands', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  const primaryStart = html.indexOf('<div class="toolbar-row toolbar-primary-row">');
+  const shortcutsStart = html.indexOf('<div class="toolbar-row toolbar-shortcuts-row"');
+  const primaryRow = html.slice(primaryStart, shortcutsStart);
+  const skillsPosition = primaryRow.indexOf('id="skills"');
+  assert.ok(skillsPosition > primaryRow.indexOf('id="refresh-workspace"'), '技能入口在刷新之后');
+  assert.ok(skillsPosition > primaryRow.indexOf('id="panel-settings"'), '技能入口是刷新行末尾');
+  assert.ok(!primaryRow.slice(skillsPosition + 'id="skills"'.length).includes('<button'), '技能入口之后没有其他工具栏按钮');
+  assert.match(primaryRow, /id="skills"[^>]*aria-label="技能"/);
+
+  assert.match(html, /<section id="skill-view"[^>]*hidden[^>]*aria-labelledby="skill-heading"/);
+  assert.match(html, /id="skill-list"/);
+  assert.match(html, /id="close-skill-view"/);
+  assert.match(html, /id="manual-root"/);
+  assert.ok(html.indexOf('id="skill-view"') > html.indexOf('id="prompt-template-view"'), '技能视图与任务视图分离');
+
+  const copyStart = client.indexOf('async function copySkillCommand');
+  assert.ok(copyStart > 0, 'client 提供复制技能命令的实现');
+  const copyBlock = client.slice(copyStart, client.indexOf('\nasync function', copyStart + 10));
+  assert.match(copyBlock, /writeClipboard\(skill\.command\)/);
+  assert.doesNotMatch(copyBlock, /summary|detail|markdown/);
+  const writeStart = client.indexOf('async function writeClipboard');
+  const writeBlock = client.slice(writeStart, client.indexOf('\nasync function', writeStart + 10));
+  assert.match(writeBlock, /navigator\.clipboard\.writeText\(text\)/, '只允许写入传入文本');
+  assert.equal((client.match(/navigator\.clipboard\.writeText\(/g) || []).length, 1,
+    '剪贴板写入收敛到一处，避免各路径重复守卫');
+  assert.match(client, /\/api\/skills/);
+  assert.doesNotMatch(client, /joinSession|createSession|switchSession|sessionDraft|insertText/, '技能浏览不触碰会话');
+
+  assert.match(styles, /\.skill-view\s*\{/);
+  assert.match(styles, /\.skill-command\s*\{/);
+  assert.match(styles, /\.skill-load\s*\{/);
+});
+
+test('reports a missing skill catalog instead of an empty or invented list', async (t) => {
+  const emptyDirectory = await createWorkspace(t);
+  const panel = await createPanel(t, { skillDirectory: emptyDirectory });
+
+  const response = await fetch(new URL('/api/skills', panel.url));
+  assert.equal(response.status, 500);
+  const body = await response.json();
+  assert.match(body.error, /技能目录/);
+  assert.match(body.error, /读取失败/);
+  assert.equal(body.skills, undefined, '失败时不返回空目录');
+
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  assert.match(client, /skillError\.textContent = `无法读取技能目录：\$\{error\.message\}`/, '客户端写入明确错误');
+  assert.match(client, /skillList\.replaceChildren\(\)/, '加载失败时清空而不保留旧列表');
+  // 错误区必须在技能视图内且可见：视图先显示再加载，否则错误提示被 hidden 吞掉。
+  const viewStart = html.indexOf('<section id="skill-view"');
+  const viewEnd = html.indexOf('</section>', viewStart);
+  assert.ok(html.slice(viewStart, viewEnd).includes('id="skill-error"'), '错误区位于技能视图内');
+  const openBlock = client.slice(client.indexOf('async function openSkillView'),
+    client.indexOf('async function copySkillCommand'));
+  assert.ok(openBlock.indexOf('skillView.hidden = false') < openBlock.indexOf("getJson('/api/skills')"),
+    '先显示视图再加载技能目录');
+  assert.doesNotMatch(openBlock, /skillView\.hidden = true/, '加载失败不隐藏承载错误提示的视图');
+});
+
+test('browsing the skill catalog leaves the workspace scan and .scratch untouched', async (t) => {
+  const root = await createWorkspace(t);
+  const issues = path.join(root, '.scratch', 'demo', 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(root, '.scratch', 'demo', 'spec.md'), '# Demo spec\n');
+  await writeFile(path.join(issues, '01-first.md'), '# First\n\nType: task\nStatus: open\n');
+
+  const panel = await createPanel(t, { sessionWorkingDirectory: root });
+  const before = await (await fetch(new URL('/api/session', panel.url))).json();
+  await (await fetch(new URL('/api/skills', panel.url))).json();
+  const after = await (await fetch(new URL('/api/session', panel.url))).json();
+
+  assert.equal(after.root, before.root);
+  assert.deepEqual(after.tickets, before.tickets);
+  assert.deepEqual(after.parents, before.parents);
+  assert.deepEqual((await readdir(path.join(root, '.scratch', 'demo'))).sort(), ['issues', 'spec.md']);
+  assert.deepEqual(await readdir(issues), ['01-first.md']);
 });

@@ -10,6 +10,7 @@ import {
   PROMPT_CONFIGURATION_FILENAME, listPromptTemplates, loadPromptConfiguration,
   previewPromptTemplate, savePromptTemplate, validatePromptTemplate,
 } from './prompt-templates.mjs';
+import { loadSkillCatalog } from './skills.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -539,6 +540,7 @@ export async function createPanelServer({
   openDirectory = openWorkspaceDirectory,
   openFile = openMarkdownInVSCode,
   promptConfigDirectory = extensionDirectory,
+  skillDirectory = extensionDirectory,
 } = {}) {
   if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
   if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
@@ -684,6 +686,13 @@ export async function createPanelServer({
       if (url.pathname === '/markdown.mjs') return sendFile(response, markdown, 'text/javascript; charset=utf-8');
       if (url.pathname === '/refresh-change.mjs') return sendFile(response, refreshChange, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-filter.mjs') return sendFile(response, cardFilter, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/api/skills') {
+        try {
+          return jsonResponse(response, 200, { skills: await loadSkillCatalog(skillDirectory) }, origin);
+        } catch (error) {
+          throw new RequestError(500, error instanceof Error ? error.message : String(error));
+        }
+      }
       if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);
       if (url.pathname === '/api/prompt-template-config') {
         await reloadPromptConfiguration();
