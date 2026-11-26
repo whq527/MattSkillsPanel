@@ -490,7 +490,7 @@ test('status repair inserts missing Status and accepts empty Status findings', a
   assert.match(await readFile(emptyPath, 'utf8'), /^Status: needs-info$/m);
 });
 
-test('status patch repairs an unrecognized Status value', async (t) => {
+test('status patch accepts the local review Status for task tickets', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
   await put(root, 'status-invalid', 'spec.md', '# Parent\n\nParent description.\n');
@@ -504,6 +504,21 @@ test('status patch repairs an unrecognized Status value', async (t) => {
   const read = await call(tools, 'get', { feature: 'status-invalid', kind: 'ticket', number: 1 }, root);
   assert.equal(read.data.status, 'ready-for-agent');
   assert.equal(read.data.recognition, '已识别');
+});
+
+test('ordinary tickets can be patched to the local review Status', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'review-status', 'spec.md', '# Parent\n\nParent description.\n');
+  const filePath = await put(root, 'review-status', 'issues/01-ticket.md',
+    '# 01: Ticket\n\n**Category:** enhancement\n**Status:** ready-for-agent\n**Label:** enhancement\n\nTicket body.\n');
+  const before = (await readFile(filePath, 'utf8')).toString('utf8');
+  const result = await call(tools, 'patch', {
+    feature: 'review-status', kind: 'ticket', number: 1, expectedDigest: hash(before), status: 'review',
+  }, root);
+
+  assert.equal(result.status, 'saved', JSON.stringify(result));
+  assert.match(await readFile(filePath, 'utf8'), /^\*\*Status:\*\* review$/m);
 });
 
 test('insertions preserve BOM, CRLF, and the original final-newline state', async (t) => {

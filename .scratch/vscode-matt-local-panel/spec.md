@@ -52,18 +52,20 @@ Label: enhancement, ready-for-agent
 
 - 首版宿主为 VS Code Canvas，优先部署在当前项目的 `.github/extensions/<name>/` 并纳入 Git 管理，验证稳定后再迁到用户级扩展目录；范围仅限当前本地根工作区，不支持多根或远程工作区，不开发独立扩展或市场分发。VS Code 1.146.0 是首轮验证基线，不是已经验收的支持版本或最低版本。
 - 用户确认的工作区识别规则：画布打开时，如果 SDK 提供的会话工作目录下有可安全读取的 `.scratch`，就以该目录为工作区自动加载；未提供工作目录、目录不存在或不可读取时说明原因，并允许手动提供当前项目目录。此规则不证明 VS Code 当前项目身份，也不能验证多根或远程状态。
+- 刷新按钮始终可用。SDK 会话工作目录是有效本地目录、但其中尚无 `.scratch` 时，保留该目录作为待初始化项目的刷新目标；用户初始化后点击刷新即可重新检查并加载新生成的 `.scratch`。没有可确认的目录时，点击刷新明确提示需要手动选择目录。
 - 本地 Markdown 是唯一后端。兼容约定目录中的 `spec.md`、`map.md` 及其 `issues/` 子目录票据；其他 Markdown 可供链接或预览，但不作为任务卡片。
-- 目录、文件名、显式字段及已知元数据用于识别对象。`spec.md` 与 `map.md` 在同一目录共存是正常布局，不是冲突。票据归属由其 `Type` 决定：`task` 属于同目录 `spec.md`，`research` / `prototype` / `grilling` 属于同目录 `map.md`。同一 `issues/` 目录共用票号空间，编号重复仍按异常报告。无法确定归属的票据（缺少或无法识别 `Type`，或目标父文件缺失、不可读）归入该目录唯一的合成「未知父级」节点，仅用于折叠分组且无对应文件。票号只在目录内有效；未知内容保留。部分识别或格式冲突对象可读、可预览，但身份或目标字段不确定时禁止相关结构化写入。
+- `spec.md` / `map.md` 缺少一级标题和 `DSH-TITLE` 时，用所属 feature 目录名作为卡片标题，不因此产生识别诊断；票据缺少标题仍按文件名回退并保留提示。
+- 目录、文件名、显式字段及已知元数据用于识别对象。`spec.md` 与 `map.md` 在同一目录共存是正常布局，不是冲突。符合当前 `/to-tickets` 普通票据模板、且没有 `Type` 的票据按实施任务识别并归入同目录 `spec.md`；Wayfinder 子票使用 `Type` 区分，`task` 属于同目录 `spec.md`，`research` / `prototype` / `grilling` 属于同目录 `map.md`。缺少 `Type` 且状态为 `claimed` 或 `resolved` 的票据仍视为类型未明，避免把缺失类型的决策票猜成实施任务。`Category: bug|enhancement` 表示票据类别，不代替 `Type`，与 `Label` 分开读取。`Blocked by` 接受同目录票号，也接受 `.scratch/` 下指向具体 `issues/<NN>-<slug>.md` 的相对路径；路径引用按工作区内实际票据核实，缺失目标视为未满足依赖。同一 `issues/` 目录共用票号空间，编号重复仍按异常报告。无法确定归属的票据（显式 `Type` 冲突或不受支持、目标父文件缺失或不可读）归入该目录唯一的合成「未知父级」节点，仅用于折叠分组且无对应文件。未知内容保留。部分识别或格式冲突对象可读、可预览，但身份或目标字段不确定时禁止相关结构化写入。
 - 工具写入使用参考项目映射后的标准 Markdown 格式；读取宽容兼容标准格式和可识别的手工文件。非标准手工文件不自动修复或迁移；无法安全处理时交由人工。
 - 结构化工具提供创建、查询、修改、状态与进度更新、父子及阻塞关系维护、追加评论，并执行参数校验、当前文件核对和真实磁盘读写。未指定字段保持不变；失败回执不得声称已保存。
 - 面板与工具使用同一解析规则。工具写入及人工修改后刷新卡片和预览；文件变化时保持当前导航并提示预览内容已变化。移动或删除的对象明确失效，不用旧缓存冒充最新状态。
-- 卡片分开展示生命周期状态、认领、阻塞和进度。完成态按票种确定：实施票（`Type: task`）为 `done`，决策票（`research` / `prototype` / `grilling`）为 `resolved`，其他状态不计入完成。任务票不显示进度；父级按其目录中可确认归属的子票计算完成占比，以带缺口的圆环加 `分子/分母` 分数呈现，占比四舍五入只用于圆环缺口。归属可确认但 `Status` 异常的子票计入分母、不计入分子；无法读取正文的票据归属无法确认，落入「未知父级」。没有子票显示空环加 `0/0`；父级子票集合无法确定时显示「未记录」且不画圆环。不从描述推测进度。`Blocked by` 展示文件声明的依赖票号，无声明时省略；任一依赖不在其票种完成态或票号在同目录中不存在时另行显示「被阻塞」，重复或自引用依赖不推导阻塞。认领为空时省略，不显示占位标签。
-- 卡片提示词复用参考项目的动作模板与适用条件。候选动作不等于首版全部提供；卡片动作最多附当前 Markdown 路径，全局动作保持模板原样，模板明确要求时才提供其他参数。条件不足时禁用或标记不支持并说明原因。
+- 卡片分开展示生命周期状态、认领、阻塞和进度。父级进度分子计入实施票（`Type: task`）的 `done`、决策票（`research` / `prototype` / `grilling`）的 `resolved`，以及任意票种的 `wontfix`；`wontfix` 表示该工作已终止，不表示已交付。分母仍是全部可确认归属的子票。任务票不显示进度；父级按其目录中可确认归属的子票计算进度，以带缺口的圆环加 `分子/分母` 分数呈现，占比四舍五入只用于圆环缺口。归属可确认但状态未达到上述进度终态的子票计入分母、不计入分子；无法读取正文的票据归属无法确认，落入「未知父级」。没有子票显示空环加 `0/0`；父级子票集合无法确定时显示「未记录」且不画圆环。不从描述推测进度。`Blocked by` 展示文件声明的依赖票号，无声明时省略；依赖只有在目标票处于其票种交付完成态（实施票 `done`、决策票 `resolved`）时才算满足，因此 `wontfix` 目标仍会使依赖方显示「被阻塞」。重复或自引用依赖不推导阻塞。认领为空时省略，不显示占位标签。
+- 卡片提示词复用参考项目的动作模板与适用条件。候选动作不等于首版全部提供；卡片动作最多附当前 Markdown 路径，全局动作保持模板原样，模板明确要求时才提供其他参数。条件不足或票据状态为 `wontfix` 时禁用动作并说明原因，不为已明确不再处理的票生成提示词。
 - 当前 SDK 会话目标识别与安全预填路径尚未验证。能力验证通过并经后续明确决策前，面板不得读取或修改会话草稿，不得创建或切换会话；相关会话动作显示不可用并解释能力限制。
 - 提示词可经用户明确触发的独立复制操作写入剪贴板，供用户自行选择并粘贴；不得把复制当作会话创建、会话选择或预填成功。复制结果单独报告。
 - 提示词按钮只准备待发送输入或复制内容；发送由用户在会话中手动执行。会话中的 Agent 操作与提示词按钮行为分离，文件修改必须由后续会话工作通过结构化工具完成。
-- 主要交互为父级列表和 Markdown 预览并排；窄画布可切换预览并提供返回入口。独立快捷按钮位于首页顶部，卡片动作位于对应卡片。父级分组可收起或展开其子票，默认展开；折叠状态在刷新后保留、切换目录时清空；折叠不因打开子票预览而自动展开，含合成的「未知父级」同样可折叠。
-- 卡片筛选作用于规格、探索地图、子票及归属未确定票据，提供「未完成」「已结束」「全部」三档，默认「未完成」。规格和探索地图的 `closed`、实施票的 `done`、决策票的 `resolved` 及任意类型的 `wontfix` 属于筛选中的已结束状态；其他状态以及缺失或无法识别的状态保留在未完成视图。`wontfix` 仅归入已结束筛选，不计为完成进度。
+- 主要交互为父级列表和 Markdown 预览并排；窄画布可切换预览并提供返回入口。卡片分三层：上层左侧显示类型、识别状态、生命周期状态和阻塞标签，右侧按顺序显示父级进度、复制 Markdown 绝对路径、在 VS Code 中打开 Markdown 文件；中层显示标题和浅色相对路径；下层显示 Category、Label、认领和阻塞关系等事实标签。右侧工具与卡片共用卡片表面，不另设突兀的边框区域。每个规格/探索地图及其所属子票构成一个分组区域，相邻区域交替使用浅色背景以清晰区分；分组包含父级卡片和子票列表。进度仅适用于父级；合成的「未知父级」只显示进度，不提供文件操作。独立快捷按钮位于首页顶部，提示词动作位于对应卡片下方。父级分组可收起或展开其子票，默认展开；折叠状态在刷新后保留、切换目录时清空；折叠不因打开子票预览而自动展开，含合成的「未知父级」同样可折叠。
+- 卡片筛选作用于规格、探索地图、子票及归属未确定票据，提供「未完成」「已结束」「全部」三档，默认「未完成」。规格和探索地图的 `closed` / `done`、实施票的 `done`、决策票的 `resolved` 及任意类型的 `wontfix` 属于筛选中的已结束状态；其他状态以及缺失或无法识别的状态保留在未完成视图。`wontfix` 既是已结束状态，也计入父级进度终态分子，但不代表工作已交付；它仍不满足其他票据的阻塞依赖。
 - 筛选逐卡片匹配；若父级卡片不匹配但子票匹配，隐藏父级卡片本身并保留带父级标题的分组上下文。筛选无匹配项时显示专属空状态，并提供切换到「全部」的入口。列表计数同时展示当前可见数和总数；父级子票总数及完成进度始终按全部子票计算，不随筛选变化。
 - 当前筛选在刷新时保留；重新打开面板或切换工作区时重置为默认「未完成」。
 
@@ -75,7 +77,7 @@ Label: enhancement, ready-for-agent
 - 提示词结果覆盖会话交互能力未验证时不操作会话并显示不可用、用户明确触发后复制成功/失败，以及任何路径均不自动发送。结果断言需区分已复制、失败和不支持；不得声称会话已创建或已预填。
 - 参考项目已有相近先例：本地 Markdown 快照读写冒烟、客户端与面板渲染冒烟，以及工具/客户端冒烟测试。它们提供测试风格和领域先例，不构成直接复用其内部实现的要求。
 - Canvas 宿主、目标会话识别及项目关联新会话能力仍需在选定验证环境中实证；源码线索或请求已发出不能代替用户可观察验收。
-- 卡片筛选验收覆盖三档视图、各类型已结束状态、`wontfix` 与完成进度的区分、未知状态保留、父子卡片匹配不同时的分组上下文、筛选空状态、可见数与总数，以及刷新/重开/切换工作区时的选择记忆规则；筛选不得改变父级汇总。
+- 卡片筛选验收覆盖三档视图、父级 `closed` / `done`、各类型已结束状态、`wontfix` 的终止状态与未交付含义、未知状态保留、父子卡片匹配不同时的分组上下文、筛选空状态、可见数与总数，以及刷新/重开/切换工作区时的选择记忆规则；筛选不得改变父级汇总。
 
 ## Out of Scope
 
@@ -90,7 +92,7 @@ Label: enhancement, ready-for-agent
 ## Further Notes
 
 - 术语按根目录 GLOSSARY：规格、探索地图、任务票、卡片提示词按钮、独立快捷按钮、当前会话、结构化读写工具、本地 Markdown 对象、部分识别和格式冲突。
-- 卡片筛选使用「未完成 / 已结束 / 全部」视图；筛选终态与父级完成进度的完成态是不同概念。
+- 卡片筛选使用「未完成 / 已结束 / 全部」视图；筛选终态、进度终态和交付完成是不同概念。`wontfix` 同时属于已结束和进度终态，但不表示交付完成；父级 `closed` 只影响筛选，不计入子票进度。
 - 参考项目的动作目录和 Markdown 映射仅作为兼容与模板依据，不推定其全部实现可直接移植。
 - 产品验收仍待用户完成。`ready-for-agent` 表示规格整理为可交接状态，不等于开发计划已批准、接口能力已验证或需求已验收。
 
@@ -109,7 +111,7 @@ Label: enhancement, ready-for-agent
 The panel renders all recognized parent cards, child tickets and unowned ticket cards. It has no status-based visibility filter. Existing type-specific completion semantics support progress and action gating, but do not control card visibility.
 
 **Desired behavior:**
-Provide three filter modes: `未完成`, `已结束`, and `全部`; default to `未完成`. Apply the filter to specs, maps, child tickets and unowned tickets. Treat `closed` specs/maps, `done` task tickets, `resolved` decision tickets (`research`, `prototype`, `grilling`), and `wontfix` cards as ended. Keep all other statuses and missing or unrecognized statuses in `未完成`. `wontfix` is ended for filtering but does not count as completed progress.
+Provide three filter modes: `未完成`, `已结束`, and `全部`; default to `未完成`. Apply the filter to specs, maps, child tickets and unowned tickets. Treat `closed` or `done` specs/maps, `done` task tickets, `resolved` decision tickets (`research`, `prototype`, `grilling`), and `wontfix` cards as ended. Keep all other statuses and missing or unrecognized statuses in `未完成`. `wontfix` counts as a terminal outcome in parent progress, but does not represent delivered work or satisfy a blocking dependency.
 
 Filter each card individually. If a parent card does not match but a child does, hide the parent card while retaining a group heading with the parent title; the same rule applies in every filter mode. When nothing matches, show a filter-specific empty state with a control to switch to `全部`, not the empty-project message. Show visible and total counts. Parent child counts and completion progress continue to use all children, independent of the selected filter.
 
@@ -117,11 +119,11 @@ Preserve the selected mode during refresh. Reset to `未完成` when the panel i
 
 **Key interfaces:**
 - The card-list projection/rendering should use parsed object kind/type and status across parent, ticket and unowned collections.
-- Keep filter end-state classification separate from completion-progress classification; in particular, `wontfix` must not become completed progress.
+- Keep filter end-state classification separate from progress and dependency semantics; `wontfix` counts as a parent-progress terminal outcome but does not satisfy a dependency.
 
 **Acceptance criteria:**
 - [ ] A newly opened panel defaults to `未完成`; the user can choose `已结束` or `全部`.
-- [ ] `closed`, `done`, `resolved` and `wontfix` cards appear in the ended view according to the type rules above; other and unknown statuses remain in the unfinished view.
+- [ ] `closed` / `done` specs and maps, `done` task tickets, `resolved` decision tickets and `wontfix` cards appear in the ended view; other and unknown statuses remain in the unfinished view.
 - [ ] Parent/child groups retain their heading when a matching child is visible, without showing a nonmatching parent card.
 - [ ] No matches produce a filter-specific empty state that can switch to `全部`.
 - [ ] Visible/total counts are reported, while parent counts and progress remain based on all children.

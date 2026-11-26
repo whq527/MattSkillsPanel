@@ -5,7 +5,7 @@ const FILTER_STATUSES = new Set(['unfinished', 'ended', 'all', 'blocked']);
 function isEndedCard(item) {
   const status = normalized(item.status);
   return status === 'wontfix'
-    || ((item.kind === 'spec' || item.kind === 'map') && status === 'closed')
+    || ((item.kind === 'spec' || item.kind === 'map') && ['closed', 'done'].includes(status))
     || isCompletedStatus(item.ticketType, status);
 }
 

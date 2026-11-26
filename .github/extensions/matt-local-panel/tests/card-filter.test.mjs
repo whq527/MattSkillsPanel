@@ -41,6 +41,21 @@ test('unfinished view filters terminal cards by type and keeps unknown states an
   assert.equal(view.totalCount, 8);
 });
 
+test('done specs and maps appear in ended view instead of unfinished', () => {
+  const spec = parent('spec-done', 'spec', 'done', []);
+  const map = parent('map-done', 'map', 'done', []);
+  const snapshot = { parents: [spec, map], tickets: [], unowned: [] };
+
+  const unfinished = deriveCardFilterView(snapshot, { status: 'unfinished' });
+  assert.deepEqual(unfinished.groups, []);
+
+  const ended = deriveCardFilterView(snapshot, { status: 'ended' });
+  assert.deepEqual(ended.groups.map(({ parent: item, showParent }) => [item.id, showParent]), [
+    ['spec-done', true],
+    ['map-done', true],
+  ]);
+});
+
 test('ended view uses type-specific terminal states while all view retains every card', () => {
   const spec = parent('spec', 'spec', 'open', ['task-done', 'task-closed']);
   const map = parent('map', 'map', 'closed', ['decision-resolved', 'decision-done']);

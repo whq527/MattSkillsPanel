@@ -3,8 +3,8 @@ import { spawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { parseMattMarkdown, parseTicketNumber, isCompletedStatus } from './markdown.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseMattMarkdown, parseTicketNumber, isCompletedStatus, isProgressCompleteStatus } from './markdown.mjs';
 import { MAX_MARKDOWN_BYTES, RequestError, findLatestHandoffDocument, hashMarkdown, isWithin, readSafeMarkdown, toRelativePath, unique, validateWorkspaceRoot } from './workspace.mjs';
 import {
   PROMPT_CONFIGURATION_FILENAME, listPromptTemplates, loadPromptConfiguration,
@@ -18,7 +18,7 @@ const MAX_FEATURES = 500;
 const MAX_TICKETS = 5000;
 function publicObject(record) {
   const keys = [
-    'id', 'relativePath', 'featureName', 'ticketNumber', 'kind', 'typeLabel', 'ticketType', 'title', 'description',
+    'id', 'relativePath', 'featureName', 'ticketNumber', 'kind', 'typeLabel', 'ticketType', 'ticketTypeSource', 'category', 'title', 'description',
     'status', 'statusSource', 'assignee', 'blockedBy', 'blocked', 'labels', 'parentKind', 'parentId',
     'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'childrenKnown', 'progress', 'readError', 'virtual', 'virtualReason', 'contentHash',
   ];
@@ -390,7 +390,9 @@ export async function scanWorkspace(root) {
   }
 
   const ticketsByFeature = new Map();
+  const ticketsByPath = new Map();
   for (const ticket of result.tickets) {
+    ticketsByPath.set(ticket.relativePath.toLowerCase(), ticket);
     if (!ticket.featureName || !ticket.ticketNumber) continue;
     if (!ticketsByFeature.has(ticket.featureName)) ticketsByFeature.set(ticket.featureName, new Map());
     const siblings = ticketsByFeature.get(ticket.featureName);
@@ -398,9 +400,15 @@ export async function scanWorkspace(root) {
     if (group) group.push(ticket);
     else siblings.set(ticket.ticketNumber, [ticket]);
   }
-  const deriveBlocked = (record) => !!(record.blockedBy || []).some((number) => {
-    if (number === record.ticketNumber) return false;
-    const group = ticketsByFeature.get(record.featureName)?.get(number);
+  const deriveBlocked = (record) => !!(record.blockedBy || []).some((reference) => {
+    if (reference.includes('/')) {
+      const relativePath = reference.startsWith('.scratch/') ? reference : `.scratch/${reference}`;
+      if (relativePath.toLowerCase() === record.relativePath.toLowerCase()) return false;
+      const dependency = ticketsByPath.get(relativePath.toLowerCase());
+      return !dependency || !isCompletedStatus(dependency.ticketType, dependency.status);
+    }
+    if (reference === record.ticketNumber) return false;
+    const group = ticketsByFeature.get(record.featureName)?.get(reference);
     if (!group) return true;
     if (group.length > 1) return false;
     return !isCompletedStatus(group[0].ticketType, group[0].status);
@@ -415,7 +423,7 @@ export async function scanWorkspace(root) {
       continue;
     }
     const total = children.length;
-    const done = children.filter((child) => isCompletedStatus(child.ticketType, child.status)).length;
+    const done = children.filter((child) => isProgressCompleteStatus(child.ticketType, child.status)).length;
     parent.progress = { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
   }
 
@@ -500,15 +508,40 @@ function openWorkspaceDirectory(root) {
   });
 }
 
+function openMarkdownInVSCode(absolutePath) {
+  if (process.platform !== 'win32') {
+    throw new Error('当前面板宿主不是 Windows，无法通过受支持的方式在 VS Code 中打开文件。');
+  }
+  const target = `vscode://file${pathToFileURL(absolutePath).pathname}`;
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn('explorer.exe', [target], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } catch (error) {
+      reject(new Error(`无法启动 VS Code 文件 URI：${error.message}`));
+      return;
+    }
+    child.once('error', (error) => reject(new Error(`无法启动 VS Code 文件 URI：${error.message}`)));
+    child.once('spawn', resolve);
+  });
+}
+
 export async function createPanelServer({
   sessionWorkingDirectory,
   openDirectory = openWorkspaceDirectory,
+  openFile = openMarkdownInVSCode,
   promptConfigDirectory = extensionDirectory,
 } = {}) {
   if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
+  if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
   const promptConfiguration = await loadPromptConfiguration(promptConfigDirectory);
   const state = {
     root: null,
+    refreshRoot: null,
     snapshot: null,
     snapshotError: null,
     internals: new Map(),
@@ -540,6 +573,7 @@ export async function createPanelServer({
 
   const renderSnapshot = () => ({
     root: state.root,
+    refreshAvailable: !!(state.root || state.refreshRoot),
     workspaceSource: state.workspaceSource,
     workspaceMessage: state.workspaceMessage,
     scratchPresent: state.snapshot?.scratchPresent ?? false,
@@ -564,6 +598,7 @@ export async function createPanelServer({
 
   const setSessionWorkspace = (workingDirectory) => enqueue(async () => {
     state.root = null;
+    state.refreshRoot = null;
     state.snapshot = null;
     state.snapshotError = null;
     state.internals.clear();
@@ -583,6 +618,7 @@ export async function createPanelServer({
       return renderSnapshot();
     }
 
+    state.refreshRoot = root;
     let scanned;
     try {
       scanned = await scanWorkspace(root);
@@ -723,15 +759,28 @@ export async function createPanelServer({
 
     if (url.pathname === '/api/refresh') {
       return enqueue(async () => {
-        if (!state.root) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
-        const recordedRoot = state.root;
+        const recordedRoot = state.root || state.refreshRoot;
+        if (!recordedRoot) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
         try {
           const root = await validateWorkspaceRoot(recordedRoot);
           if (root !== recordedRoot) throw new Error('目录真实路径已变化；为避免刷新其他目录，已拒绝本次扫描。');
           const { result, internals } = await scanWorkspace(root);
-          state.snapshot = result;
+          state.refreshRoot = root;
           state.snapshotError = null;
+          if (!result.scratchPresent && !state.root) {
+            const scratchError = result.errors.find((item) => item.relativePath === '.scratch');
+            state.snapshot = null;
+            state.internals.clear();
+            state.workspaceMessage = scratchError
+              ? `无法安全使用当前会话工作目录下的 .scratch：${scratchError.reason} 可修复后刷新重试。`
+              : '当前会话工作目录下仍不存在 .scratch；初始化后可再次刷新。';
+            return jsonResponse(response, 200, renderSnapshot(), origin);
+          }
+          state.root = root;
+          state.snapshot = result;
           state.internals = internals;
+          state.workspaceMessage = null;
+          if (!state.workspaceSource) state.workspaceSource = 'automatic';
           return jsonResponse(response, 200, renderSnapshot(), origin);
         } catch (error) {
           state.snapshot = null;
@@ -775,6 +824,73 @@ export async function createPanelServer({
       });
     }
 
+    if (url.pathname === '/api/open-file') {
+      return enqueue(async () => {
+        if (!state.root || !state.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
+        if (typeof body.id !== 'string') throw new RequestError(400, 'Markdown 对象标识无效。');
+        const current = [...state.snapshot.parents, ...state.snapshot.tickets]
+          .find((record) => record.id === body.id);
+        const context = state.internals.get(body.id);
+        if (!current || !context) throw new RequestError(404, '对象不在当前工作区扫描结果中；请刷新或重新选择目录。');
+        if (current.virtual) throw new RequestError(409, '该分组由面板合成，没有可打开的 Markdown 文件。');
+
+        try {
+          const root = await resolveConfirmedRoot('当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
+          const scratchRoot = path.join(root, '.scratch');
+          const realScratch = await fs.realpath(scratchRoot);
+          await readSafeMarkdown(root, realScratch, context.relativePath);
+          const filePath = await fs.realpath(path.join(root, ...context.relativePath.split('/')));
+          if (!isWithin(root, filePath) || !isWithin(realScratch, filePath)) {
+            throw new RequestError(409, 'Markdown 文件真实路径已越出当前工作区的 .scratch 子树。');
+          }
+          await openFile(filePath);
+          return jsonResponse(response, 200, {
+            relativePath: context.relativePath,
+            requested: true,
+            message: '已请求在 VS Code 中打开 Markdown 文件。',
+          }, origin);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          return jsonResponse(response, error.status || 500, {
+            error: `无法在 VS Code 中打开 Markdown 文件：${detail}`,
+          }, origin);
+        }
+      });
+    }
+
+    if (url.pathname === '/api/open-file') {
+      return enqueue(async () => {
+        if (!state.root || !state.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
+        if (typeof body.id !== 'string') throw new RequestError(400, 'Markdown 对象标识无效。');
+        const current = [...state.snapshot.parents, ...state.snapshot.tickets]
+          .find((record) => record.id === body.id);
+        const context = state.internals.get(body.id);
+        if (!current || !context) throw new RequestError(404, '对象不在当前工作区扫描结果中；请刷新或重新选择目录。');
+        if (current.virtual) throw new RequestError(409, '该分组由面板合成，没有可打开的 Markdown 文件。');
+
+        try {
+          const root = await resolveConfirmedRoot('当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
+          const realScratch = await fs.realpath(path.join(root, '.scratch'));
+          await readSafeMarkdown(root, realScratch, context.relativePath);
+          const filePath = await fs.realpath(path.join(root, ...context.relativePath.split('/')));
+          if (!isWithin(root, filePath) || !isWithin(realScratch, filePath)) {
+            throw new RequestError(409, 'Markdown 文件真实路径已越出当前工作区的 .scratch 子树。');
+          }
+          await openFile(filePath);
+          return jsonResponse(response, 200, {
+            relativePath: context.relativePath,
+            requested: true,
+            message: '已请求在 VS Code 中打开 Markdown 文件。',
+          }, origin);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          return jsonResponse(response, error.status || 500, {
+            error: `无法在 VS Code 中打开 Markdown 文件：${detail}`,
+          }, origin);
+        }
+      });
+    }
+
     if (url.pathname === '/api/handoff') {
       return enqueue(async () => {
         let root;
@@ -799,12 +915,14 @@ export async function createPanelServer({
     if (url.pathname === '/api/select-root') {
       return enqueue(async () => {
         state.root = null;
+        state.refreshRoot = null;
         state.snapshot = null;
         state.snapshotError = null;
         state.internals.clear();
         state.workspaceSource = null;
         state.workspaceMessage = null;
         const root = await validateWorkspaceRoot(body.root);
+        state.refreshRoot = root;
         const { result, internals } = await scanWorkspace(root);
         state.root = root;
         state.snapshot = result;

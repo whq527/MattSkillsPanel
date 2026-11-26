@@ -42,7 +42,7 @@ function requiredText(value, label) {
 }
 function statusChoices(kind, ticketType) {
   if (kind === 'spec' || kind === 'map') return [...TRIAGE, 'open', 'closed'];
-  if (ticketType === 'task') return [...TRIAGE, 'done', 'in-progress'];
+  if (ticketType === 'task') return [...TRIAGE, 'done', 'in-progress', 'review'];
   return ['claimed', 'resolved'];
 }
 function checkedStatus(value, kind, ticketType, defaultValue = null) {
@@ -228,7 +228,7 @@ function patchFieldLocations(lines) {
 function insertVisibleFields(lines, headerText, fields, eol, hadFinalNewline) {
   if (!fields.length) return;
   const headerLines = headerText ? headerText.split(/(?<=\n)/) : [];
-  const fieldAnchor = /^[ \t]*(?:\*\*)?(?:Type|Status|Labels?|Assignees?|Blocked[ \t]+by|Resolved|Close[ \t]+reason)(?:\*\*)?[ \t]*[:：]/i;
+  const fieldAnchor = /^[ \t]*(?:\*\*)?(?:Type|Category|Status|Labels?|Assignees?|Blocked[ \t]+by|Resolved|Close[ \t]+reason)(?:\*\*)?[ \t]*[:：]/i;
   let lastAnchor = -1;
   let heading = -1;
   const limit = Math.min(lines.length, headerLines.length);
@@ -414,7 +414,7 @@ async function getIssue(root, args) {
   if (kind !== 'ticket') entries = [];
   const parsed = await parseRecord(root, { feature, kind, relativePath, markdown: doc.text, number, entries });
   return receipt('saved', '已读取 Markdown 对象。', {
-    relativePath, kind: parsed.kind, ticketType: parsed.ticketType ?? null, title: parsed.title,
+    relativePath, kind: parsed.kind, ticketType: parsed.ticketType ?? null, ticketTypeSource: parsed.ticketTypeSource, category: parsed.category, title: parsed.title,
     status: parsed.status, assignee: parsed.assignee, labels: parsed.labels, blockedBy: parsed.blockedBy,
     recognition: parsed.recognition, ownershipConfirmed: parsed.ownershipConfirmed, findings: parsed.findings,
     markdown: doc.text, body: splitHeaderAndBody(doc.text).bodyText, digest: digest(doc.text),
@@ -440,7 +440,7 @@ async function listIssues(root, args) {
     })
     .map((record) => ({
       number: record.ticketNumber ? Number(record.ticketNumber) : null, relativePath: record.relativePath,
-      kind: record.kind, ticketType: record.ticketType ?? null, title: record.title, status: record.status,
+      kind: record.kind, ticketType: record.ticketType ?? null, ticketTypeSource: record.ticketTypeSource, category: record.category, title: record.title, status: record.status,
       assignee: record.assignee, blockedBy: record.blockedBy, recognition: record.recognition,
     }));
   return receipt('saved', '已列出符合条件的 Markdown 对象。', { items });

@@ -10,8 +10,9 @@ const MARKER_KINDS = new Set([
   'map', 'spec', 'ticket', 'research', 'prototype', 'grilling', 'task', 'bug', 'issue',
 ]);
 const KNOWN_STATUSES = new Set([
-  ...TRIAGE_LABELS, 'claimed', 'resolved', 'open', 'closed', 'done', 'in-progress',
+  ...TRIAGE_LABELS, 'claimed', 'resolved', 'open', 'closed', 'done', 'in-progress', 'review',
 ]);
+const CATEGORIES = new Set(['bug', 'enhancement']);
 
 export function normalized(value) {
   return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
@@ -27,6 +28,11 @@ const COMPLETION_STATUS = {
 export function isCompletedStatus(ticketType, status) {
   const expected = COMPLETION_STATUS[normalized(ticketType)];
   return !!expected && normalized(status) === expected;
+}
+
+// Wontfix closes progress without proving delivery; dependency checks still use isCompletedStatus.
+export function isProgressCompleteStatus(ticketType, status) {
+  return normalized(status) === 'wontfix' || isCompletedStatus(ticketType, status);
 }
 
 // 解析层用这几个字面量表示「这一格没有可用值」；其他模块引用它们，不要各自再抄一遍。
@@ -105,7 +111,7 @@ export function fallbackTitle(kind, featureName, ticketNumber, relativePath) {
 
 export function descriptionFrom(outsideFence) {
   const withoutComments = outsideFence.join('\n').replace(/<!--[\s\S]*?-->/g, '');
-  const ignoredField = /^[ \t]*(?:\*\*)?(?:Type|Status|Assignee|Blocked[ \t]+by|Labels?)(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?/i;
+  const ignoredField = /^[ \t]*(?:\*\*)?(?:Type|Category|Status|Assignee|Blocked[ \t]+by|Labels?)(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?/i;
   let paragraph = [];
   const flush = () => paragraph.join(' ').replace(/\s+/g, ' ').trim();
 
@@ -127,8 +133,17 @@ export function descriptionFrom(outsideFence) {
 
 export function blockedValues(rawValue) {
   const value = String(rawValue ?? '').trim();
-  if (!value || /^(?:[-—–]|none|null|no)(?:\s*\([^)]*\))?[.!]?$/i.test(value)) {
+  if (!value || /^(?:[-—–]|none|null|no)(?:\s*[（(][^）)]*[）)])?[.!]?$/i.test(value)) {
     return { values: [], invalid: [] };
+  }
+
+  const pathReferences = value.split(/[;,；，、]/).map((part) => part.trim());
+  const normalizedPaths = pathReferences.map((part) => {
+    const match = /^(?:\.scratch\/)?([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/issues\/\d{2,}-[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff\u{20000}-\u{2ebef}._-]+\.md)$/iu.exec(part);
+    return match ? match[1] : null;
+  });
+  if (normalizedPaths.length && normalizedPaths.every(Boolean)) {
+    return { values: normalizedPaths, invalid: [] };
   }
 
   const plainNumbers = /^#?\d+(?:(?:\s*[,，、]\s*|\s+)#?\d+)*$/.test(value);
@@ -206,7 +221,6 @@ export function parseMattMarkdown({
     addFinding('一级标题与 DSH-TITLE 元数据冲突。', true);
   }
   const title = headingTitle || titleMetadata || fallbackTitle(kind, featureName, ticketNumber, relativePath);
-  if (!headingTitle && !titleMetadata && kind !== 'ticket') addFinding('缺少可识别的一级标题或 DSH-TITLE。');
   if (kind === 'ticket' && !headingTitle && !titleMetadata) {
     addFinding('缺少可识别的票据标题；卡片标题暂用文件名。');
   }
@@ -241,7 +255,13 @@ export function parseMattMarkdown({
   if (fieldType && markedTicketType && fieldType !== markedTicketType) {
     addFinding('Type 字段与 DSH-ISSUE-KIND 标记冲突。', true);
   }
-  let ticketType = conflictingTypeValues ? '' : fieldType || markedTicketType;
+  const rawTypeStatus = visibleValues(outside, 'Status')[0] || metadataValues(raw, 'DSH-STATUS')[0] || '';
+  const inferStandardTask = kind === 'ticket'
+    && !typeValues.length
+    && !markedTicketType
+    && !['claimed', 'resolved'].includes(normalized(rawTypeStatus));
+  let ticketType = conflictingTypeValues ? '' : fieldType || markedTicketType || (inferStandardTask ? 'task' : '');
+  let ticketTypeSource = fieldType ? 'visible' : markedTicketType ? 'metadata' : inferStandardTask ? 'inferred' : null;
   let typeIssue = null;
   let explicitParentTypeMismatch = false;
   if (kind === 'ticket') {
@@ -254,6 +274,7 @@ export function parseMattMarkdown({
       typeIssue = 'unrecognized';
       addFinding(`无法识别的 Type 值：${ticketType}。`);
       ticketType = '';
+      ticketTypeSource = null;
     }
     const expectedParentKind = ticketType === 'task'
       ? 'spec'
@@ -292,6 +313,19 @@ export function parseMattMarkdown({
     addFinding('Label(s) 字段与 DSH-LABELS 元数据冲突。', true);
   }
   const labels = unique(visibleLabelValues.length ? visibleLabels : metadataLabels);
+  const firstSection = outside.findIndex((line) => /^##[ \t]+/.test(line));
+  const categoryScope = firstSection < 0 ? outside : outside.slice(0, firstSection);
+  const categoryValues = visibleValues(categoryScope, 'Category');
+  if (categoryValues.length > 1) addFinding('文件含有重复的 Category 字段。', true);
+  const declaredCategory = categoryValues.length === 1 ? categoryValues[0] : '';
+  if (declaredCategory && !CATEGORIES.has(normalized(declaredCategory))) {
+    addFinding(`无法识别的 Category 值：${declaredCategory}。`);
+  }
+  const labelCategories = unique(labels.map(normalized).filter((label) => CATEGORIES.has(label)));
+  if (!declaredCategory && labelCategories.length > 1) {
+    addFinding('Label 字段含有互相冲突的类别。', true);
+  }
+  const category = declaredCategory || (labelCategories.length === 1 ? labelCategories[0] : null);
 
   let status = visibleStatus || metadataStatus;
   let statusSource = visibleStatus ? 'Status 字段' : (metadataStatus ? 'DSH-STATUS 元数据' : '');
@@ -359,7 +393,16 @@ export function parseMattMarkdown({
   if (kind === 'ticket') {
     if (duplicateTicketNumber) addFinding(`票号 ${ticketNumber} 在同一目录中重复。`, true);
     const knownNumbers = new Set(ticketNumbers);
-    for (const number of blockedBy) {
+    for (const reference of blockedBy) {
+      if (reference.includes('/')) {
+        const normalizedReference = reference.startsWith('.scratch/') ? reference : `.scratch/${reference}`;
+        const normalizedCurrentPath = relativePath?.replaceAll('\\', '/');
+        if (normalizedReference === normalizedCurrentPath) {
+          addFinding(`Blocked by 引用了自身文件 ${reference}。`, true);
+        }
+        continue;
+      }
+      const number = reference;
       if (number === ticketNumber) addFinding(`Blocked by 引用了自身票号 ${number}。`, true);
       else if (knownNumbers.has(`duplicate:${number}`)) addFinding(`Blocked by 引用了重复票号 ${number}。`, true);
       else if (!knownNumbers.has(number)) addFinding(`Blocked by 引用了不存在或无法确认的同目录票号 ${number}。`, true);
@@ -419,7 +462,9 @@ export function parseMattMarkdown({
     kind,
     typeLabel,
     ticketType: ticketType || null,
+    ticketTypeSource,
     typeIssue,
+    category,
     title,
     description: description || '未提供简短描述。',
     status,

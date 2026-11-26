@@ -29,7 +29,7 @@
   - 票 04 补充证据（2026-11-13）：参考项目动作分流与门禁见[动作分流与门禁规范](research/reference-action-routing-and-gates.md)。普通票按标签优先级分流，规格/地图容器按子票统计，关闭/合并和明确打开阻塞票禁用主动作；卡片状态、动作文案和动作门禁分离，`ready-for-agent` 不自动证明正文质量。
   - [确定卡片按钮与独立快捷按钮如何添加提示词](issues/04-prompt-actions.md)：已解决。复用参考项目 11 个固定动作模板作为候选；卡片最多附当前 Markdown 路径，全局动作保持原样；条件不足时不可用；项目关联新会话仅为实验性适配器，结果严格区分追加、预填、复制、失败和不支持。
 - [确定首版兼容哪些 Matt 本地 Markdown 文件](issues/02-markdown-compatibility.md)：已解决。首版限定规格、地图及其目录内票据；目录和显式字段决定归属，保留未知内容，异常对象可读但禁止不安全结构化写入。
-- [确定状态、认领、阻塞与进度的展示规则](issues/03-status-progress.md)：已解决。状态、认领、阻塞和进度分开；完成态按票种（实施票 `done`、决策票 `resolved`），父级进度按归属子票中处于各自完成态的比例四舍五入并呈现为带缺口的圆环加 `分子/分母`，`Status` 异常但归属可确认的子票计入分母、不计入分子；`Blocked by` 展示声明的依赖，任一依赖未完成或票号在同目录中不存在时另行显示「被阻塞」，重复或自引用依赖不推导阻塞。
+- [确定状态、认领、阻塞与进度的展示规则](issues/03-status-progress.md)：已解决。状态、认领、阻塞和进度分开；父级进度计入实施票 `done`、决策票 `resolved` 及任意票种 `wontfix` 终态；`wontfix` 不代表交付，也不满足阻塞依赖。异常但归属可确认的子票计入分母、不计入进度分子；重复或自引用依赖不推导阻塞。
 - [确定结构化工具的参数、写入保护与结果核对](issues/05-tool-contract.md)：已解决。首版只实现本地 Markdown 管理；参数、校验、流程和回执以参考项目为基线，写入严格输出标准格式，读取尽量匹配并标记未知/冲突，非标准手工文件不自动修复，无法安全处理时交由人工。
 - 参考实现已有结构化工具与 Markdown 格式映射，不据此推定其全部实现适合移植。直接依据包括[创建工具](../../dsh-mattpocock-skills-deck/src/deck/tools/issue-create.ts)、[修改工具定义](../../dsh-mattpocock-skills-deck/src/deck/tools/issue-patch-definition.ts)及[本地格式映射](../../dsh-mattpocock-skills-deck/src/tracker/rooms/markdown/format/original-skills.yaml)。
 - 研究材料只在本地保存并从研究票链接；本会话没有 Git 提交、分支切换或推送授权。不执行 Wayfinder 默认的研究分支推送；若以后需要发布研究分支，先单独取得授权。

@@ -143,6 +143,11 @@ test('a bug past triage gets the fix action', () => {
   assertFullyExpanded(result.text);
 });
 
+test('Category: bug selects the bug action without a bug label', () => {
+  const result = buildActionPrompt(ticket({ status: 'open', category: 'bug', labels: [] }));
+  assert.equal(result.actionKind, 'fix');
+});
+
 test('needs-info and ready-for-human map to supplement and takeover', () => {
   assert.equal(buildActionPrompt(ticket({ status: 'needs-info' })).actionKind, 'supplement');
   assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human' })).actionKind, 'takeover');
@@ -186,6 +191,15 @@ test('a decision ticket completed with its own terminal status has no action', (
   const result = buildActionPrompt(ticket({ ticketType: 'grilling', status: 'resolved' }));
   assert.equal(result.actionKind, null);
   assert.match(result.unavailableReason, /完成态/);
+});
+
+test('a wontfix ticket has no action regardless of category', () => {
+  for (const category of ['enhancement', 'bug']) {
+    const result = buildActionPrompt(ticket({ status: 'wontfix', category, labels: [category, 'wontfix'] }));
+    assert.equal(result.actionKind, null);
+    assert.match(result.unavailableReason, /wontfix.*不会继续处理/);
+    assert.equal(result.text, undefined);
+  }
 });
 
 test('a ticket whose type cannot be confirmed has no action', () => {
@@ -450,7 +464,7 @@ test('every object in a real scan resolves to an action or an explained reason',
   await writeFile(path.join(issues, '01-todo.md'), '# Todo\n\nType: task\nStatus: ready-for-agent\n');
   await writeFile(path.join(issues, '02-done.md'), '# Done\n\nType: task\nStatus: done\n');
   await writeFile(path.join(issues, '03-grill.md'), '# Grill\n\nType: grilling\nStatus: open\n');
-  await writeFile(path.join(issues, '04-typed.md'), '# No type\n\nStatus: open\n');
+  await writeFile(path.join(issues, '04-typed.md'), '# No type\n\nStatus: claimed\n');
 
   const panel = await createPanelServer({});
   t.after(() => panel.close());

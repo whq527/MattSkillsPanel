@@ -11,6 +11,14 @@ const manualRootButton = document.getElementById('manual-root');
 const initializeButton = document.getElementById('initialize-project');
 const refreshButton = document.getElementById('refresh-workspace');
 const promptTemplatesButton = document.getElementById('prompt-templates');
+const panelSettingsButton = document.getElementById('panel-settings');
+const panelSettingsDialog = document.getElementById('panel-settings-dialog');
+const closePanelSettingsButton = document.getElementById('close-panel-settings');
+const closePanelSettingsBottomButton = document.getElementById('close-panel-settings-bottom');
+const resetPanelFontSizeButton = document.getElementById('reset-panel-font-size');
+const panelFontSizeInput = document.getElementById('panel-font-size');
+const panelFontSizeValue = document.getElementById('panel-font-size-value');
+const panelFontSizeError = document.getElementById('panel-font-size-error');
 const requirementButton = document.getElementById('new-requirement');
 const bugButton = document.getElementById('new-bug');
 const handoffButton = document.getElementById('handoff');
@@ -47,6 +55,39 @@ const promptTemplatePreviewButton = document.getElementById('prompt-template-pre
 const promptTemplateSaveButton = document.getElementById('prompt-template-save');
 const promptTemplateCancelButton = document.getElementById('prompt-template-cancel');
 
+const FONT_SIZE_STORAGE_KEY = 'matt-local-panel.font-size';
+const FONT_SIZE_PREFERENCES = [
+  {
+    key: FONT_SIZE_STORAGE_KEY,
+    property: '--base-font-size',
+    defaultValue: 14,
+    min: 12,
+    max: 20,
+    input: panelFontSizeInput,
+    output: panelFontSizeValue,
+    label: '整体文字',
+  },
+  {
+    key: 'matt-local-panel.card-title-font-size',
+    property: '--card-title-font-size',
+    defaultValue: 13,
+    min: 11,
+    max: 20,
+    input: document.getElementById('card-title-font-size'),
+    output: document.getElementById('card-title-font-size-value'),
+    label: '卡片标题',
+  },
+  {
+    key: 'matt-local-panel.card-label-font-size',
+    property: '--card-label-font-size',
+    defaultValue: 10,
+    min: 9,
+    max: 16,
+    input: document.getElementById('card-label-font-size'),
+    output: document.getElementById('card-label-font-size-value'),
+    label: '卡片标签',
+  },
+];
 let snapshot = null;
 let cardFilters = { status: 'unfinished', types: [], labels: [] };
 let promptConfiguration = null;
@@ -94,6 +135,67 @@ function setNotice(message, isError = false) {
   notice.classList.toggle('error', isError);
 }
 
+function applyFontSize(preference, value) {
+  const fontSize = Number(value);
+  if (!Number.isInteger(fontSize) || fontSize < preference.min || fontSize > preference.max) {
+    throw new RangeError(`${preference.label}字号必须是 ${preference.min}–${preference.max} px 的整数。`);
+  }
+  document.documentElement.style.setProperty(preference.property, `${fontSize}px`);
+  preference.input.value = String(fontSize);
+  preference.output.textContent = `${fontSize} px`;
+}
+
+function restoreFontSizePreference() {
+  const errors = [];
+  for (const preference of FONT_SIZE_PREFERENCES) {
+    let stored = null;
+    try {
+      stored = localStorage.getItem(preference.key);
+    } catch (error) {
+      errors.push(`无法读取${preference.label}字号：${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (stored === null) {
+      applyFontSize(preference, preference.defaultValue);
+      continue;
+    }
+    try {
+      applyFontSize(preference, stored);
+    } catch (error) {
+      applyFontSize(preference, preference.defaultValue);
+      errors.push(`已忽略无效的${preference.label}字号：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  panelFontSizeError.textContent = errors.join(' ');
+}
+
+function saveFontSizePreference(preference, value) {
+  try {
+    applyFontSize(preference, value);
+    panelFontSizeError.textContent = '';
+  } catch (error) {
+    panelFontSizeError.textContent = error instanceof Error ? error.message : String(error);
+    return;
+  }
+  try {
+    localStorage.setItem(preference.key, String(value));
+  } catch (error) {
+    panelFontSizeError.textContent = `${preference.label}字号已调整，但无法保存设置：${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+function resetFontSizePreferences() {
+  const errors = [];
+  for (const preference of FONT_SIZE_PREFERENCES) {
+    applyFontSize(preference, preference.defaultValue);
+    try {
+      localStorage.setItem(preference.key, String(preference.defaultValue));
+    } catch (error) {
+      errors.push(`无法保存${preference.label}默认字号：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  panelFontSizeError.textContent = errors.join(' ');
+}
+
 function workspaceLabel(root) {
   const parts = String(root || '').split(/[\\/]/).filter(Boolean);
   return parts.at(-1) || root || '选择目录';
@@ -101,6 +203,7 @@ function workspaceLabel(root) {
 
 function updateDirectoryButton(nextSnapshot = snapshot) {
   const root = nextSnapshot?.root;
+  refreshButton.disabled = false;
   if (!root) {
     directoryName.textContent = '选择目录';
     directoryOpenButton.title = '选择或打开项目目录';
@@ -109,8 +212,9 @@ function updateDirectoryButton(nextSnapshot = snapshot) {
     directoryOpenButton.setAttribute('aria-expanded', String(
       !directoryMenu.hidden && directoryMenuTrigger === directoryOpenButton,
     ));
-    refreshButton.disabled = true;
-    refreshButton.title = '请先选择项目目录';
+    refreshButton.title = nextSnapshot?.refreshAvailable
+      ? '重新检查当前会话项目是否已初始化'
+      : '重新检查；未识别目录时请先手动选择项目目录';
     return;
   }
   const label = workspaceLabel(root);
@@ -119,7 +223,6 @@ function updateDirectoryButton(nextSnapshot = snapshot) {
   directoryOpenButton.setAttribute('aria-label', `在文件管理器中打开项目目录：${label}`);
   directoryOpenButton.removeAttribute('aria-haspopup');
   directoryOpenButton.removeAttribute('aria-expanded');
-  refreshButton.disabled = false;
   refreshButton.title = `重新扫描当前选中目录：${root}`;
 }
 
@@ -386,6 +489,7 @@ function findObject(id) {
 const ICON_PATHS = {
   play: 'M5 3.5v9l7.5-4.5z',
   copy: 'M5.5 5.5h6v7h-6zM3.5 10.5v-7h7',
+  openFile: 'M9 2.5h4.5V8M13.5 2.5 7.5 8.5M11 8v4.5a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1H8',
   chevronRight: 'M6 3.5l4.5 4.5-4.5 4.5',
   chevronDown: 'M3.5 6 8 10.5 12.5 6',
 };
@@ -468,35 +572,44 @@ const hasRecordedValue = (value) => !!value && !['未记录', '未读取'].inclu
 
 function createCard(item, child = false) {
   const entry = makeElement('article', `object-entry${child ? ' child-entry' : ''}`);
+  const hasFileActions = !item.virtual && /\.md$/i.test(item.relativePath || '');
+  const topClasses = ['card-top-row'];
+  if (showsProgress(item)) topClasses.push('card-top-row--progress');
+  if (hasFileActions) topClasses.push('card-top-row--file-actions');
   const button = makeElement('button', `object-card${child ? ' child-card' : ''}`);
   button.type = 'button';
   button.dataset.objectId = item.id;
   button.setAttribute('aria-pressed', String(item.id === selectedId));
 
-  const line = makeElement('span', 'card-line');
-  if (item.ticketNumber) addChip(line, 'number-chip', `#${item.ticketNumber}`);
-  addChip(line, 'type-chip', item.typeLabel || '未知类型');
+  const top = makeElement('span', topClasses.join(' '));
+  const badges = makeElement('span', 'card-badges');
+  if (item.ticketNumber) addChip(badges, 'number-chip', `#${item.ticketNumber}`);
+  addChip(badges, 'type-chip', item.typeLabel || '未知类型');
   const recognitionClass = item.recognition === '格式冲突'
     ? 'recognition-chip conflict'
     : item.recognition === '已识别' ? 'recognition-chip' : 'recognition-chip partial';
-  addChip(line, recognitionClass, item.recognition || '部分识别');
-  addChip(line, `status-chip ${statusTone(item.status)}`, `Status：${item.status || '未记录'}`);
-  if (showsProgress(item)) line.appendChild(progressMeter(item.progress));
-  if (item.blocked) addChip(line, 'blocked-chip', '被阻塞');
-  line.appendChild(makeElement('span', 'card-title', item.title || '未命名对象'));
-  button.appendChild(line);
+  addChip(badges, recognitionClass, item.recognition || '部分识别');
+  addChip(badges, `status-chip ${statusTone(item.status)}`, `Status：${item.status || '未记录'}`);
+  if (item.blocked) addChip(badges, 'blocked-chip', '被阻塞');
+  top.appendChild(badges);
+  button.appendChild(top);
 
-  button.appendChild(makeElement('code', 'card-path', item.relativePath || '路径未知'));
+  const main = makeElement('span', 'card-main');
+  main.appendChild(makeElement('span', 'card-title', item.title || '未命名对象'));
+  main.appendChild(makeElement('code', 'card-path', item.relativePath || '路径未知'));
+  button.appendChild(main);
 
   const facts = makeElement('span', 'card-facts');
-  if (item.ticketType) addChip(facts, 'type-chip', `Type: ${item.ticketType}`);
+  if (item.ticketType && item.ticketTypeSource !== 'inferred') addChip(facts, 'type-chip', `Type: ${item.ticketType}`);
+  if (item.category) addChip(facts, 'label-chip', `Category: ${item.category}`);
   if (hasRecordedValue(item.assignee)) {
     addChip(facts, 'label-chip', `Assignee: ${item.assignee}`);
   }
-  if (item.blockedBy?.length) addChip(facts, 'label-chip', `Blocked by: ${item.blockedBy.join(', ')}`);
   for (const label of (item.labels || []).slice(0, 6)) addChip(facts, 'label-chip', `Label: ${label}`);
+  if (item.blockedBy?.length) addChip(facts, 'label-chip', `Blocked by: ${item.blockedBy.join(', ')}`);
   if (facts.childNodes.length) button.appendChild(facts);
   entry.appendChild(button);
+  entry.appendChild(createCardTools(item));
 
   entry.appendChild(createCardAction(item));
 
@@ -506,6 +619,34 @@ function createCard(item, child = false) {
     entry.appendChild(list);
   }
   return entry;
+}
+
+function createCardTools(item) {
+  const tools = makeElement('div', 'card-tools');
+  const hasProgress = showsProgress(item);
+  if (hasProgress) tools.appendChild(progressMeter(item.progress));
+  if (item.virtual || !/\.md$/i.test(item.relativePath || '')) {
+    tools.classList.add('card-tools--no-file');
+    return tools;
+  }
+  if (!hasProgress) tools.classList.add('card-tools--no-progress');
+
+  const copyButton = makeElement('button', 'card-tool-button');
+  copyButton.type = 'button';
+  copyButton.appendChild(makeIcon('copy'));
+  copyButton.setAttribute('aria-label', `复制「${item.title || '当前对象'}」Markdown 文件的绝对路径`);
+  copyButton.title = '复制 Markdown 文件绝对路径';
+  copyButton.addEventListener('click', () => void copyObjectPath(item, copyButton));
+  tools.appendChild(copyButton);
+
+  const openButton = makeElement('button', 'card-tool-button');
+  openButton.type = 'button';
+  openButton.appendChild(makeIcon('openFile'));
+  openButton.setAttribute('aria-label', `在 VS Code 中打开「${item.title || '当前对象'}」Markdown 文件`);
+  openButton.title = '在 VS Code 中打开 Markdown 文件';
+  openButton.addEventListener('click', () => void openObjectMarkdown(item, openButton));
+  tools.appendChild(openButton);
+  return tools;
 }
 
 // 卡片动作只有「复制提示词」一件事：按钮文字取派生出的动作名，条件不足时按钮禁用并给出原因。
@@ -614,9 +755,9 @@ function renderList() {
 
   const view = deriveCardFilterView(snapshot, cardFilters);
   renderCardFilterControls(view);
-  for (const { parent, showParent, children } of view.groups) {
+  for (const [groupIndex, { parent, showParent, children }] of view.groups.entries()) {
     const collapsed = collapsedParents.has(parent.id);
-    const group = makeElement('section', 'object-group');
+    const group = makeElement('section', `object-group${groupIndex % 2 ? ' object-group--alternate' : ''}`);
     const heading = makeElement('div', 'object-group-heading');
     const headingText = parent.typeLabel || '父对象';
     heading.appendChild(makeElement('h3', '', showParent
@@ -923,6 +1064,7 @@ function renderPreview(item, markdown) {
     ['Status', item.status || '未记录'],
     ['Status 来源', item.statusSource || '未记录'],
   ];
+  if (item.category) values.push(['Category', item.category]);
   if (hasRecordedValue(item.assignee)) values.push(['Assignee', item.assignee]);
   if (item.blockedBy?.length) values.push(['Blocked by', item.blockedBy.join(', ')]);
   if (item.blocked) values.push(['阻塞', '被阻塞：存在未完成的依赖票']);
@@ -1090,6 +1232,55 @@ async function copyObjectAction(item) {
   }
 }
 
+function absoluteMarkdownPath(item) {
+  const root = typeof snapshot?.root === 'string' ? snapshot.root : '';
+  const relativePath = typeof item.relativePath === 'string' ? item.relativePath.replaceAll('\\', '/') : '';
+  const parts = relativePath.split('/');
+  if (!root || !relativePath || relativePath.startsWith('/')
+    || parts.some((part) => !part || part === '.' || part === '..')) {
+    throw new Error('当前对象没有可安全复制的工作区相对路径。');
+  }
+  const separator = root.includes('\\') ? '\\' : '/';
+  const base = root.replace(/[\\/]+$/, '');
+  const prefix = `${base}${separator}`;
+  return `${prefix}${parts.join(separator)}`;
+}
+
+async function copyObjectPath(item, button) {
+  await withBusy([button], async () => {
+    if (!snapshotStale.hidden) {
+      setNotice('当前目录刷新失败，无法确认文件路径；请修复原因后刷新再复制。', true);
+      return;
+    }
+    let absolutePath;
+    try {
+      absolutePath = absoluteMarkdownPath(item);
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        throw new Error('此 Canvas 宿主未提供剪贴板写入能力。');
+      }
+      await navigator.clipboard.writeText(absolutePath);
+      setNotice(`已复制 Markdown 文件绝对路径：${absolutePath}`);
+    } catch (error) {
+      setNotice(`复制 Markdown 文件绝对路径失败：${error instanceof Error ? error.message : String(error)}`, true);
+    }
+  });
+}
+
+async function openObjectMarkdown(item, button) {
+  await withBusy([button], async () => {
+    if (!snapshotStale.hidden) {
+      setNotice('当前目录刷新失败，无法确认文件状态；请修复原因后刷新再打开。', true);
+      return;
+    }
+    try {
+      const result = await postJson('/api/open-file', { id: item.id });
+      setNotice(result.message);
+    } catch (error) {
+      setNotice(error.message, true);
+    }
+  });
+}
+
 async function copyShortcut(kind, extra = {}) {
   if (!snapshotStale.hidden) {
     setNotice('当前目录刷新失败，无法确认工作区状态；请修复原因后刷新再复制提示词。', true);
@@ -1161,8 +1352,8 @@ async function openSelectedDirectory() {
 async function refreshWorkspace() {
   if (busy) return;
   const previousContentHash = selectedContentHash;
-  if (!snapshot?.root) {
-    setNotice('请先选择或自动识别当前工作区目录。', true);
+  if (!snapshot?.root && !snapshot?.refreshAvailable) {
+    setNotice('无法确认当前项目目录；请先手动选择并确认目录，再使用刷新检查初始化状态。', true);
     return;
   }
   previewRequest += 1;
@@ -1191,6 +1382,10 @@ async function refreshWorkspace() {
           ? classifyRefreshChange(previousContentHash, refreshedObject?.contentHash, !!refreshedObject)
           : null;
         renderSnapshot(result);
+        if (!result.root) {
+          setNotice(result.workspaceMessage || '当前会话项目尚未初始化 .scratch；可初始化后再次刷新。', !!result.errors?.length);
+          return;
+        }
         if (selectedId && refreshedObject) {
           const previewCurrent = await loadPreview(selectedId, { preserveBaseline: true, enterPreview: false });
           if (!previewCurrent) {
@@ -1270,6 +1465,7 @@ rootForm.addEventListener('submit', (event) => {
 
 returnToListButton.addEventListener('click', returnToList);
 window.addEventListener('resize', updateResponsiveView);
+restoreFontSizePreference();
 updateResponsiveView();
 
 directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
@@ -1281,6 +1477,23 @@ initializeButton.addEventListener('click', () => {
 });
 refreshButton.addEventListener('click', () => void refreshWorkspace());
 promptTemplatesButton.addEventListener('click', () => void openPromptTemplateEditor());
+panelSettingsButton.addEventListener('click', () => {
+  closeDirectoryMenu(false);
+  closeEntryChooser(false);
+  if (!panelSettingsDialog.open) panelSettingsDialog.showModal();
+  panelSettingsButton.setAttribute('aria-expanded', 'true');
+  panelFontSizeInput.focus();
+});
+panelSettingsDialog.addEventListener('close', () => panelSettingsButton.setAttribute('aria-expanded', 'false'));
+closePanelSettingsButton.addEventListener('click', () => panelSettingsDialog.close());
+closePanelSettingsBottomButton.addEventListener('click', () => panelSettingsDialog.close());
+panelSettingsDialog.addEventListener('click', (event) => {
+  if (event.target === panelSettingsDialog) panelSettingsDialog.close();
+});
+for (const preference of FONT_SIZE_PREFERENCES) {
+  preference.input.addEventListener('input', () => saveFontSizePreference(preference, preference.input.value));
+}
+resetPanelFontSizeButton.addEventListener('click', resetFontSizePreferences);
 promptTemplateEditor.addEventListener('input', () => {
   promptDraft = promptTemplateEditor.value;
   previewedDraft = null;

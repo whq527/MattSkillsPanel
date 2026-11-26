@@ -76,7 +76,7 @@ function ticketActionKind(item) {
   if (status === 'needs-info') return 'supplement';
   const decision = decisionActionKind(item);
   if (!hasRecordedStatus(item)) return decision || 'diagnose';
-  if (hasLabel(item.labels, 'bug')) return 'fix';
+  if (normalized(item.category) === 'bug' || hasLabel(item.labels, 'bug')) return 'fix';
   if (decision) return decision;
   if (hasLabel(item.labels, 'wayfinder:task')) return 'execute';
   if (status === 'ready-for-agent') return 'implement';
@@ -172,6 +172,9 @@ export function buildActionPrompt(item, configuration) {
       text: render(template.text, containerValues(item, container.kind), configuration, template.template),
       unavailableReason: null,
     };
+  }
+  if (normalized(item.status) === 'wontfix') {
+    return unavailable('这张票已标记为 wontfix，不会继续处理，因此没有可执行的提示词动作。');
   }
   if (isCompletedStatus(item.ticketType, item.status)) {
     return unavailable(`这张票已处于完成态（Status：${item.status}），没有可执行的后续动作。`);

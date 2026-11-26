@@ -118,6 +118,89 @@ test('scan assigns tickets by Type when spec and map coexist and keeps both pare
   assert.equal(decisionPreview.object.ticketNumber, '19');
 });
 
+test('parent without an explicit title uses its feature name without a warning', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'title-fallback');
+  await mkdir(feature, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), 'Status: done\n\nSpec body.\n');
+  await writeFile(path.join(feature, 'map.md'), 'Status: open\n\nMap body.\n');
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+
+  for (const kind of ['spec', 'map']) {
+    const parent = snapshot.parents.find((item) => item.kind === kind);
+    assert.equal(parent.title, 'title-fallback');
+    assert.equal(parent.recognition, '已识别');
+    assert.doesNotMatch(parent.findings.join(' '), /缺少可识别的一级标题或 DSH-TITLE/);
+  }
+});
+
+test('tickets from the current to-tickets template infer task Type and preserve Category', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'skill-format');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Skill format spec\n');
+  await writeFile(path.join(feature, 'map.md'), '# Skill format map\n');
+  await writeFile(path.join(issues, '01-standard-ticket.md'),
+    '# 01: Standard ticket\n\n'
+      + '**What to build:** Support a skill-generated ticket without a Type field.\n\n'
+      + '**Blocked by:** None (can start immediately)\n\n'
+      + '**Category:** enhancement\n'
+      + '**Label:** enhancement\n'
+      + '**Status:** ready-for-agent\n\n'
+      + '- [ ] The ticket is recognized.\n');
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const ticket = snapshot.tickets[0];
+  const spec = snapshot.parents.find((item) => item.kind === 'spec');
+  const map = snapshot.parents.find((item) => item.kind === 'map');
+
+  assert.equal(ticket.ticketType, 'task');
+  assert.equal(ticket.ticketTypeSource, 'inferred');
+  assert.equal(ticket.category, 'enhancement');
+  assert.deepEqual(ticket.labels, ['enhancement']);
+  assert.equal(ticket.parentKind, 'spec');
+  assert.equal(ticket.parentId, spec.id);
+  assert.equal(ticket.recognition, '已识别');
+  assert.deepEqual(spec.childIds, [ticket.id]);
+  assert.deepEqual(map.childIds, []);
+
+  const preview = await (await readObject(panel, ticket.id)).json();
+  assert.equal(preview.object.category, 'enhancement');
+  assert.equal(preview.object.ticketTypeSource, 'inferred');
+});
+
+test('Blocked by accepts safe .scratch-relative paths and resolves cross-feature state', async (t) => {
+  const root = await createWorkspace(t);
+  const makeFeature = async (name, tickets) => {
+    const feature = path.join(root, '.scratch', name);
+    const issues = path.join(feature, 'issues');
+    await mkdir(issues, { recursive: true });
+    await writeFile(path.join(feature, 'spec.md'), `# ${name}\n`);
+    for (const [fileName, body] of tickets) await writeFile(path.join(issues, fileName), body);
+  };
+  await makeFeature('consumer', [
+    ['01-ready.md', '# 01: Ready\n\nType: task\nStatus: ready-for-agent\nBlocked by: prerequisite/issues/02-done.md\n'],
+    ['02-ready.md', '# 02: Ready\n\nType: task\nStatus: ready-for-agent\nBlocked by: prerequisite/issues/03-pending.md\n'],
+  ]);
+  await makeFeature('prerequisite', [
+    ['02-done.md', '# 02: Done\n\nType: task\nStatus: done\n'],
+    ['03-pending.md', '# 03: Pending\n\nType: task\nStatus: ready-for-agent\n'],
+  ]);
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const readyTickets = snapshot.tickets.filter((item) => item.featureName === 'consumer');
+
+  assert.deepEqual(readyTickets[0].blockedBy, ['prerequisite/issues/02-done.md']);
+  assert.equal(readyTickets[0].blocked, false);
+  assert.deepEqual(readyTickets[1].blockedBy, ['prerequisite/issues/03-pending.md']);
+  assert.equal(readyTickets[1].blocked, true);
+});
+
 test('ticket with a missing Type-specific parent is grouped under one synthetic unknown parent', async (t) => {
   const root = await createWorkspace(t);
   const feature = path.join(root, '.scratch', 'missing-map');
@@ -218,6 +301,32 @@ test('automatically loads a safely accessible .scratch from the supplied session
   assert.equal(snapshot.parents.length, 1);
 });
 
+test('refresh stays available and detects .scratch created after the session starts', async (t) => {
+  const root = await createWorkspace(t);
+  const panel = await createPanel(t, { sessionWorkingDirectory: root });
+  const origin = new URL(panel.url).origin;
+  const html = await (await fetch(`${origin}/`)).text();
+  const refreshButton = /<button\b(?=[^>]*id="refresh-workspace")[^>]*>/.exec(html)?.[0];
+  assert.ok(refreshButton);
+  assert.doesNotMatch(refreshButton, /\sdisabled(?:\s|>)/);
+  const initial = await (await fetch(`${origin}/api/session`)).json();
+
+  assert.equal(initial.root, null);
+  assert.equal(initial.refreshAvailable, true);
+
+  const feature = path.join(root, '.scratch', 'initialized');
+  await mkdir(feature, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Initialized spec\n');
+  const response = await postPanelApi(panel, '/api/refresh');
+  assert.equal(response.status, 200);
+  const refreshed = await response.json();
+
+  assert.equal(refreshed.root, root);
+  assert.equal(refreshed.workspaceSource, 'automatic');
+  assert.equal(refreshed.scratchPresent, true);
+  assert.equal(refreshed.parents[0].title, 'Initialized spec');
+});
+
 test('refresh rescans only the selected root and rereads its selected file', async (t) => {
   const root = await createWorkspace(t);
   const otherRoot = await createWorkspace(t);
@@ -301,6 +410,32 @@ test('open-workspace uses only the validated server-recorded root, never a reque
   const unavailable = await postPanelApi(panel, '/api/open-workspace', { root: otherRoot });
   assert.equal(unavailable.status, 409);
   assert.deepEqual(opened, [selected.root]);
+});
+
+test('open-file resolves only a scanned safe Markdown object identifier', async (t) => {
+  const root = await createWorkspace(t);
+  const spec = path.join(root, '.scratch', 'demo', 'spec.md');
+  await mkdir(path.dirname(spec), { recursive: true });
+  await writeFile(spec, '# Demo\n');
+  const opened = [];
+  const panel = await createPanel(t, { openFile: async (filePath) => opened.push(filePath) });
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const object = snapshot.parents[0];
+
+  const response = await postPanelApi(panel, '/api/open-file', {
+    id: object.id,
+    relativePath: '..\\outside.md',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(opened, [spec]);
+  assert.equal((await response.json()).relativePath, object.relativePath);
+
+  const invalid = await postPanelApi(panel, '/api/open-file', {
+    id: 'parent:../../outside.md',
+    relativePath: spec,
+  });
+  assert.equal(invalid.status, 404);
+  assert.deepEqual(opened, [spec]);
 });
 
 test('copy prompt assembly expands shared sections and inserts the selected root literally', () => {
@@ -569,6 +704,26 @@ test('parent progress counts only each ticket kind completion state', async (t) 
   assert.equal(Object.hasOwn(task, 'progress'), false);
 });
 
+test('wontfix counts as terminal progress but does not satisfy a dependency', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'wontfix-progress');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Wontfix progress spec\n');
+  await writeFile(path.join(issues, '01-done.md'), '# Done\n\nType: task\nStatus: done\n');
+  await writeFile(path.join(issues, '02-wontfix.md'), '# Wontfix\n\nType: task\nStatus: wontfix\n');
+  await writeFile(path.join(issues, '03-dependent.md'),
+    '# Dependent\n\nType: task\nStatus: ready-for-agent\nBlocked by: 02\n');
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const spec = snapshot.parents.find((item) => item.kind === 'spec');
+  const dependent = snapshot.tickets.find((item) => item.relativePath.endsWith('03-dependent.md'));
+
+  assert.deepEqual(spec.progress, { done: 2, total: 3, percent: 67 });
+  assert.equal(dependent.blocked, true);
+});
+
 test('parent without children reports zero percent and an unknown children set reports null', async (t) => {
   const root = await createWorkspace(t);
   const emptyFeature = path.join(root, '.scratch', 'empty');
@@ -728,6 +883,10 @@ test('the prompt-template editor exposes explicit save, cancel and preview contr
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
 
+  const promptTemplateView = html.slice(
+    html.indexOf('<section id="prompt-template-view"'),
+    html.indexOf('<dialog id="panel-settings-dialog"'),
+  );
   assert.match(html, /id="prompt-templates"/);
   assert.match(html, /id="prompt-template-list"/);
   assert.match(html, /id="prompt-template-editor"/);
@@ -738,10 +897,68 @@ test('the prompt-template editor exposes explicit save, cancel and preview contr
   assert.match(html, /id="prompt-template-preview-button"/);
   assert.match(html, /id="prompt-template-save"/);
   assert.match(html, /id="prompt-template-cancel"/);
-  assert.doesNotMatch(html, /恢复默认/);
+  assert.doesNotMatch(promptTemplateView, /恢复默认/);
   assert.match(client, /\/api\/prompt-templates\/preview/);
   assert.match(client, /promptTemplateFilePath\.textContent = result\.filePath/);
   assert.match(client, /放弃草稿并切换条目/);
+});
+
+test('toolbar keeps shortcuts on row two and uses labelled icons in narrow view', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+  const primaryStart = html.indexOf('<div class="toolbar-row toolbar-primary-row">');
+  const shortcutsStart = html.indexOf('<div class="toolbar-row toolbar-shortcuts-row"');
+  const toolbarEnd = html.indexOf('</header>', shortcutsStart);
+  assert.ok(primaryStart >= 0 && shortcutsStart > primaryStart && toolbarEnd > shortcutsStart);
+
+  const primaryRow = html.slice(primaryStart, shortcutsStart);
+  const shortcutsRow = html.slice(shortcutsStart, toolbarEnd);
+  for (const id of ['refresh-workspace', 'prompt-templates', 'panel-settings']) {
+    assert.ok(primaryRow.includes(`id="${id}"`), `${id} belongs to the primary row`);
+  }
+  const shortcutIds = ['new-requirement', 'new-bug', 'handoff', 'fixate'];
+  let previous = -1;
+  for (const id of shortcutIds) {
+    const position = shortcutsRow.indexOf(`id="${id}"`);
+    assert.ok(position > previous, `${id} follows the requested shortcut order`);
+    previous = position;
+  }
+  assert.match(primaryRow, /id="prompt-templates"[^>]*aria-label="提示词模板"/);
+  assert.match(primaryRow, /id="panel-settings"[^>]*aria-label="设置"/);
+  assert.match(styles, /@media \(max-width: 800px\)[\s\S]*?\.toolbar-primary-row \.toolbar-button-label \{\s*display: none;/);
+  assert.match(styles, /@media \(max-width: 800px\)[\s\S]*?\.toolbar-primary-row \.toolbar-button-icon \{\s*display: inline-block;/);
+  const narrowStyles = styles.slice(styles.indexOf('@media (max-width: 520px)'));
+  const narrowResponsiveStyles = styles.slice(styles.indexOf('@media (max-width: 800px)'), styles.indexOf('@media (max-width: 520px)'));
+  assert.match(narrowResponsiveStyles, /\.toolbar-primary-row \{\s*flex-wrap:\s*nowrap;[^}]*\}/);
+  assert.match(narrowStyles, /\.toolbar-primary-row \.directory-control \{\s*flex:\s*1 1 150px;/);
+  assert.match(narrowStyles, /\.toolbar-primary-row \.toolbar-button \{\s*flex:\s*none;/);
+});
+
+test('settings expose persistent overall, card-title and card-label font sizes', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  assert.match(html, /id="panel-settings"[^>]*aria-haspopup="dialog"/);
+  assert.match(html, /<dialog id="panel-settings-dialog"/);
+  assert.match(html, /id="panel-font-size" type="range" min="12" max="20" step="1" value="14"/);
+  assert.match(html, /id="card-title-font-size" type="range" min="11" max="20" step="1" value="13"/);
+  assert.match(html, /id="card-label-font-size" type="range" min="9" max="16" step="1" value="10"/);
+  assert.match(html, /id="panel-font-size-value"[^>]*>14 px<\/output>/);
+  assert.match(client, /localStorage\.getItem\(preference\.key\)/);
+  assert.match(client, /localStorage\.setItem\(preference\.key/);
+  assert.match(client, /matt-local-panel\.font-size/);
+  assert.match(client, /matt-local-panel\.card-title-font-size/);
+  assert.match(client, /matt-local-panel\.card-label-font-size/);
+  assert.match(client, /--base-font-size/);
+  assert.match(styles, /--card-title-font-size:\s*13px/);
+  assert.match(styles, /--card-label-font-size:\s*10px/);
+  assert.match(styles, /font-size:\s*var\(--card-title-font-size\)/);
+  assert.match(styles, /font-size:\s*var\(--card-label-font-size\)/);
+  assert.match(styles, /--base-font-size:\s*14px/);
+  assert.match(styles, /font:\s*var\(--base-font-size\)\/1\.6/);
 });
 
 test('the page wires a copy-only action control for cards and shortcuts', async (t) => {
@@ -754,8 +971,28 @@ test('the page wires a copy-only action control for cards and shortcuts', async 
   assert.match(client, /buildActionPrompt/);
   assert.match(client, /buildShortcutPrompt/);
   assert.match(client, /createCardAction/);
+  const cardMarkup = client.slice(client.indexOf('function createCard('), client.indexOf('function createCardTools('));
+  assert.ok(cardMarkup.indexOf('card-top-row') < cardMarkup.indexOf('card-main'));
+  assert.ok(cardMarkup.indexOf('card-main') < cardMarkup.indexOf('card-facts'));
+  assert.ok(cardMarkup.indexOf('for (const label of (item.labels') < cardMarkup.indexOf('Blocked by:'));
+  assert.match(client, /groupIndex % 2 \? ' object-group--alternate'/);
+  assert.match(client, /function createCardTools/);
+  assert.match(client, /function absoluteMarkdownPath/);
+  assert.match(client, /\/api\/open-file/);
+  assert.match(client, /复制「\$\{item\.title \|\| '当前对象'\}」Markdown 文件的绝对路径/);
+  assert.match(client, /在 VS Code 中打开「\$\{item\.title \|\| '当前对象'\}」Markdown 文件/);
+  const toolStart = client.indexOf('function createCardTools');
+  const progressIndex = client.indexOf('tools.appendChild(progressMeter(item.progress))', toolStart);
+  const copyIndex = client.indexOf("makeIcon('copy')", toolStart);
+  const openIndex = client.indexOf("makeIcon('openFile')", toolStart);
+  assert.ok(progressIndex < copyIndex && copyIndex < openIndex, 'card tools are ordered progress, copy path, open file');
   const copyCalls = [...client.matchAll(/navigator\.clipboard\.writeText\(/g)];
-  assert.equal(copyCalls.length, 2, 'only copyPreparedPrompt and the legacy entry copy write to the clipboard');
+  assert.equal(copyCalls.length, 3, 'clipboard writes are limited to prompt copying and absolute-path copying');
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+  assert.match(styles, /\.card-tools\s*\{[^}]*position:\s*absolute/);
+  assert.doesNotMatch(styles, /\.object-card-layout/);
+  assert.match(styles, /\.object-group\s*\{[^}]*background:\s*var\(--surface-muted\)/);
+  assert.match(styles, /\.object-group--alternate\s*\{\s*background:\s*var\(--paper-deep\)/);
   // 任何路径都不得触碰会话草稿、创建或切换会话。
   assert.doesNotMatch(client, /joinSession|createSession|switchSession|sessionDraft|insertText/);
 });

@@ -13,7 +13,7 @@
     <h1 class="sr-only">Matt 本地 Markdown 只读面板</h1>
 
     <header class="toolbar" aria-label="画布工具栏">
-      <div class="toolbar-row">
+      <div class="toolbar-row toolbar-primary-row">
         <div class="directory-control">
           <button type="button" id="directory-open" class="directory-button" aria-haspopup="true" aria-expanded="false"
             aria-label="选择项目目录" title="选择或打开项目目录">
@@ -30,20 +30,37 @@
           </div>
         </div>
 
-        <button type="button" id="refresh-workspace" class="toolbar-button" disabled
-          aria-label="重新扫描当前选中目录并刷新预览" title="请先选择项目目录">
+        <button type="button" id="refresh-workspace" class="toolbar-button"
+          aria-label="重新检查当前项目初始化状态并刷新预览" title="重新检查当前项目是否已初始化">
           <span class="toolbar-icon refresh-icon" aria-hidden="true">↻</span>
-          <span>刷新</span>
+          <span class="toolbar-button-label">刷新</span>
         </button>
-        <button type="button" id="prompt-templates" class="toolbar-button">
-          <span>提示词模板</span>
+        <button type="button" id="prompt-templates" class="toolbar-button"
+          aria-label="提示词模板" title="提示词模板">
+          <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+            <path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8h4M6 10.5h4"
+              fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+          </svg>
+          <span class="toolbar-button-label">提示词模板</span>
         </button>
+        <button type="button" id="panel-settings" class="toolbar-button"
+          aria-label="设置" title="设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="panel-settings-dialog">
+          <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+            <path d="M3 4h10M3 8h10M3 12h10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.3"/>
+            <circle cx="6" cy="4" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
+            <circle cx="10" cy="8" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
+            <circle cx="7" cy="12" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
+          </svg>
+          <span class="toolbar-button-label">设置</span>
+        </button>
+      </div>
 
+      <div class="toolbar-row toolbar-shortcuts-row" role="group" aria-label="快捷操作">
         <button type="button" id="new-requirement" class="toolbar-button requirement-button"
           aria-haspopup="dialog" aria-expanded="false" aria-controls="entry-chooser">
-          <span>新增需求</span><span aria-hidden="true">▾</span>
+          <span class="toolbar-button-label">新增需求</span><span aria-hidden="true">▾</span>
         </button>
-        <button type="button" id="new-bug" class="toolbar-button bug-button">
+        <button type="button" id="new-bug" class="toolbar-button bug-button" aria-label="新增 Bug" title="新增 Bug">
           <svg class="bug-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
             <path d="M6 4.5 4.8 3.2M10 4.5l1.2-1.3M3.4 6 1.9 5.3M12.6 6l1.5-.7M3.1 9H1.5m11.4 0h1.6M4 12.4l-1.2 1.2m9.2-1.2 1.2 1.2"
               fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4"/>
@@ -52,15 +69,17 @@
             <path d="M6.5 8.2h.01M9.5 8.2h.01M6.5 10.1h3"
               fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4"/>
           </svg>
-          <span>新增 Bug</span>
+          <span class="toolbar-button-label">新增 Bug</span>
         </button>
         <button type="button" id="handoff" class="toolbar-button"
+          aria-label="交接"
           title="交接：读取 .scratch/handoff 中最新的交接文档，复制读取提示词">
-          <span>交接</span>
+          <span class="toolbar-button-label">交接</span>
         </button>
         <button type="button" id="fixate" class="toolbar-button"
+          aria-label="沉淀"
           title="沉淀：复制「思维对齐 · 成果沉淀」提示词">
-          <span>沉淀</span>
+          <span class="toolbar-button-label">沉淀</span>
         </button>
       </div>
     </header>
@@ -252,6 +271,38 @@
         </section>
       </div>
     </section>
+
+    <dialog id="panel-settings-dialog" class="path-dialog settings-dialog" aria-labelledby="panel-settings-heading">
+      <div class="dialog-heading">
+        <h2 id="panel-settings-heading">面板设置</h2>
+        <button type="button" id="close-panel-settings" class="popover-close" aria-label="关闭面板设置">×</button>
+      </div>
+      <p class="dialog-copy">调整面板整体文字大小；设置会保存在此浏览器中。</p>
+      <div class="settings-font-control">
+        <label for="panel-font-size">整体文字</label>
+        <input id="panel-font-size" type="range" min="12" max="20" step="1" value="14"
+          aria-describedby="panel-font-size-help panel-font-size-error">
+        <output id="panel-font-size-value" for="panel-font-size">14 px</output>
+      </div>
+      <div class="settings-font-control">
+        <label for="card-title-font-size">卡片标题</label>
+        <input id="card-title-font-size" type="range" min="11" max="20" step="1" value="13"
+          aria-describedby="panel-font-size-help panel-font-size-error">
+        <output id="card-title-font-size-value" for="card-title-font-size">13 px</output>
+      </div>
+      <div class="settings-font-control">
+        <label for="card-label-font-size">卡片标签</label>
+        <input id="card-label-font-size" type="range" min="9" max="16" step="1" value="10"
+          aria-describedby="panel-font-size-help panel-font-size-error">
+        <output id="card-label-font-size-value" for="card-label-font-size">10 px</output>
+      </div>
+      <p id="panel-font-size-help" class="help">拖动滑块即可预览；整体文字、卡片标题和标签大小可分别调整。</p>
+      <p id="panel-font-size-error" class="settings-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" id="reset-panel-font-size" class="secondary-button">恢复全部默认</button>
+        <button type="button" id="close-panel-settings-bottom" class="secondary-button">完成</button>
+      </div>
+    </dialog>
   </main>
 </body>
 </html>
