@@ -2,7 +2,11 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const SKILL_CATALOG_FILENAME = 'skills/index.json';
+// 双语正文与目录分开存放：目录只给列表用的短说明，正文按语言各存一份原文快照。
+export const SKILL_LANGUAGES = Object.freeze(['zh', 'en']);
+export const SKILL_LANGUAGE_LABELS = Object.freeze({ zh: '中文', en: '英文原文' });
 const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 
 // 技能目录只描述随扩展发布的 Matt Pocock 技能集，不读取用户级技能目录。
 export async function loadSkillCatalog(directory) {
@@ -40,4 +44,81 @@ export async function loadSkillCatalog(directory) {
     return { name, command: `/${name}`, summary: summary.trim() };
   });
   return skills;
+}
+
+export function isSkillLanguage(value) {
+  return SKILL_LANGUAGES.includes(value);
+}
+
+// 正文里的 frontmatter 只是原文快照的元数据，展示与章节导航都从正文开始。
+export function stripFrontmatter(markdown) {
+  return String(markdown ?? '').replace(FRONTMATTER, '');
+}
+
+function slugify(text) {
+  const slug = String(text)
+    .toLowerCase()
+    .replace(/[`*_~[\]()#>|]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'section';
+}
+
+// 章节锚点由标题文本派生；同一篇里重复的标题追加序号，保证跳转目标唯一。
+export function headingsFrom(markdown) {
+  const headings = [];
+  const seen = new Map();
+  let inFence = false;
+  for (const line of stripFrontmatter(markdown).split(/\r?\n/)) {
+    if (/^[ \t]*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
+    if (!match) continue;
+    const text = match[2].trim();
+    if (!text) continue;
+    const base = slugify(text);
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    headings.push({ id: count ? `${base}-${count + 1}` : base, level: match[1].length, text });
+  }
+  return headings;
+}
+
+// 缺失的语言必须是明确失败：不返回空正文，也不拿另一种语言顶上。
+export async function loadSkillBody(directory, name, lang) {
+  if (typeof name !== 'string' || !SKILL_NAME_PATTERN.test(name)) {
+    throw new Error(`技能名无效：${name}；期望小写短横线形式的技能名。`);
+  }
+  if (!isSkillLanguage(lang)) {
+    throw new Error(`不支持的语言：${lang}；可选 ${SKILL_LANGUAGES.join('、')}。`);
+  }
+
+  const catalog = await loadSkillCatalog(directory);
+  const skill = catalog.find((item) => item.name === name);
+  if (!skill) {
+    throw new Error(`技能目录里没有 ${name}；不读取目录之外的技能正文。`);
+  }
+
+  const relativePath = `skills/${lang}/${name}.md`;
+  let contents;
+  try {
+    contents = await readFile(path.join(directory, relativePath), 'utf8');
+  } catch (error) {
+    const detail = error.code === 'ENOENT' ? '文件不存在' : error.message;
+    throw new Error(
+      `${skill.command} 的${SKILL_LANGUAGE_LABELS[lang]}正文 ${relativePath} 读取失败：${detail}；`
+      + '没有以另一种语言代替，请补齐该语言的正文。',
+      { cause: error },
+    );
+  }
+
+  const body = stripFrontmatter(contents).trim();
+  if (!body) {
+    throw new Error(`${skill.command} 的${SKILL_LANGUAGE_LABELS[lang]}正文 ${relativePath} 内容为空；无法展示。`);
+  }
+
+  return { name: skill.name, command: skill.command, lang, body, headings: headingsFrom(body) };
 }

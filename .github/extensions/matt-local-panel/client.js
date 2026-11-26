@@ -16,6 +16,14 @@ const skillView = document.getElementById('skill-view');
 const skillList = document.getElementById('skill-list');
 const skillError = document.getElementById('skill-error');
 const closeSkillViewButton = document.getElementById('close-skill-view');
+const skillDetail = document.getElementById('skill-detail');
+const skillDetailHeading = document.getElementById('skill-detail-heading');
+const skillDetailCommand = document.getElementById('skill-detail-command');
+const skillDetailError = document.getElementById('skill-detail-error');
+const skillDetailToc = document.getElementById('skill-detail-toc');
+const skillDetailBody = document.getElementById('skill-detail-body');
+const skillDetailLang = document.getElementById('skill-detail-lang');
+const closeSkillDetailButton = document.getElementById('close-skill-detail');
 const panelSettingsButton = document.getElementById('panel-settings');
 const panelSettingsDialog = document.getElementById('panel-settings-dialog');
 const closePanelSettingsButton = document.getElementById('close-panel-settings');
@@ -113,6 +121,11 @@ let previewRequest = 0;
 let busy = false;
 let directoryMenuTrigger = null;
 let entryChooserOpen = false;
+const SKILL_DEFAULT_LANGUAGE = 'zh';
+let activeSkillDetail = null;
+let skillDetailTrigger = null;
+let skillListScrollTop = 0;
+let detailRequest = 0;
 
 function isNarrowCanvas() {
   return window.matchMedia('(max-width: 800px)').matches;
@@ -342,11 +355,17 @@ function renderSkillList(skills) {
       makeElement('span', 'skill-command', skill.command),
       makeElement('span', 'skill-summary', skill.summary),
     );
+    const actions = makeElement('span', 'skill-actions');
+    const detail = makeElement('button', 'skill-detail-open', '详情');
+    detail.type = 'button';
+    detail.setAttribute('aria-label', `查看 ${skill.command} 的完整说明（默认中文，可切换英文原文）`);
+    detail.addEventListener('click', () => void openSkillDetail(skill, detail));
     const load = makeElement('button', 'skill-load', '加载');
     load.type = 'button';
     load.setAttribute('aria-label', `加载 ${skill.command} 到剪贴板`);
     load.addEventListener('click', () => void copySkillCommand(skill));
-    item.appendChild(load);
+    actions.append(detail, load);
+    item.appendChild(actions);
     skillList.appendChild(item);
   }
 }
@@ -919,9 +938,16 @@ function renderInline(parent, source) {
   if (lastIndex < text.length) parent.appendChild(document.createTextNode(text.slice(lastIndex)));
 }
 
-function renderMarkdown(host, markdown) {
+function renderMarkdown(host, markdown, headings = null) {
   host.replaceChildren();
   const lines = String(markdown).split(/\r?\n/);
+  // 章节 id 由服务端从同一份正文派生；渲染时按出现顺序对齐，重复标题也能各得唯一锚点。
+  const anchors = (headings ?? []).map((heading) => ({
+    id: heading.id,
+    level: heading.level,
+    text: heading.text,
+  }));
+  let anchorCursor = 0;
   let index = 0;
   let paragraph = [];
   const flushParagraph = () => {
@@ -965,8 +991,17 @@ function renderMarkdown(host, markdown) {
     const heading = /^(#{1,6})[ \t]+(.+)$/.exec(trimmed);
     if (heading) {
       flushParagraph();
-      const element = document.createElement(`h${heading[1].length}`);
-      renderInline(element, heading[2]);
+      const level = heading[1].length;
+      const text = heading[2].trim().replace(/[ \t]*#*[ \t]*$/, '');
+      const element = document.createElement(`h${level}`);
+      renderInline(element, text);
+      const anchor = anchors[anchorCursor];
+      if (anchor && anchor.level === level && anchor.text === text) {
+        anchorCursor += 1;
+        element.id = anchor.id;
+        element.dataset.skillHeading = anchor.id;
+        element.tabIndex = -1;
+      }
       host.appendChild(element);
       index += 1;
       continue;
@@ -1029,19 +1064,33 @@ function renderMarkdown(host, markdown) {
     const ordered = /^\d+[.)][ \t]+(.+)$/.exec(trimmed);
     if (unordered || ordered) {
       flushParagraph();
-      const list = document.createElement(ordered ? 'ol' : 'ul');
+      const rootList = document.createElement(ordered ? 'ol' : 'ul');
+      // 缩进更深的一层挂到上一项里，保留原文的层级关系，而不是压平成同级项。
+      const stack = [{ indent: line.length - line.trimStart().length, list: rootList }];
       while (index < lines.length) {
-        const current = lines[index].trim();
-        const itemMatch = ordered
-          ? /^\d+[.)][ \t]+(.+)$/.exec(current)
-          : /^[-*+][ \t]+(.+)$/.exec(current);
-        if (!itemMatch) break;
+        const current = lines[index];
+        const currentTrimmed = current.trim();
+        const indent = current.length - current.trimStart().length;
+        const isOrdered = /^\d+[.)][ \t]+/.test(currentTrimmed);
+        const match = isOrdered
+          ? /^\d+[.)][ \t]+(.+)$/.exec(currentTrimmed)
+          : /^[-*+][ \t]+(.+)$/.exec(currentTrimmed);
+        if (!match) break;
+        while (stack.length > 1 && indent < stack.at(-1).indent) stack.pop();
+        if (indent > stack.at(-1).indent) {
+          const parentItem = stack.at(-1).list.lastElementChild;
+          if (parentItem) {
+            const nested = document.createElement(isOrdered ? 'ol' : 'ul');
+            parentItem.appendChild(nested);
+            stack.push({ indent, list: nested });
+          }
+        }
         const item = document.createElement('li');
-        renderInline(item, itemMatch[2] || itemMatch[1]);
-        list.appendChild(item);
+        renderInline(item, match[1]);
+        stack.at(-1).list.appendChild(item);
         index += 1;
       }
-      host.appendChild(list);
+      host.appendChild(rootList);
       continue;
     }
 
@@ -1204,17 +1253,29 @@ function showPathDialog() {
 }
 
 function syncViewVisibility() {
-  workspaceView.hidden = !snapshot?.root || !promptTemplateView.hidden || !skillView.hidden;
+  workspaceView.hidden = !snapshot?.root
+    || !promptTemplateView.hidden
+    || !skillView.hidden
+    || !skillDetail.hidden;
 }
 
 function closeSkillView(restoreFocus = true) {
-  if (skillView.hidden) return;
+  if (skillView.hidden && skillDetail.hidden) return;
+  skillDetail.hidden = true;
   skillView.hidden = true;
+  activeSkillDetail = null;
+  skillDetailBody.replaceChildren();
+  skillDetailToc.replaceChildren();
   syncViewVisibility();
   if (restoreFocus) skillsButton.focus({ preventScroll: true });
 }
 
 async function openSkillView() {
+  // 详情里再点工具栏“技能”：回到目录列表，而不是两个视图叠着或整块关掉。
+  if (!skillDetail.hidden) {
+    closeSkillDetail();
+    return;
+  }
   if (!skillView.hidden) {
     closeSkillView();
     return;
@@ -1237,13 +1298,131 @@ async function openSkillView() {
     const result = await getJson('/api/skills');
     renderSkillList(result.skills);
     document.getElementById('skill-intro').textContent =
-      `随扩展提供的 ${result.skills.length} 个 Matt Pocock 技能。点击“加载”只复制斜杠命令，不会执行技能、不写入或发送会话。`;
-    setNotice(`技能目录共 ${result.skills.length} 项；点击“加载”只复制斜杠命令。`);
+      `随扩展提供的 ${result.skills.length} 个 Matt Pocock 技能。点“详情”看完整说明（默认中文，可切英文原文），`
+      + '点“加载”只复制斜杠命令，不会执行技能、不写入或发送会话。';
+    setNotice(`技能目录共 ${result.skills.length} 项；点“详情”看完整说明，点“加载”只复制斜杠命令。`);
   } catch (error) {
     skillError.textContent = `无法读取技能目录：${error.message}`;
     setNotice(`无法读取技能目录：${error.message}`, true);
   } finally {
     skillsButton.disabled = false;
+  }
+}
+
+let skillHeadingElements = new Map();
+
+function renderSkillDetailToc(headings) {
+  skillDetailToc.replaceChildren();
+  skillDetailToc.setAttribute('aria-label', '技能正文章节');
+  if (!headings.length) {
+    skillDetailToc.appendChild(makeElement('p', 'empty-note', '本篇没有分节标题。'));
+    return;
+  }
+  const list = document.createElement('ul');
+  for (const heading of headings) {
+    const item = document.createElement('li');
+    item.className = `skill-toc-level-${heading.level}`;
+    const button = makeElement('button', '', heading.text);
+    button.type = 'button';
+    button.setAttribute('aria-label', `跳转到章节：${heading.text}`);
+    button.addEventListener('click', () => {
+      const target = skillHeadingElements.get(heading.id);
+      if (!target) return;
+      // 用矩形差换算滚动量：不依赖 offsetParent，也不会连带滚动整页。
+      const bodyRect = skillDetailBody.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      skillDetailBody.scrollTop += targetRect.top - bodyRect.top - 4;
+      target.focus({ preventScroll: true });
+    });
+    item.appendChild(button);
+    list.appendChild(item);
+  }
+  skillDetailToc.appendChild(list);
+}
+
+// 标题节点带锚点 id，章节导航与正文共用同一个 id 来源（服务端从同一份正文派生）。
+function renderSkillDetailBody(detail) {
+  renderMarkdown(skillDetailBody, detail.body, detail.headings);
+  skillHeadingElements = new Map(
+    [...skillDetailBody.querySelectorAll('[data-skill-heading]')]
+      .map((element) => [element.dataset.skillHeading, element]),
+  );
+  skillDetailBody.scrollTop = 0;
+}
+
+function syncSkillLanguageButtons(lang) {
+  for (const button of skillDetailLang.querySelectorAll('[data-skill-lang]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.skillLang === lang));
+  }
+}
+
+async function loadSkillDetailLanguage(lang) {
+  const detail = activeSkillDetail;
+  if (!detail) return;
+  syncSkillLanguageButtons(lang);
+  skillDetailError.textContent = '';
+  skillDetailBody.replaceChildren(makeElement('p', 'empty-note', '正在读取…'));
+  skillDetailToc.replaceChildren();
+  const requested = detailRequest + 1;
+  detailRequest = requested;
+  try {
+    const result = await getJson(`/api/skills/${encodeURIComponent(detail.name)}/${lang}`);
+    if (requested !== detailRequest) return;
+    activeSkillDetail = { ...activeSkillDetail, lang, command: result.command };
+    renderSkillDetailBody(result);
+    renderSkillDetailToc(result.headings);
+    setNotice(`已显示 ${result.command} 的${result.lang === 'zh' ? '中文译文' : '英文原文'}，可继续切换语言或返回目录。`);
+  } catch (error) {
+    if (requested !== detailRequest) return;
+    // 没取到正文就不声称已经切换：按钮回到真正显示着的语言。
+    syncSkillLanguageButtons(activeSkillDetail?.lang ?? null);
+    skillDetailBody.replaceChildren();
+    skillDetailToc.replaceChildren();
+    const label = lang === 'zh' ? '中文' : '英文原文';
+    skillDetailError.textContent =
+      `无法读取 ${detail.command} 的${label}正文：${error.message} 不会以另一种语言代替，可切换语言或返回目录。`;
+    setNotice(`无法读取 ${detail.command} 的${label}正文：${error.message}`, true);
+  }
+}
+
+function setSkillDetailLanguage(lang) {
+  if (!activeSkillDetail || activeSkillDetail.lang === lang) return;
+  void loadSkillDetailLanguage(lang);
+}
+
+async function openSkillDetail(skill, trigger) {
+  skillListScrollTop = skillList.scrollTop;
+  skillDetailTrigger = trigger || null;
+  activeSkillDetail = { name: skill.name, command: skill.command, lang: null };
+  detailRequest += 1;
+  syncSkillLanguageButtons(SKILL_DEFAULT_LANGUAGE);
+  skillDetailCommand.textContent = skill.command;
+  skillDetailError.textContent = '';
+  skillDetailBody.replaceChildren();
+  skillDetailToc.replaceChildren();
+  // 先显示详情再取正文，读取失败时错误区才可见。
+  skillDetail.hidden = false;
+  skillView.hidden = true;
+  syncViewVisibility();
+  skillDetailHeading.focus();
+  await loadSkillDetailLanguage(SKILL_DEFAULT_LANGUAGE);
+}
+
+function closeSkillDetail(restoreFocus = true) {
+  if (skillDetail.hidden) return;
+  skillDetail.hidden = true;
+  skillView.hidden = false;
+  activeSkillDetail = null;
+  detailRequest += 1;
+  skillDetailBody.replaceChildren();
+  skillDetailToc.replaceChildren();
+  skillDetailError.textContent = '';
+  syncViewVisibility();
+  skillList.scrollTop = skillListScrollTop;
+  if (restoreFocus) {
+    if (skillDetailTrigger?.isConnected) skillDetailTrigger.focus({ preventScroll: true });
+    else document.getElementById('skill-heading').focus({ preventScroll: true });
+    skillDetailTrigger = null;
   }
 }
 
@@ -1553,6 +1732,12 @@ refreshButton.addEventListener('click', () => void refreshWorkspace());
 promptTemplatesButton.addEventListener('click', () => void openPromptTemplateEditor());
 skillsButton.addEventListener('click', () => void openSkillView());
 closeSkillViewButton.addEventListener('click', () => closeSkillView());
+closeSkillDetailButton.addEventListener('click', () => closeSkillDetail());
+skillDetailLang.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-skill-lang]');
+  if (!button || !skillDetailLang.contains(button)) return;
+  setSkillDetailLanguage(button.dataset.skillLang);
+});
 panelSettingsButton.addEventListener('click', () => {
   closeDirectoryMenu(false);
   closeEntryChooser(false);
@@ -1641,7 +1826,10 @@ document.addEventListener('pointerdown', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    if (!skillView.hidden) {
+    if (!skillDetail.hidden) {
+      event.preventDefault();
+      closeSkillDetail();
+    } else if (!skillView.hidden) {
       event.preventDefault();
       closeSkillView();
     } else if (!promptTemplateView.hidden) {

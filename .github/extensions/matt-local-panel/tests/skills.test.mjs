@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { headingsFrom, isSkillLanguage, loadSkillBody, stripFrontmatter } from '../skills.mjs';
+
+async function makeCatalog(t, skills) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'matt-skill-body-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(path.join(directory, 'skills', 'en'), { recursive: true });
+  await mkdir(path.join(directory, 'skills', 'zh'), { recursive: true });
+  await writeFile(path.join(directory, 'skills', 'index.json'), JSON.stringify({
+    skills: skills.map((name) => ({ name, summary: '测试用短说明' })),
+  }));
+  return directory;
+}
+
+test('strips only a leading frontmatter block', () => {
+  const markdown = '---\nname: demo\n---\n\n# Title\n\n---\n\nBody\n';
+  const body = stripFrontmatter(markdown);
+  assert.ok(!body.startsWith('---'));
+  assert.doesNotMatch(body, /name: demo/);
+  assert.match(body, /# Title/);
+  assert.match(body, /^---$/m, '正文里的分隔线保留');
+});
+
+test('leaves markdown without frontmatter untouched', () => {
+  assert.equal(stripFrontmatter('# Title\n'), '# Title\n');
+});
+
+test('collects headings with unique anchors and ignores fenced code', () => {
+  const markdown = [
+    '---',
+    'name: demo',
+    '---',
+    '# Top',
+    '',
+    '```',
+    '## not a heading',
+    '```',
+    '## Rules',
+    '## **Bold** heading',
+    '## Rules',
+    '#### Deep',
+  ].join('\n');
+
+  const headings = headingsFrom(markdown);
+  assert.deepEqual(headings.map((item) => item.text), ['Top', 'Rules', '**Bold** heading', 'Rules', 'Deep']);
+  assert.deepEqual(headings.map((item) => item.level), [1, 2, 2, 2, 4]);
+  const ids = headings.map((item) => item.id);
+  assert.equal(new Set(ids).size, ids.length, '重复标题也得到唯一锚点');
+  assert.equal(ids[1], 'rules');
+  assert.equal(ids[2], 'bold-heading');
+  assert.equal(ids[3], 'rules-2');
+  assert.doesNotMatch(ids.join(' '), /\*\*/, '锚点不保留行内标记');
+});
+
+test('keeps non-latin headings addressable', () => {
+  const [heading] = headingsFrom('## 先规划，不要动手\n');
+  assert.equal(heading.text, '先规划，不要动手');
+  assert.match(heading.id, /^[\p{L}\p{N}-]+$/u);
+  assert.ok(heading.id.includes('先规划'));
+});
+
+test('reports a missing language file without falling back to the other language', async (t) => {
+  const directory = await makeCatalog(t, ['demo']);
+  await writeFile(path.join(directory, 'skills', 'en', 'demo.md'), '# Demo\n\nEnglish body.\n');
+
+  await assert.rejects(loadSkillBody(directory, 'demo', 'zh'), (error) => {
+    assert.match(error.message, /中文/);
+    assert.match(error.message, /读取失败/);
+    assert.match(error.message, /另一种语言代替/);
+    return true;
+  });
+
+  const english = await loadSkillBody(directory, 'demo', 'en');
+  assert.equal(english.body, '# Demo\n\nEnglish body.');
+  assert.equal(english.command, '/demo');
+});
+
+test('reports an empty body instead of rendering nothing', async (t) => {
+  const directory = await makeCatalog(t, ['demo']);
+  await writeFile(path.join(directory, 'skills', 'zh', 'demo.md'), '---\nname: demo\n---\n\n   \n');
+  await assert.rejects(loadSkillBody(directory, 'demo', 'zh'), /内容为空/);
+});
+
+test('refuses names outside the catalog and unsupported languages', async (t) => {
+  const directory = await makeCatalog(t, ['demo']);
+  await writeFile(path.join(directory, 'skills', 'zh', 'demo.md'), '# 演示\n');
+  await writeFile(path.join(directory, 'skills', 'zh', 'extra.md'), '# 未登记\n');
+
+  await assert.rejects(loadSkillBody(directory, 'extra', 'zh'), /技能目录里没有 extra/);
+  await assert.rejects(loadSkillBody(directory, '../server', 'zh'), /技能名无效/);
+  await assert.rejects(loadSkillBody(directory, 'demo', 'fr'), /不支持的语言/);
+
+  assert.equal(isSkillLanguage('zh'), true);
+  assert.equal(isSkillLanguage('en'), true);
+  assert.equal(isSkillLanguage('fr'), false);
+});
+
+test('every bundled heading is findable in its own body once stripped', async () => {
+  const directory = fileURLToPath(new URL('..', import.meta.url));
+  const catalog = JSON.parse(await readFile(path.join(directory, 'skills', 'index.json'), 'utf8'));
+
+  for (const { name } of catalog.skills) {
+    for (const lang of ['zh', 'en']) {
+      const detail = await loadSkillBody(directory, name, lang);
+      const bodyLines = detail.body.split(/\r?\n/).map((line) => line.trim());
+      let cursor = 0;
+      let inFence = false;
+      let outsideFenceHeadings = 0;
+      for (const line of bodyLines) {
+        if (/^(```|~~~)/.test(line)) {
+          inFence = !inFence;
+          continue;
+        }
+        if (!inFence && /^#{1,6}\s/.test(line)) outsideFenceHeadings += 1;
+      }
+      assert.equal(detail.headings.length, outsideFenceHeadings,
+        `${name}/${lang} 的章节数量与正文（代码块之外）标题数量一致`);
+      for (const heading of detail.headings) {
+        const marker = `${'#'.repeat(heading.level)} ${heading.text}`;
+        const found = bodyLines.findIndex((line, position) => position >= cursor && line === marker);
+        assert.ok(found >= 0, `${name}/${lang} 的标题 ${marker} 能在正文里按顺序找到`);
+        cursor = found + 1;
+      }
+      assert.ok(detail.headings.length > 0 || !/^#{1,6}\s/m.test(detail.body),
+        `${name}/${lang} 有正文标题时章节导航不为空`);
+    }
+  }
+});
+
+// 英文原文里的代码块与命令是可直接照抄的，中文版必须原样保留，不能被翻译。
+test('keeps every code block identical between the Chinese and English bodies', async () => {
+  const directory = fileURLToPath(new URL('..', import.meta.url));
+  const catalog = JSON.parse(await readFile(path.join(directory, 'skills', 'index.json'), 'utf8'));
+
+  const blocks = (body) => {
+    const found = [];
+    let buffer = null;
+    for (const line of body.split(/\r?\n/)) {
+      if (/^\s*(```|~~~)/.test(line)) {
+        if (buffer) { found.push(buffer.join('\n')); buffer = null; } else buffer = [];
+        continue;
+      }
+      if (buffer) buffer.push(line);
+    }
+    return found;
+  };
+
+  for (const { name } of catalog.skills) {
+    const [zh, en] = await Promise.all([
+      loadSkillBody(directory, name, 'zh'),
+      loadSkillBody(directory, name, 'en'),
+    ]);
+    assert.deepEqual(blocks(zh.body), blocks(en.body), `${name} 的代码块与英文原文逐字一致`);
+  }
+});
+
+// 章节锚点由服务端派生、渲染时按顺序对齐；两侧正则必须从同一行取到同样的层级与文本。
+test('server and renderer agree on every bundled heading line', async () => {
+  const directory = fileURLToPath(new URL('..', import.meta.url));
+  const catalog = JSON.parse(await readFile(path.join(directory, 'skills', 'index.json'), 'utf8'));
+  const serverHeading = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+  const rendererHeading = /^(#{1,6})[ \t]+(.+)$/;
+
+  for (const { name } of catalog.skills) {
+    for (const lang of ['zh', 'en']) {
+      const detail = await loadSkillBody(directory, name, lang);
+      const lines = detail.body.split(/\r?\n/).map((line) => line.trim());
+      for (const heading of detail.headings) {
+        const line = lines.find((candidate) => {
+          const parsed = serverHeading.exec(candidate);
+          return parsed && parsed[1].length === heading.level && parsed[2].trim() === heading.text;
+        });
+        assert.ok(line, `${name}/${lang} 的标题 ${heading.text} 能在正文里找到`);
+        const parsed = rendererHeading.exec(line);
+        assert.ok(parsed, `${name}/${lang} 的标题行能被渲染器识别`);
+        assert.equal(parsed[1].length, heading.level, `${name}/${lang} 层级一致`);
+        assert.equal(parsed[2].trim().replace(/[ \t]*#*[ \t]*$/, ''), heading.text, `${name}/${lang} 文本一致`);
+      }
+    }
+  }
+});

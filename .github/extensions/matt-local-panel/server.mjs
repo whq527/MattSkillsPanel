@@ -10,7 +10,7 @@ import {
   PROMPT_CONFIGURATION_FILENAME, listPromptTemplates, loadPromptConfiguration,
   previewPromptTemplate, savePromptTemplate, validatePromptTemplate,
 } from './prompt-templates.mjs';
-import { loadSkillCatalog } from './skills.mjs';
+import { loadSkillCatalog, loadSkillBody } from './skills.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -691,6 +691,20 @@ export async function createPanelServer({
           return jsonResponse(response, 200, { skills: await loadSkillCatalog(skillDirectory) }, origin);
         } catch (error) {
           throw new RequestError(500, error instanceof Error ? error.message : String(error));
+        }
+      }
+      const skillDetail = /^\/api\/skills\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+      if (skillDetail) {
+        const [, rawName, rawLang] = skillDetail;
+        try {
+          return jsonResponse(
+            response,
+            200,
+            await loadSkillBody(skillDirectory, decodeURIComponent(rawName), decodeURIComponent(rawLang)),
+            origin,
+          );
+        } catch (error) {
+          throw new RequestError(404, error instanceof Error ? error.message : String(error));
         }
       }
       if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);

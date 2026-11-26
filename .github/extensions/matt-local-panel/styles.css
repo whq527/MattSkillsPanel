@@ -661,7 +661,8 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   overflow-wrap: anywhere;
 }
 .skill-summary { color: var(--muted); font-size: .8rem; }
-.skill-load {
+.skill-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.skill-detail-open, .skill-load {
   flex: none;
   padding: 2px 10px;
   border: 1px solid var(--line-strong);
@@ -670,8 +671,106 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   background: var(--surface);
   font-size: .76rem;
 }
+.skill-detail-open:hover { border-color: var(--info); color: var(--info); }
+.skill-detail-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .skill-load:hover { border-color: var(--accent); color: var(--accent); }
 .skill-load:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.skill-detail {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 12px;
+  overflow: hidden;
+}
+.skill-detail-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.skill-detail-title { min-width: 0; }
+.skill-detail-title h2 { margin: 0; font-size: 1.15rem; }
+.skill-detail-command {
+  display: inline-block;
+  margin-top: 4px;
+  color: var(--accent);
+  font: .82rem/1.5 Consolas, "Cascadia Code", monospace;
+  overflow-wrap: anywhere;
+}
+.skill-detail-controls { display: flex; align-items: center; gap: 8px; flex: none; }
+.skill-detail-lang {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.skill-lang-button {
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 3px;
+  color: var(--muted);
+  background: transparent;
+  font-size: .76rem;
+}
+.skill-lang-button:hover { color: var(--ink); }
+.skill-lang-button[aria-pressed="true"] {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+.skill-lang-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.skill-detail-error { margin: 0; color: var(--danger); font-size: .82rem; }
+.skill-detail-layout {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(150px, .28fr) minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+}
+.skill-detail-toc {
+  align-self: start;
+  max-height: 100%;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: auto;
+  font-size: .8rem;
+}
+.skill-detail-toc:empty { display: none; }
+.skill-detail-toc ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.skill-detail-toc button {
+  width: 100%;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 3px;
+  color: var(--info);
+  background: transparent;
+  text-align: left;
+  font-size: inherit;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.skill-detail-toc button:hover { background: var(--surface-muted); }
+.skill-detail-toc button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.skill-detail-toc .skill-toc-level-3 button { padding-left: 18px; color: var(--muted); }
+.skill-detail-toc .skill-toc-level-4 button,
+.skill-detail-toc .skill-toc-level-5 button,
+.skill-detail-toc .skill-toc-level-6 button { padding-left: 30px; color: var(--muted); }
+.skill-detail-body {
+  min-height: 0;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.skill-detail-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.skill-detail-body > :first-child { margin-top: 0; }
 .object-list { display: grid; align-content: start; gap: 14px; padding: 14px; }
 .object-group {
   display: grid;
@@ -1018,6 +1117,10 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   .columns.preview-view .preview-panel { display: flex; flex-direction: column; }
   .skill-view { overflow: visible; }
   .skill-list { max-height: none; }
+  .skill-detail { overflow: visible; }
+  .skill-detail-layout { grid-template-columns: 1fr; }
+  .skill-detail-toc { max-height: 26vh; }
+  .skill-detail-body { max-height: none; }
 }
 
 @media (max-width: 520px) {

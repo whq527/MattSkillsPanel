@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -1086,7 +1086,7 @@ test('reports a missing skill catalog instead of an empty or invented list', asy
   const viewEnd = html.indexOf('</section>', viewStart);
   assert.ok(html.slice(viewStart, viewEnd).includes('id="skill-error"'), '错误区位于技能视图内');
   const openBlock = client.slice(client.indexOf('async function openSkillView'),
-    client.indexOf('async function copySkillCommand'));
+    client.indexOf('\nfunction ', client.indexOf('async function openSkillView') + 10));
   assert.ok(openBlock.indexOf('skillView.hidden = false') < openBlock.indexOf("getJson('/api/skills')"),
     '先显示视图再加载技能目录');
   assert.doesNotMatch(openBlock, /skillView\.hidden = true/, '加载失败不隐藏承载错误提示的视图');
@@ -1109,4 +1109,169 @@ test('browsing the skill catalog leaves the workspace scan and .scratch untouche
   assert.deepEqual(after.parents, before.parents);
   assert.deepEqual((await readdir(path.join(root, '.scratch', 'demo'))).sort(), ['issues', 'spec.md']);
   assert.deepEqual(await readdir(issues), ['01-first.md']);
+});
+
+test('serves a complete bilingual body for all 27 skills', async (t) => {
+  const panel = await createPanel(t);
+  const catalog = await (await fetch(new URL('/api/skills', panel.url))).json();
+  assert.equal(catalog.skills.length, 27);
+
+  for (const skill of catalog.skills) {
+    const bodies = {};
+    for (const lang of ['zh', 'en']) {
+      const response = await fetch(new URL(`/api/skills/${skill.name}/${lang}`, panel.url));
+      assert.equal(response.status, 200, `${skill.name}/${lang} 可读取`);
+      const detail = await response.json();
+      assert.deepEqual(Object.keys(detail).sort(), ['body', 'command', 'headings', 'lang', 'name']);
+      assert.equal(detail.name, skill.name, '详情仍指向同一技能');
+      assert.equal(detail.lang, lang);
+      assert.equal(detail.command, skill.command);
+      assert.ok(detail.body.trim().length > 0, `${skill.name}/${lang} 正文非空`);
+      assert.doesNotMatch(detail.body.trimStart(), /^---/, `${skill.name}/${lang} 正文已剥离 frontmatter`);
+      assert.doesNotMatch(detail.body, /^name:\s/m, `${skill.name}/${lang} 正文不含 frontmatter 字段`);
+      bodies[lang] = detail;
+    }
+
+    assert.doesNotMatch(bodies.en.body, /[\u4e00-\u9fff]/, `${skill.name} 英文原文不含中文冒充`);
+    assert.match(bodies.zh.body, /[\u4e00-\u9fff]/, `${skill.name} 中文正文是真实译文`);
+    assert.equal(bodies.zh.headings.length, bodies.en.headings.length,
+      `${skill.name} 中文与英文的章节数量逐项对应`);
+
+    for (const heading of [...bodies.en.headings, ...bodies.zh.headings]) {
+      assert.deepEqual(Object.keys(heading).sort(), ['id', 'level', 'text']);
+      assert.ok(heading.text.trim());
+      assert.ok(heading.level >= 1 && heading.level <= 6);
+    }
+    for (const lang of ['zh', 'en']) {
+      const ids = bodies[lang].headings.map((heading) => heading.id);
+      assert.equal(new Set(ids).size, ids.length, `${skill.name}/${lang} 章节锚点唯一`);
+    }
+  }
+});
+
+test('reports a missing language body instead of substituting the other language', async (t) => {
+  const directory = await createWorkspace(t);
+  await mkdir(path.join(directory, 'skills', 'en'), { recursive: true });
+  await mkdir(path.join(directory, 'skills', 'zh'), { recursive: true });
+  const catalog = JSON.parse(await readFile(path.join(extensionDirectory, 'skills', 'index.json'), 'utf8'));
+  await writeFile(path.join(directory, 'skills', 'index.json'), JSON.stringify(catalog));
+  const [first] = catalog.skills;
+  await writeFile(path.join(directory, 'skills', 'en', `${first.name}.md`),
+    await readFile(path.join(extensionDirectory, 'skills', 'en', `${first.name}.md`), 'utf8'));
+
+  const panel = await createPanel(t, { skillDirectory: directory });
+
+  const missing = await fetch(new URL(`/api/skills/${first.name}/zh`, panel.url));
+  assert.equal(missing.status, 404, '缺失的中文正文是明确失败，不是空正文');
+  const missingBody = await missing.json();
+  assert.match(missingBody.error, new RegExp(first.name));
+  assert.match(missingBody.error, /中文/);
+  assert.match(missingBody.error, /缺失|读取失败/);
+  assert.equal(missingBody.body, undefined, '缺失时不回退成另一种语言');
+
+  const present = await fetch(new URL(`/api/skills/${first.name}/en`, panel.url));
+  assert.equal(present.status, 200, '另一种语言仍可独立读取');
+});
+
+test('rejects unknown skill names and unsupported languages', async (t) => {
+  const panel = await createPanel(t);
+
+  const unknown = await fetch(new URL('/api/skills/not-a-matt-skill/zh', panel.url));
+  assert.equal(unknown.status, 404);
+  assert.match((await unknown.json()).error, /not-a-matt-skill/);
+
+  const unsupported = await fetch(new URL('/api/skills/implement/fr', panel.url));
+  assert.equal(unsupported.status, 404);
+  assert.match((await unsupported.json()).error, /不支持的语言/);
+
+  const traversal = await fetch(new URL('/api/skills/..%2F..%2Fserver/zh', panel.url));
+  assert.equal(traversal.status, 404, '拒绝越出技能正文目录的名称');
+});
+
+test('the skill detail exposes close, language toggle and section navigation', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  assert.match(html, /<section id="skill-detail"[^>]*hidden[^>]*aria-labelledby="skill-detail-heading"/);
+  assert.match(html, /id="skill-detail-heading"[^>]*tabindex="-1"/);
+  assert.match(html, /id="close-skill-detail"[^>]*aria-label="[^"]*关闭技能详情/);
+  assert.match(html, /id="skill-detail-lang"[^>]*role="group"[^>]*aria-label="[^"]*语言/);
+  assert.match(html, /data-skill-lang="zh"[^>]*aria-pressed="true"/, '默认语言是中文');
+  assert.match(html, /data-skill-lang="en"[^>]*aria-pressed="false"/);
+  assert.match(html, /id="skill-detail-toc"[^>]*aria-label="[^"]*章节/);
+  assert.match(html, /id="skill-detail-body"[^>]*tabindex="0"/, '正文可独立聚焦并滚动');
+  assert.match(html, /id="skill-detail-error"[^>]*role="alert"/);
+  assert.ok(html.indexOf('id="skill-detail"') > html.indexOf('id="skill-view"'), '详情与目录是两个视图');
+
+  // 列表每项都有可发现的“详情”操作，且打开详情不复制命令。
+  assert.match(client, /makeElement\('button', 'skill-detail-open', '详情'\)/, '每项都有“详情”按钮');
+  assert.match(client, /detail\.setAttribute\('aria-label', `[^`]*\$\{skill\.command\}[^`]*`\)/,
+    '“详情”按钮有可读名称并指明技能');
+  assert.match(client, /detail\.addEventListener\('click', \(\) => void openSkillDetail\(skill, detail\)\)/,
+    '“详情”只打开说明');
+  assert.match(client, /load\.addEventListener\('click', \(\) => void copySkillCommand\(skill\)\)/,
+    '只有“加载”触发复制');
+  assert.match(client, /\/api\/skills\/\$\{[^}]+\}\/\$\{[^}]+\}/, '详情按技能名与语言请求正文');
+  assert.match(client, /skillList\.scrollTop/, '打开详情时记录目录滚动位置');
+  assert.match(client, /skillList\.scrollTop = skillListScrollTop/, '关闭详情后恢复原列表位置');
+  assert.match(client, /skillDetailTrigger\?\.isConnected\) skillDetailTrigger\.focus\(\{ preventScroll: true \}\)/,
+    '关闭详情后焦点回到触发处');
+  assert.match(client, /activeSkillDetail = \{ \.\.\.activeSkillDetail, lang, command: result\.command \}/,
+    '切换语言仍停留在同一技能');
+  assert.doesNotMatch(client.slice(client.indexOf('async function loadSkillDetailLanguage'),
+    client.indexOf('async function openSkillDetail')), /name:/,
+    '切换语言不会换成另一个技能');
+  assert.match(client, /skillDetailToc\.replaceChildren\(\)/, '章节导航每次重建');
+  assert.match(client, /skillHeadingElements\.get\(heading\.id\)/, '章节按钮跳到正文里对应的标题节点');
+  assert.match(client, /data-skill-lang/, '语言切换按钮可被识别');
+
+  assert.match(styles, /\.skill-detail-body\s*\{[^}]*overflow:\s*auto/);
+  assert.match(styles, /\.skill-detail-toc\s*\{/);
+});
+
+test('skill detail renders markdown as inert text so raw HTML cannot execute', async (t) => {
+  const panel = await createPanel(t);
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const html = await (await fetch(new URL('/', panel.url))).text();
+
+  assert.doesNotMatch(client, /\.innerHTML\s*=/, '正文只能通过 DOM 节点写入');
+  assert.doesNotMatch(client, /insertAdjacentHTML|outerHTML|document\.write/);
+  const renderStart = client.indexOf('function renderMarkdown');
+  const renderBlock = client.slice(renderStart, client.indexOf('\nfunction ', renderStart + 10));
+  assert.match(renderBlock, /textContent/, 'Markdown 内容按文本写入');
+  assert.match(renderBlock, /renderInline/, '行内格式同样走受控渲染');
+
+  // 严格 CSP：页面自身不带内联脚本与内联样式，脚本只能来自本服务。
+  assert.doesNotMatch(html, /<script(?![^>]*src=)[^>]*>/i, '没有内联脚本');
+  assert.doesNotMatch(html, / on[a-z]+=/i, '没有内联事件处理器');
+  const served = await fetch(new URL('/', panel.url));
+  assert.match(served.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.doesNotMatch(served.headers.get('content-security-policy'), /unsafe-inline/);
+});
+
+test('skill detail never touches the workspace or the session', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'demo');
+  await mkdir(path.join(feature, 'issues'), { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Demo spec\n');
+
+  const panel = await createPanel(t, { sessionWorkingDirectory: root });
+  const before = await (await fetch(new URL('/api/session', panel.url))).json();
+  for (const name of ['implement', 'pr', 'teach']) {
+    for (const lang of ['zh', 'en']) {
+      const response = await fetch(new URL(`/api/skills/${name}/${lang}`, panel.url));
+      assert.equal(response.status, 200);
+      const detail = await response.json();
+      assert.ok(detail.body.length > 0);
+    }
+  }
+  const after = await (await fetch(new URL('/api/session', panel.url))).json();
+
+  assert.deepEqual(after, before, '读取技能详情不改变工作区快照');
+  assert.deepEqual((await readdir(feature)).sort(), ['issues', 'spec.md']);
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  assert.doesNotMatch(client, /joinSession|createSession|switchSession|sessionDraft|insertText/,
+    '详情视图不触碰会话');
 });

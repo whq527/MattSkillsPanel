@@ -292,6 +292,28 @@
       <ul id="skill-list" class="skill-list" aria-label="Matt 技能列表"></ul>
     </section>
 
+    <section id="skill-detail" class="skill-detail" hidden aria-labelledby="skill-detail-heading">
+      <div class="skill-detail-heading">
+        <div class="skill-detail-title">
+          <h2 id="skill-detail-heading" tabindex="-1">技能详情</h2>
+          <code id="skill-detail-command" class="skill-detail-command"></code>
+        </div>
+        <div class="skill-detail-controls">
+          <div id="skill-detail-lang" class="skill-detail-lang" role="group" aria-label="正文语言">
+            <button type="button" class="skill-lang-button" data-skill-lang="zh" aria-pressed="true">中文</button>
+            <button type="button" class="skill-lang-button" data-skill-lang="en" aria-pressed="false">英文原文</button>
+          </div>
+          <button type="button" id="close-skill-detail" class="secondary-button" aria-label="关闭技能详情并返回目录">返回目录</button>
+        </div>
+      </div>
+      <p id="skill-detail-error" class="skill-detail-error" role="alert"></p>
+      <div class="skill-detail-layout">
+        <nav id="skill-detail-toc" class="skill-detail-toc" aria-label="技能正文章节"></nav>
+        <div id="skill-detail-body" class="skill-detail-body markdown-body" tabindex="0"
+          aria-labelledby="skill-detail-heading"></div>
+      </div>
+    </section>
+
     <dialog id="panel-settings-dialog" class="path-dialog settings-dialog" aria-labelledby="panel-settings-heading">
       <div class="dialog-heading">
         <h2 id="panel-settings-heading">面板设置</h2>
