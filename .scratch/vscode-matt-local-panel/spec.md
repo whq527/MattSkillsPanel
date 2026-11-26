@@ -1,6 +1,6 @@
 <!-- DSH-TITLE: VS Code Matt 本地任务面板首版 -->
-<!-- DSH-STATUS: ready-for-agent -->
-Label: enhancement, ready-for-agent
+<!-- DSH-STATUS: closed -->
+Label: enhancement
 
 ## Problem Statement
 
@@ -134,4 +134,59 @@ Preserve the selected mode during refresh. Reset to `未完成` when the panel i
 **Out of scope:**
 - Editing card status or Markdown content through the filter.
 - Changing completion-progress semantics or unrelated tabs and card actions.
+
+### Copilot — 2026-11-26T04:54:24.628Z
+
+### 2026-11-26 收尾核验
+
+**核对口径：** 规格正文现有用户故事编号为 1–27、31–34（28–30 未列入正文）；规格没有统一 Given/When/Then，故按每张实施票判据、故事逐条证据及票 21 端到端验收记录核对，未把关闭状态当实现证据。用户本轮确认故事 16 缩减为“进度与父子关系只派生、只读查询，不提供写入”，已写回规格原处，与票 18 的已实施边界一致。没有其他用户故事按“不做/重复”削减；当前会话读写、创建或切换继续明确不支持，属于故事 24/27 的约束而非删减。
+
+**逐票证据：**
+- #10：`index.html`、`client.js` 的模板编辑/预览/保存路径；`tests/prompt-templates.test.mjs` 覆盖目录、校验、保存重载、版本重置及副作用边界。
+- #16：`markdown.mjs`、`server.mjs`、`client.js`；`tests/markdown-server.test.mjs` 的 Type 归属、合成未知父级、读取错误与安全根测试。
+- #17：`client.js`、`refresh-change.mjs`；`tests/refresh-change.test.mjs` 四态判定及 `tests/markdown-server.test.mjs` 内容指纹、刷新、删除/失效和读取失败用例。
+- #18：`mcp-server.mjs`、`tools.mjs`、`document.mjs`；`tests/markdown-tools.test.mjs` 覆盖创建、字段补丁、指纹拒绝、字节保真、冲突拒绝和评论追加。进度/父子关系写入已依本轮确认从规格移除，工具保持只读派生。
+- #19：`server.mjs`、`client.js`、`markdown.mjs`；`tests/markdown-server.test.mjs` 的类型终态、`wontfix`、未知/空进度、阻塞与预览一致性用例。
+- #20：`actions.mjs`、`action-templates.mjs`、`prompts.mjs`；`tests/actions.test.mjs` 覆盖动作阶梯、门禁、路径参数、占位符和复制结果；票 20 验收记录含 Canvas 复制核验。
+- #21：票 21 的 2026-11-26 验收记录核对了真实 Canvas 工作区的解析、筛选、刷新及提示词/文件操作，并记录磁盘与面板一致性。
+- #22：`mcp-server.mjs`、`tools.mjs`；`tests/markdown-tools.test.mjs` 的 MCP initialize、tools/list、tools/call 与 stdio server 用例。
+- #23：`card-filter.mjs`、`client.js`；`tests/card-filter.test.mjs` 六项覆盖终态、父子上下文、空结果、计数、Type/Label 组合和阻塞依赖。Type/Label/被阻塞药丸及直接未完成阻塞票上下文按用户此前明确要求实现。
+- #24：`actions.mjs`、`action-templates.mjs`、`prompts.mjs`；`tests/prompt-templates.test.mjs` 覆盖初始快照说明与模板标识保护，`tests/actions.test.mjs` 保留动作正文断言。
+
+**用户故事逐条证据：**
+1. 当前根工作区加载：`server.mjs`；`markdown-server.test.mjs` 的安全 `.scratch` 自动加载用例；票 21 Canvas 验收。
+2. 识别规格/地图/票据类型：`markdown.mjs`；扫描 Type 归属测试。
+3. 卡片显示类型、标题、状态且不放正文摘要：`client.js` 的 `createCard`；票 16/21 Canvas 验收记录。
+4. 父级下钻所属票据：`server.mjs` 的 `childIds`；扫描归属测试。
+5. 完整 Markdown 预览：`server.mjs` `/api/read`、`client.js` 预览；票 16/21 验收记录。
+6. 返回并保留导航：`client.js` 的窄画布返回路径；票 17 的 Canvas 验收记录。
+7. 状态、认领、阻塞分开呈现：`client.js` 卡片事实区；`markdown-server.test.mjs` 的阻塞/预览一致性用例。
+8. 未知进度不显示为 0：`server.mjs`；父级空集合与未知集合区分测试。
+9. 父级按全部子票汇总：`server.mjs`；各类型进度及 `wontfix` 测试。
+10. 异常对象显示路径与原因：`markdown.mjs` findings、`client.js`；缺失/未知/冲突 Type 扫描用例。
+11. 异常对象可预览但不安全写入拒绝：`server.mjs`、`tools.mjs`；`markdown-tools.test.mjs` 格式冲突拒绝用例。
+12. 空项目显示约定目录说明：`client.js` 的空列表状态分支。
+13. 空项目与读取失败区分：`client.js` 错误状态、`server.mjs`；`markdown-server.test.mjs` unreadable `.scratch` 用例。
+14. Agent 创建规格和任务票：`tools.mjs`；`markdown-tools.test.mjs` 创建四种对象用例。
+15. Agent 查询对象：`tools.mjs` 共用解析结果；`markdown-tools.test.mjs` list 摘要及 get 指纹用例。
+16. 用户确认缩减后可修改字段/状态/阻塞并查询派生进度/父子关系：`tools.mjs` 写入字段白名单、`server.mjs` 派生结果；`markdown-tools.test.mjs` 工具 schema 与只读边界用例。
+17. 追加评论不重排既有正文：`tools.mjs`；`markdown-tools.test.mjs` 评论追加用例。
+18. 回执反映实际保存/拒绝结果：`tools.mjs`；`markdown-tools.test.mjs` 写后回读、拒绝及部分结果用例。
+19. 写前重读并校验：`tools.mjs`；`markdown-tools.test.mjs` expectedDigest 匹配/不匹配用例。
+20. 非标准文件不静默迁移：`document.mjs`、`markdown.mjs`、`tools.mjs`；格式冲突和字节保真测试。
+21. 提示词只带对象路径及必要参数：`actions.mjs`；`tests/actions.test.mjs` 路径和无未展开占位符用例。
+22. 不适用动作说明原因：`actions.mjs`、`client.js`；`tests/actions.test.mjs` 完成态/部分识别禁用用例。
+23. 独立快捷动作：`actions.mjs`、`client.js`；`tests/actions.test.mjs` shortcut actions 用例。
+24. 会话能力未验证时显示不支持且不操作会话：`actions.mjs`、`client.js`；票 20/21 的不支持边界记录。
+25. 只有明确点击才复制：`client.js` clipboard click handler；`markdown-server.test.mjs` copy-only 控件用例及票 20 Canvas 记录。
+26. 区分复制成功、失败和不支持：`client.js` 结果提示分支、`actions.mjs` unavailable reason；`tests/actions.test.mjs` 结果用例。
+27. 不自动发送：`client.js` 仅执行用户触发的剪贴板写入；票 20 的会话边界验收记录。
+31. 写入/编辑后刷新：`server.mjs`、`client.js`；`refresh-change.test.mjs` 及票 21 端到端记录。
+32. 移动/删除后不展示陈旧内容：`server.mjs`、`client.js`；`markdown-server.test.mjs` deleted object invalidation 用例。
+33. 会话后核对磁盘与面板：票 21 的真实 Canvas 端到端验收记录及本次全量测试。
+34. 三档生命周期筛选：`card-filter.mjs`、`client.js`；`tests/card-filter.test.mjs` 六项筛选规则用例，另含用户确认的 Type/Label/阻塞筛选。
+
+**交付与检查：** 后端由 `docs/agents/workspace.yaml` 确认为 `markdown`；仓库 `E:\ai\MattSkills` 未配置 remote，因此无 PR/MR，按直接交付规则落在本地长期分支 `master`。检查运行于该分支提交 `e318fb208b4a04c5e420342cf83953c7d2c7e514`：`$tests = Get-ChildItem -LiteralPath '.github\extensions\matt-local-panel\tests' -Filter '*.test.mjs' | ForEach-Object { $_.FullName }; node --test $tests` → 133 tests，132 pass、1 skip、0 fail；唯一跳过为 Windows ACL 行为不由 POSIX mode bits 表示。对 10 个改动 JS/MJS 源与测试逐个运行 `node --check` 全通过，`git diff --check` 通过。检查与该提交代码树一致；提交后只有规格/票据文档改动。
+
+**遗留处置：** 用户已确认故事 16 的范围缩减并写回规格；#16/#17 的过期 `ready-for-agent` 标签已移除，状态为 `done`。`git branch -vv` 仅有 `master`，`git worktree list` 仅有 `E:\ai\MattSkills`，无未提交产品改动、临时工作树或未合并分支独有提交；无 remote，故未推送。已用 `matt-issue_list` 回读 10 张实施票 #10、#16–#24 均为 `done`。本会话未注册 `deck_issue_report`，故在此列明已核对票号。
 
