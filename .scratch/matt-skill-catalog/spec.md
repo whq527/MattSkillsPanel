@@ -1,7 +1,7 @@
 # 面板内浏览 Matt 技能目录与双语详情
 
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: closed
+Label: enhancement
 ## Problem Statement
 
 面板目前没有浏览 Matt Pocock 技能集的入口。用户需要离开面板去查找技能说明，难以快速比较 27 个相关技能的用途，也无法在查看完整说明后直接取得对应的斜杠指令。
@@ -65,3 +65,59 @@ Label: enhancement, ready-for-agent
 参考项目的 27 项目录和技能详情视图作为功能范围及交互先例；本地安装技能文件作为英文原文的当前快照来源。中文译文需要与该快照逐项对应，但无需新增自动翻译或持续同步机制。规格只描述技能浏览与复制指令，不授权实际执行技能或操作会话。
 
 已拆成 2 张实施 issue（#01、#02）。
+
+## Comments
+
+### Copilot — 2026-11-26T15:46:35.089Z
+
+两张实施票均已收口：#01 建立本地技能目录并复制斜杠命令、#02 浏览技能的双语完整说明，状态均为 done。可以回到规格详情点「完成」做收口核对。执行 commit：39b2cf3；全量测试 164 项中 162 通过、1 跳过，唯一失败为改动前即存在的 setup prompt 基线失败，与本规格无关。遗留：Canvas 内的布局、正文独立滚动与键盘焦点需人工核对。
+
+### Copilot — 2026-11-26T15:58:03.822Z
+
+AI 助手复核后的收尾评论。复核人可按此逐项重验。
+
+## 交付
+- 分支 master（仓库无远端，以本地长期分支为交付，未推送）；HEAD = 5f70692，即下文检查所跑的那棵树。
+- 本规格共两个实现提交：39b2cf3（feat: 增加技能详情的中英双语完整说明，含 #01 与 #02）、5f70692（test: 对齐 setup 提示词的票据工具期望，处置遗留的测试期望）。
+
+## 逐票核对
+- #01 建立本地技能目录并复制斜杠命令（done）
+  - 目录数据：skills/index.json（27 项）。加载器 skills.mjs::loadSkillCatalog 校验名称格式、去重、缺短说明即报错。
+  - 接口：server.mjs 的 /api/skills 只读返回 {skills}，skillDirectory 可注入。
+  - 测试：tests/markdown-server.test.mjs:1014 'serves the bundled Matt skill catalog without a selected workspace'（27 项、字段集合、命令形状、中文短说明、不含 find-skills）；:1069 'reports a missing skill catalog instead of an empty or invented list'；:1095 'browsing the skill catalog leaves the workspace scan and .scratch untouched'。
+- #02 浏览技能的双语完整说明（done）
+  - 数据：skills/en/<name>.md 与 skills/zh/<name>.md 各 27 份，保留 frontmatter 作为可逐字核对的原文快照。
+  - 加载：skills.mjs::loadSkillBody / headingsFrom / stripFrontmatter / isSkillLanguage；缺失或空正文时抛出含「没有以另一种语言代替」的错误。
+  - 接口：server.mjs 新增 GET /api/skills/<name>/<lang>，返回 {name, command, lang, body, headings}；未知技能、不支持语言、路径穿越统一 404。
+  - 测试：markdown-server.test.mjs:1114 'serves a complete bilingual body for all 27 skills'（逐项校验非空、已剥离 frontmatter、英文无 CJK、中文含 CJK、中英章节数一致、锚点唯一）；:1152 'reports a missing language body instead of substituting the other language'（缺失 zh 时 404、error 含技能名/中文/读取失败、不返回 body）；:1176 'rejects unknown skill names and unsupported languages'；:1191 'the skill detail exposes close, language toggle and section navigation'；:1234 'skill detail renders markdown as inert text so raw HTML cannot execute'；:1254 'skill detail never touches the workspace or the session'。
+  - 渲染与数据一致性：tests/skills.test.mjs（10 项，含 'keeps every code block identical between the Chinese and English bodies'、'server and renderer agree on every bundled heading line'）；tests/skill-detail-render.test.mjs（3 项，用最小 DOM 垫片渲染全部 54 份真实正文并核对锚点，并验证原始 HTML 只作文本）。
+
+## 逐条用户故事证据（以实施票判据之和为口径）
+1. 工具栏刷新区行末的“技能”入口 → index.html #skills 位于 id="refresh-workspace" 之后、行内无其他按钮；测试 markdown-server.test.mjs:1030 断言位置与 aria-label。
+2. 无可选目录也能打开目录 → 测试 :1014 不传入 sessionWorkingDirectory 仍 200 返回 27 项。
+3. 仅含 27 个 Matt 技能 → 同上测试的 deepEqual 名称集合与 'user-installed skills stay out' 断言。
+4. 每行显示斜杠命令 → client.js::renderSkillList 渲染 skill.command；:1030 验证复制载荷严格为 /skill-name。
+5. 每行中文短说明 → skills/index.json 逐项 summary；:1014 断言含 CJK 且长度≤60。
+6. “加载”只复制 /skill-name → client.js::copySkillCommand 调用 writeClipboard(skill.command)；:1030 逐段断言 copyBlock 不含 detail/summary/markdown。
+7. 复制成败明确反馈 → copySkillCommand 的 setNotice 两条分支（成功/失败）。
+8. 加载不执行技能、不改会话、不自动发送 → markdown-server.test.mjs 断言 client 不含 joinSession/createSession/switchSession/sessionDraft/insertText（:1030 与 :1254）。
+9. “详情”查看完整说明 → 列表新增“详情”按钮（client.js:359，独立于“加载”），openSkillDetail 请求全文；:1191 断言两者分立。
+10. 目录内章节跳转 → renderSkillDetailToc + renderSkillDetailBody 建立 heading 锚点映射；:1191 断言 skillHeadingElements.get(heading.id)。
+11. 完整中文译文 → skills/zh 27 份全文，非短说明；:1114 验证中文含 CJK 且与英文章节数一致。
+12. 切换中文/英文原文 → index.html #skill-detail-lang 两个按钮 + client.js::setSkillDetailLanguage；:1191 断言。
+13. 切换后仍为同一技能 → loadSkillDetailLanguage 只展开 activeSkillDetail 的 lang 字段，不换 name；:1191 显式断言不含 name 变更。
+14. 关闭返回原位置 → openSkillDetail 记录 skillList.scrollTop，closeSkillDetail 恢复并将焦点交回触发按钮；:1191 断言两处。
+15. 正文独立滚动 → .skill-detail-body 设 overflow:auto；:1191 断言样式；#skill-detail-body 带 tabindex="0" 可键盘聚焦。
+16. 缺失/不可读时明确报错 → 服务端 404 + 客户端 skillDetailError role="alert" 写入失败原因并说明不会替代；:1152 覆盖。
+17. 键盘与可访问名称 → 语言组 role="group" aria-label、按钮 aria-pressed；关闭按钮 aria-label「关闭技能详情并返回目录」；标题 tabindex="-1"；:1191 断言。
+18. 不触碰工作区 .scratch → :1254 对比前后 /api/session 完全相等，且 .scratch 目录文件列表不变。
+
+## 检查命令与结果（在 5f70692 上本次会话内执行）
+- cd .github/extensions/matt-local-panel && node --test tests/*.test.mjs
+- 结果：tests 164 / pass 163 / fail 0 / skipped 1（跳过项为 Windows ACL 无法用 POSIX mode 位表达的权限用例）。
+
+## 遗留处置
+- 原“改动前即失败”的 setup prompt 用例：经核，内置提示词正文 prompt-templates.defaults.json 已统一为 matt-issue_* 工具，测试期望仍停在 deck 工具。用户明确要求统一到 matt 工具，故更新测试期望，已在 5f70692 提交，全套恢复 0 失败。不新建承接票。
+- Canvas 内的布局、正文独立滚动与键盘焦点仍需人工在画布中目视确认；无头环境无法覆盖视觉。本项作为人工验收建议记录，不再阻塞关闭（实现与契约层断言已覆盖）。
+- 工作区无其他未提交改动、无 stash、无临时分支、无临时文件。
+
