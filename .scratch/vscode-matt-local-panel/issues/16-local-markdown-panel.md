@@ -3,7 +3,7 @@
 Type: task
 Status: done
 Resolved: 2026-11-21T18:36:30.105+08:00
-Label: ready-for-agent, enhancement
+Label: enhancement
 
 **What to build:** 用户能在 VS Code Canvas 面板中浏览本地 Matt 规格与探索地图，识别各类对象及异常，查看空项目说明，并预览对象的 Markdown 内容。
 

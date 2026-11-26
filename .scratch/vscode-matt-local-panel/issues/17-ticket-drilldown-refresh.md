@@ -3,7 +3,7 @@
 Type: task
 Status: done
 Resolved: 2026-11-22T10:19:49+08:00
-Label: ready-for-agent, enhancement
+Label: enhancement
 Blocked by: 16
 
 **What to build:** 用户能从规格或探索地图查看其所属任务票，预览后返回并保留导航位置；本地文件变化后，面板反映最新内容或明确标记对象不可用。
