@@ -941,6 +941,32 @@ test('toolbar keeps shortcuts on row two and uses labelled icons in narrow view'
   assert.match(narrowStyles, /\.toolbar-primary-row \.toolbar-button \{\s*flex:\s*none;/);
 });
 
+test('session probe warns before use and exposes a named, read-only result flow', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+  const probeButton = /<button\b(?=[^>]*id="session-probe")(?=[^>]*aria-describedby="session-probe-warning")(?=[^>]*title="[^"]*真实新建一次性会话[^"]*")[^>]*>/.exec(html)?.[0];
+
+  assert.ok(probeButton);
+  assert.match(probeButton, /aria-label="[^"]*实验性/);
+  assert.match(html, /id="session-probe-warning"[^>]*>[^<]*可能真实新建一次性会话/);
+  assert.match(html, /<pre id="session-probe-text"[^>]*>[^<]*<\/pre>/);
+  assert.doesNotMatch(html, /MattSkills 会话探测测试文本/);
+  assert.match(html, /id="session-probe-result"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-labelledby="session-probe-result-label"/);
+  assert.doesNotMatch(html, /只读面板：不会创建、切换/);
+  assert.match(client, /getJson\('\/api\/session-probe'\)/);
+  assert.match(client, /sessionProbeText\.textContent = .*probeText/);
+  assert.match(client, /postJson\('\/api\/session-probe', \{\}\)/);
+  assert.match(client, /sessionProbeButton\.disabled = true/);
+  assert.match(client, /sessionProbeButton\.disabled = false/);
+  assert.match(client, /sessionProbeResult\.textContent = '正在探测…'/);
+  assert.match(client, /sessionProbeResult\.setAttribute\('aria-busy', 'true'\)/);
+  assert.match(client, /sessionProbeResult\.setAttribute\('aria-busy', 'false'\)/);
+  assert.match(client, /sessionProbeResult\.textContent = .*conclusion/);
+  assert.match(styles, /@media \(max-width: 520px\)[\s\S]*?\.toolbar-primary-row \{\s*flex-wrap:\s*wrap;/);
+});
+
 test('settings expose persistent overall, card-title and card-label font sizes', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
@@ -1027,7 +1053,79 @@ test('serves the bundled Matt skill catalog without a selected workspace', async
   assert.ok(!body.skills.some((skill) => skill.name === 'find-skills'), 'user-installed skills stay out');
 });
 
-test('the skills entry sits at the end of the refresh toolbar row and copies only slash commands', async (t) => {
+test('session probe reports an unsupported capability without requiring a workspace', async (t) => {
+  const panel = await createPanel(t);
+  const before = await (await fetch(new URL('/api/session', panel.url))).json();
+  assert.equal(before.root, null);
+
+  const textResponse = await fetch(new URL('/api/session-probe', panel.url));
+  assert.equal(textResponse.status, 200);
+  const { probeText } = await textResponse.json();
+  assert.equal(typeof probeText, 'string');
+  assert.match(probeText, /^MattSkills 会话探测/);
+
+  const response = await postPanelApi(panel, '/api/session-probe');
+  assert.equal(response.status, 200);
+  const report = await response.json();
+  assert.equal(report.capability, 'unsupported');
+  assert.equal(report.probeText, probeText);
+  assert.deepEqual(report.stages, [
+    { name: '创建一次性会话', status: '不支持' },
+    { name: '投递探测文本', status: '未执行' },
+  ]);
+  assert.match(report.conclusion, /宿主不支持/);
+  assert.doesNotMatch(report.conclusion, /已预填|已填入|已插入输入框|已发送/);
+
+  const after = await (await fetch(new URL('/api/session', panel.url))).json();
+  assert.deepEqual(after, before);
+});
+
+test('session probe POST retains origin, JSON content-type and body-size checks', async (t) => {
+  const panel = await createPanel(t);
+  const origin = new URL(panel.url).origin;
+  const wrongOrigin = await fetch(new URL('/api/session-probe', panel.url), {
+    method: 'POST',
+    headers: { origin: 'http://example.test', 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(wrongOrigin.status, 403);
+
+  const wrongContentType = await fetch(new URL('/api/session-probe', panel.url), {
+    method: 'POST',
+    headers: { origin, 'content-type': 'text/plain' },
+    body: '{}',
+  });
+  assert.equal(wrongContentType.status, 415);
+
+  const oversized = await fetch(new URL('/api/session-probe', panel.url), {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ payload: 'x'.repeat(16 * 1024) }),
+  });
+  assert.equal(oversized.status, 413);
+});
+
+test('session probe leaves the selected workspace snapshot and Markdown untouched', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'probe-check');
+  await mkdir(path.join(feature, 'issues'), { recursive: true });
+  const spec = path.join(feature, 'spec.md');
+  await writeFile(spec, '# Probe check\nStatus: ready-for-agent\n');
+  const panel = await createPanel(t, { sessionWorkingDirectory: root });
+  const before = await (await fetch(new URL('/api/session', panel.url))).json();
+  const beforeContent = await readFile(spec, 'utf8');
+
+  await fetch(new URL('/api/session-probe', panel.url));
+  const response = await postPanelApi(panel, '/api/session-probe');
+  assert.equal(response.status, 200);
+
+  const after = await (await fetch(new URL('/api/session', panel.url))).json();
+  assert.deepEqual(after, before);
+  assert.equal(await readFile(spec, 'utf8'), beforeContent);
+  assert.deepEqual((await readdir(feature)).sort(), ['issues', 'spec.md']);
+});
+
+test('the session probe follows the skills entry at the end of the toolbar row', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
@@ -1039,8 +1137,10 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   const skillsPosition = primaryRow.indexOf('id="skills"');
   assert.ok(skillsPosition > primaryRow.indexOf('id="refresh-workspace"'), '技能入口在刷新之后');
   assert.ok(skillsPosition > primaryRow.indexOf('id="panel-settings"'), '技能入口是刷新行末尾');
-  assert.ok(!primaryRow.slice(skillsPosition + 'id="skills"'.length).includes('<button'), '技能入口之后没有其他工具栏按钮');
   assert.match(primaryRow, /id="skills"[^>]*aria-label="技能"/);
+  const probePosition = primaryRow.indexOf('id="session-probe"');
+  assert.ok(probePosition > skillsPosition, '会话探测位于工具栏行末尾');
+  assert.ok(!primaryRow.slice(probePosition + 'id="session-probe"'.length).includes('<button'), '探测入口是工具栏行末尾按钮');
 
   assert.match(html, /<section id="skill-view"[^>]*hidden[^>]*aria-labelledby="skill-heading"/);
   assert.match(html, /id="skill-list"/);

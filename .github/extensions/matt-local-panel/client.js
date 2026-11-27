@@ -10,6 +10,9 @@ const directoryMenu = document.getElementById('directory-menu');
 const manualRootButton = document.getElementById('manual-root');
 const initializeButton = document.getElementById('initialize-project');
 const refreshButton = document.getElementById('refresh-workspace');
+const sessionProbeButton = document.getElementById('session-probe');
+const sessionProbeText = document.getElementById('session-probe-text');
+const sessionProbeResult = document.getElementById('session-probe-result');
 const promptTemplatesButton = document.getElementById('prompt-templates');
 const skillsButton = document.getElementById('skills');
 const skillView = document.getElementById('skill-view');
@@ -315,6 +318,48 @@ async function getJson(endpoint) {
   }
   if (!response.ok) throw new Error(result.error || `本地面板请求失败（${response.status}）。`);
   return result;
+}
+
+let sessionProbeBusy = false;
+
+async function loadSessionProbeText() {
+  try {
+    const result = await getJson('/api/session-probe');
+    if (typeof result.probeText !== 'string' || !result.probeText.trim()) {
+      throw new Error('面板未提供固定探测文本。');
+    }
+    sessionProbeText.textContent = result.probeText;
+    sessionProbeButton.disabled = false;
+  } catch (error) {
+    sessionProbeText.textContent = '探测文本加载失败。';
+    sessionProbeResult.textContent = `无法读取固定探测文本：${error.message}`;
+    sessionProbeResult.classList.add('is-error');
+  }
+}
+
+async function runSessionProbe() {
+  if (sessionProbeBusy || sessionProbeButton.disabled) return;
+  sessionProbeBusy = true;
+  sessionProbeButton.disabled = true;
+  sessionProbeResult.setAttribute('aria-busy', 'true');
+  sessionProbeResult.classList.remove('is-error');
+  sessionProbeResult.textContent = '正在探测…';
+
+  try {
+    const report = await postJson('/api/session-probe', {});
+    if (report.probeText !== sessionProbeText.textContent) {
+      throw new Error('显示的探测文本与服务端报告不一致。');
+    }
+    const stages = report.stages.map(({ name, status }) => `${name}：${status}`).join('；');
+    sessionProbeResult.textContent = `${report.conclusion} ${stages}`;
+  } catch (error) {
+    sessionProbeResult.textContent = `探测失败：${error.message}`;
+    sessionProbeResult.classList.add('is-error');
+  } finally {
+    sessionProbeBusy = false;
+    sessionProbeButton.disabled = false;
+    sessionProbeResult.setAttribute('aria-busy', 'false');
+  }
 }
 
 async function refreshPromptConfiguration() {
@@ -1729,6 +1774,7 @@ initializeButton.addEventListener('click', () => {
   void copyPrompt('setupRun', '初始化');
 });
 refreshButton.addEventListener('click', () => void refreshWorkspace());
+sessionProbeButton.addEventListener('click', () => void runSessionProbe());
 promptTemplatesButton.addEventListener('click', () => void openPromptTemplateEditor());
 skillsButton.addEventListener('click', () => void openSkillView());
 closeSkillViewButton.addEventListener('click', () => closeSkillView());
@@ -1939,3 +1985,4 @@ async function restoreSessionState() {
 }
 
 void restoreSessionState();
+void loadSessionProbeText();

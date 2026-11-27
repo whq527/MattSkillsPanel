@@ -11,6 +11,7 @@ import {
   previewPromptTemplate, savePromptTemplate, validatePromptTemplate,
 } from './prompt-templates.mjs';
 import { loadSkillCatalog, loadSkillBody } from './skills.mjs';
+import { createUnsupportedSessionProbeReport, SESSION_PROBE_TEXT } from './session-probe.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -707,6 +708,9 @@ export async function createPanelServer({
           throw new RequestError(404, error instanceof Error ? error.message : String(error));
         }
       }
+      if (url.pathname === '/api/session-probe') {
+        return jsonResponse(response, 200, { probeText: SESSION_PROBE_TEXT }, origin);
+      }
       if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);
       if (url.pathname === '/api/prompt-template-config') {
         await reloadPromptConfiguration();
@@ -738,6 +742,10 @@ export async function createPanelServer({
       throw new RequestError(403, '拒绝非同源页面读取本地文件。');
     }
     const body = await readJsonBody(request);
+
+    if (url.pathname === '/api/session-probe') {
+      return jsonResponse(response, 200, createUnsupportedSessionProbeReport(), origin);
+    }
 
     if (url.pathname === '/api/prompt-templates/preview') {
       if (typeof body.id !== 'string' || typeof body.text !== 'string') {

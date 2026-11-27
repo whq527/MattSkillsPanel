@@ -88,6 +88,37 @@ button {
   margin-bottom: 4px;
   border-bottom: 1px solid var(--line);
 }
+.session-probe-panel {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid var(--warning-line);
+  border-radius: var(--radius-md);
+  background: var(--warning-bg);
+}
+.session-probe-panel h2 { margin: 0; font-size: .95rem; }
+.session-probe-panel p { margin: 0; }
+#session-probe-text {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#session-probe-result {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--info);
+  color: var(--ink);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+#session-probe-result[aria-busy="true"] { border-left-color: var(--warning); }
+#session-probe-result.is-error { border-left-color: var(--danger); color: var(--danger); }
 .toolbar-row {
   display: flex;
   align-items: center;
@@ -1126,6 +1157,7 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
 @media (max-width: 520px) {
   .shell { padding: 14px 10px 24px; }
   .toolbar-row { gap: 6px; }
+  .toolbar-primary-row { flex-wrap: wrap; }
   .toolbar-primary-row .directory-control { flex: 1 1 150px; }
   .toolbar-primary-row .toolbar-button { flex: none; }
   .toolbar-button { flex: 1 1 auto; }
