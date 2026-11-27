@@ -63,6 +63,16 @@
         </button>
       </div>
 
+          <form id="card-search" class="card-search" role="search" aria-label="检索卡片">
+            <input type="search" id="card-search-input" class="card-search-input" autocomplete="off" spellcheck="false"
+              aria-label="检索词：筛选模式匹配票号或标题，搜索模式匹配正文" placeholder="检索票号或标题">
+            <div id="card-search-modes" class="card-search-modes" role="group" aria-label="检索模式">
+              <button type="button" class="card-search-mode" data-search-mode="filter" aria-pressed="true">筛选</button>
+              <button type="button" class="card-search-mode" data-search-mode="search" aria-pressed="false">搜索</button>
+            </div>
+            <button type="button" id="card-search-clear" class="card-search-clear" aria-label="清空检索内容" hidden>×</button>
+          </form>
+
       <div class="toolbar-row toolbar-shortcuts-row" role="group" aria-label="快捷操作">
         <button type="button" id="new-requirement" class="toolbar-button requirement-button"
           aria-haspopup="dialog" aria-expanded="false" aria-controls="entry-chooser">
@@ -207,9 +217,11 @@
           <div class="panel-heading">
             <h2 id="list-heading">本地对象</h2>
             <p id="list-summary"></p>
-            <div id="card-filter-controls" class="card-filter-controls" role="group" aria-label="卡片筛选"></div>
           </div>
-          <div id="object-list" class="object-list" tabindex="-1"></div>
+          <div class="list-scroll" tabindex="-1">
+            <div id="card-filter-controls" class="card-filter-controls" role="group" aria-label="卡片筛选"></div>
+            <div id="object-list" class="object-list" tabindex="-1"></div>
+          </div>
         </section>
         <section class="preview-panel" aria-labelledby="preview-heading">
           <div class="panel-heading preview-panel-heading">

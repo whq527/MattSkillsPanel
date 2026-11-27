@@ -1035,12 +1035,18 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
 
   const primaryStart = html.indexOf('<div class="toolbar-row toolbar-primary-row">');
   const shortcutsStart = html.indexOf('<div class="toolbar-row toolbar-shortcuts-row"');
-  const primaryRow = html.slice(primaryStart, shortcutsStart);
+  // 检索入口单独占一行，刷新行的范围到它为止。
+  const searchStart = html.indexOf('<form id="card-search"');
+  const primaryRow = html.slice(primaryStart, searchStart);
   const skillsPosition = primaryRow.indexOf('id="skills"');
   assert.ok(skillsPosition > primaryRow.indexOf('id="refresh-workspace"'), '技能入口在刷新之后');
   assert.ok(skillsPosition > primaryRow.indexOf('id="panel-settings"'), '技能入口是刷新行末尾');
   assert.ok(!primaryRow.slice(skillsPosition + 'id="skills"'.length).includes('<button'), '技能入口之后没有其他工具栏按钮');
   assert.match(primaryRow, /id="skills"[^>]*aria-label="技能"/);
+
+  // 检索入口在刷新行之外的独立一行，不打断「刷新行以技能收尾」这条既有结论。
+  assert.ok(searchStart > primaryStart, '检索入口在刷新行之后');
+  assert.ok(!primaryRow.includes('id="card-search"'), '检索入口不在刷新行内');
 
   assert.match(html, /<section id="skill-view"[^>]*hidden[^>]*aria-labelledby="skill-heading"/);
   assert.match(html, /id="skill-list"/);

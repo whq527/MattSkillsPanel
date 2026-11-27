@@ -48,9 +48,19 @@ const notice = document.getElementById('notice');
 const workspaceView = document.getElementById('workspace-view');
 const snapshotStale = document.getElementById('snapshot-stale');
 const objectList = document.getElementById('object-list');
+// 宽版面把药丸与卡片收进同一个滚动容器；窄版面它不滚动，整页滚动照旧。
+const listScroll = document.querySelector('.list-scroll');
+const listScrollTop = () => (listScroll ? listScroll.scrollTop : objectList.scrollTop);
+const setListScrollTop = (value) => {
+  if (listScroll) listScroll.scrollTop = value;
+  objectList.scrollTop = value;
+};
 const readErrors = document.getElementById('read-errors');
 const listSummary = document.getElementById('list-summary');
 const cardFilterControls = document.getElementById('card-filter-controls');
+const cardSearchInput = document.getElementById('card-search-input');
+const cardSearchModes = document.getElementById('card-search-modes');
+const cardSearchClear = document.getElementById('card-search-clear');
 const preview = document.getElementById('preview');
 const previewActions = document.getElementById('preview-actions');
 const columns = document.querySelector('.columns');
@@ -103,6 +113,8 @@ const FONT_SIZE_PREFERENCES = [
 ];
 let snapshot = null;
 let cardFilters = { status: 'unfinished', types: [], labels: [] };
+// 检索词与模式随刷新保留，寿命与折叠状态一致；重新打开面板、手动确认目录、切换工作区时清空回到筛选。
+let cardSearch = { text: '', mode: 'filter' };
 let promptConfiguration = null;
 let promptCatalog = [];
 let selectedPromptTemplate = null;
@@ -144,7 +156,7 @@ function returnToList() {
     .find((button) => button.dataset.objectId === selectedId);
   if (selectedButton && !selectedButton.closest('[hidden]')) selectedButton.focus({ preventScroll: true });
   else objectList.focus({ preventScroll: true });
-  objectList.scrollTop = savedListScrollTop;
+  setListScrollTop(savedListScrollTop);
   if (isNarrowCanvas()) window.scrollTo(0, savedWindowScrollY);
 }
 
@@ -784,18 +796,40 @@ function renderCardFilterControls(view) {
   }
 }
 
+function syncSearchResetButton() {
+  cardSearchClear.hidden = cardSearch.text === '';
+}
+
+function updateSearchModeButtons() {
+  for (const button of cardSearchModes.querySelectorAll('[data-search-mode]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.searchMode === cardSearch.mode));
+  }
+}
+
+function resetCardSearch() {
+  if (cardSearch.text === '' && cardSearch.mode === 'filter') return false;
+  cardSearch = { text: '', mode: 'filter' };
+  cardSearchInput.value = '';
+  updateSearchModeButtons();
+  syncSearchResetButton();
+  return true;
+}
+
 function renderList() {
-  const scrollTop = objectList.scrollTop;
+  const scrollTop = listScrollTop();
   const pageScrollTop = window.scrollY;
   objectList.replaceChildren();
   if (!snapshot) {
     cardFilterControls.replaceChildren();
-    objectList.scrollTop = scrollTop;
+    syncSearchResetButton();
+    setListScrollTop(scrollTop);
     window.scrollTo(0, pageScrollTop);
     return;
   }
 
-  const view = deriveCardFilterView(snapshot, cardFilters);
+  const view = cardSearch.mode === 'filter'
+    ? deriveCardFilterView(snapshot, { ...cardFilters, text: cardSearch.text })
+    : deriveCardFilterView(snapshot, cardFilters);
   renderCardFilterControls(view);
   for (const [groupIndex, { parent, showParent, children }] of view.groups.entries()) {
     const collapsed = collapsedParents.has(parent.id);
@@ -860,7 +894,8 @@ function renderList() {
 
   listSummary.textContent = `显示 ${view.visibleCount} / 共 ${view.totalCount} 张卡片`
     + (snapshot.errors.length ? ` · ${snapshot.errors.length} 项读取错误` : '');
-  objectList.scrollTop = scrollTop;
+  syncSearchResetButton();
+  setListScrollTop(scrollTop);
   window.scrollTo(0, pageScrollTop);
 }
 
@@ -1172,7 +1207,7 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
   selectedPreviewRecord = nextRecord;
   renderList();
   if (enterPreview) {
-    savedListScrollTop = objectList.scrollTop;
+    savedListScrollTop = listScrollTop();
     savedWindowScrollY = window.scrollY;
     narrowPreviewOpen = true;
     updateResponsiveView();
@@ -1681,6 +1716,9 @@ rootForm.addEventListener('submit', (event) => {
   selectedPreviewRecord = null;
   narrowPreviewOpen = false;
   cardFilters = { status: 'unfinished', types: [], labels: [] };
+  cardSearch = { text: '', mode: 'filter' };
+  cardSearchInput.value = '';
+  updateSearchModeButtons();
   savedListScrollTop = 0;
   savedWindowScrollY = 0;
   updateResponsiveView();
@@ -1719,6 +1757,8 @@ rootForm.addEventListener('submit', (event) => {
 returnToListButton.addEventListener('click', returnToList);
 window.addEventListener('resize', updateResponsiveView);
 restoreFontSizePreference();
+updateSearchModeButtons();
+syncSearchResetButton();
 updateResponsiveView();
 
 directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
@@ -1871,18 +1911,49 @@ objectList.addEventListener('click', (event) => {
     const parentId = collapseButton.dataset.collapseParent;
     if (collapsedParents.has(parentId)) collapsedParents.delete(parentId);
     else collapsedParents.add(parentId);
-    const scrollTop = objectList.scrollTop;
+    const scrollTop = listScrollTop();
     renderList();
     const focusedButton = [...objectList.querySelectorAll('[data-collapse-parent]')]
       .find((button) => button.dataset.collapseParent === parentId);
     focusedButton?.focus({ preventScroll: true });
-    objectList.scrollTop = scrollTop;
+    setListScrollTop(scrollTop);
     return;
   }
 
   const button = event.target.closest('[data-object-id]');
   if (!button || !objectList.contains(button) || button.disabled) return;
   void loadPreview(button.dataset.objectId);
+});
+
+// 输入变化立即生效：筛选只看本地快照，同步重渲染；搜索模式在本票里只切换模式、不改命中。
+cardSearchInput.addEventListener('input', () => {
+  cardSearch.text = cardSearchInput.value;
+  syncSearchResetButton();
+  renderList();
+});
+
+cardSearchInput.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || cardSearch.text === '') return;
+  event.preventDefault();
+  event.stopPropagation();
+  resetCardSearch();
+  renderList();
+});
+
+cardSearchClear.addEventListener('click', () => {
+  resetCardSearch();
+  cardSearchInput.focus({ preventScroll: true });
+  renderList();
+});
+
+cardSearchModes.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-search-mode]');
+  if (!button || !cardSearchModes.contains(button)) return;
+  const nextMode = button.dataset.searchMode === 'search' ? 'search' : 'filter';
+  if (nextMode === cardSearch.mode) return;
+  cardSearch.mode = nextMode;
+  updateSearchModeButtons();
+  renderList();
 });
 
 cardFilterControls.addEventListener('click', (event) => {
