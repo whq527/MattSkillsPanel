@@ -12,6 +12,7 @@ const initializeButton = document.getElementById('initialize-project');
 const refreshButton = document.getElementById('refresh-workspace');
 const sessionProbeButton = document.getElementById('session-probe');
 const sessionProbeText = document.getElementById('session-probe-text');
+const sessionProbeInitialText = document.getElementById('session-probe-initial-text');
 const sessionProbeResult = document.getElementById('session-probe-result');
 const promptTemplatesButton = document.getElementById('prompt-templates');
 const skillsButton = document.getElementById('skills');
@@ -298,7 +299,11 @@ async function postJson(endpoint, value) {
   } catch {
     throw new Error('本地面板返回了无法识别的响应。');
   }
-  if (!response.ok) throw new Error(result.error || `本地面板请求失败（${response.status}）。`);
+  if (!response.ok) {
+    const error = new Error(result.error || `本地面板请求失败（${response.status}）。`);
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 
@@ -328,13 +333,31 @@ async function loadSessionProbeText() {
     if (typeof result.probeText !== 'string' || !result.probeText.trim()) {
       throw new Error('面板未提供固定探测文本。');
     }
+    if (typeof result.initialTaskText !== 'string' || !result.initialTaskText.trim()) {
+      throw new Error('面板未提供固定初始任务文本。');
+    }
     sessionProbeText.textContent = result.probeText;
+    sessionProbeInitialText.textContent = result.initialTaskText;
     sessionProbeButton.disabled = false;
   } catch (error) {
     sessionProbeText.textContent = '探测文本加载失败。';
+    sessionProbeInitialText.textContent = '探测文本加载失败。';
     sessionProbeResult.textContent = `无法读取固定探测文本：${error.message}`;
     sessionProbeResult.classList.add('is-error');
   }
+}
+
+function describeProbeReport(report) {
+  const stages = report.stages.map(({ name, status, errorSummary }) => (
+    errorSummary ? `${name}：${status}（${errorSummary}）` : `${name}：${status}`
+  )).join('；');
+  const session = report.newSessionId ? `新会话标识：${report.newSessionId}。` : '';
+  return `${report.conclusion}${session}${stages}`;
+}
+
+function reportHasFailure(report) {
+  return (report.failedStage !== undefined)
+    || report.stages.some(({ status }) => status === '失败');
 }
 
 async function runSessionProbe() {
@@ -345,21 +368,33 @@ async function runSessionProbe() {
   sessionProbeResult.classList.remove('is-error');
   sessionProbeResult.textContent = '正在探测…';
 
+  let report;
   try {
-    const report = await postJson('/api/session-probe', {});
-    if (report.probeText !== sessionProbeText.textContent) {
-      throw new Error('显示的探测文本与服务端报告不一致。');
-    }
-    const stages = report.stages.map(({ name, status }) => `${name}：${status}`).join('；');
-    sessionProbeResult.textContent = `${report.conclusion} ${stages}`;
+    report = await postJson('/api/session-probe', {});
   } catch (error) {
-    sessionProbeResult.textContent = `探测失败：${error.message}`;
-    sessionProbeResult.classList.add('is-error');
-  } finally {
     sessionProbeBusy = false;
     sessionProbeButton.disabled = false;
     sessionProbeResult.setAttribute('aria-busy', 'false');
+    if (error.status === 409) {
+      // Another probe is running: report that state without implying a result was lost.
+      sessionProbeResult.textContent = error.message;
+      return;
+    }
+    sessionProbeResult.textContent = `探测结果未取得：${error.message}`;
+    sessionProbeResult.classList.add('is-error');
+    return;
   }
+
+  // A report already carries a host side effect, so show it even if the displayed text drifted.
+  const drift = report.probeText !== sessionProbeText.textContent
+    || report.initialTaskText !== sessionProbeInitialText.textContent;
+  sessionProbeResult.textContent = drift
+    ? `${describeProbeReport(report)}（页面展示的固定文本与服务端报告不一致，请刷新面板后再次核对。）`
+    : describeProbeReport(report);
+  sessionProbeResult.classList.toggle('is-error', reportHasFailure(report) || drift);
+  sessionProbeBusy = false;
+  sessionProbeButton.disabled = false;
+  sessionProbeResult.setAttribute('aria-busy', 'false');
 }
 
 async function refreshPromptConfiguration() {

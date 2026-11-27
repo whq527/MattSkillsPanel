@@ -11,7 +11,9 @@ import {
   previewPromptTemplate, savePromptTemplate, validatePromptTemplate,
 } from './prompt-templates.mjs';
 import { loadSkillCatalog, loadSkillBody } from './skills.mjs';
-import { createUnsupportedSessionProbeReport, SESSION_PROBE_TEXT } from './session-probe.mjs';
+import {
+  runSessionProbe, SESSION_PROBE_INITIAL_TASK_TEXT, SESSION_PROBE_TEXT,
+} from './session-probe.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -540,11 +542,15 @@ export async function createPanelServer({
   sessionWorkingDirectory,
   openDirectory = openWorkspaceDirectory,
   openFile = openMarkdownInVSCode,
+  sessionCapability,
   promptConfigDirectory = extensionDirectory,
   skillDirectory = extensionDirectory,
 } = {}) {
   if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
   if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
+  if (sessionCapability !== undefined && typeof sessionCapability !== 'function') {
+    throw new TypeError('sessionCapability 必须是返回会话能力调用的函数。');
+  }
   const promptConfiguration = await loadPromptConfiguration(promptConfigDirectory);
   const state = {
     root: null,
@@ -558,6 +564,7 @@ export async function createPanelServer({
     promptTemplateConfig: promptConfiguration.config,
     promptTemplateNotice: promptConfiguration.notice,
     queue: Promise.resolve(),
+    sessionProbeRunning: false,
   };
   const page = await fs.readFile(path.join(extensionDirectory, 'index.html'));
   const client = await fs.readFile(path.join(extensionDirectory, 'client.js'));
@@ -709,7 +716,10 @@ export async function createPanelServer({
         }
       }
       if (url.pathname === '/api/session-probe') {
-        return jsonResponse(response, 200, { probeText: SESSION_PROBE_TEXT }, origin);
+        return jsonResponse(response, 200, {
+          probeText: SESSION_PROBE_TEXT,
+          initialTaskText: SESSION_PROBE_INITIAL_TASK_TEXT,
+        }, origin);
       }
       if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);
       if (url.pathname === '/api/prompt-template-config') {
@@ -744,7 +754,15 @@ export async function createPanelServer({
     const body = await readJsonBody(request);
 
     if (url.pathname === '/api/session-probe') {
-      return jsonResponse(response, 200, createUnsupportedSessionProbeReport(), origin);
+      if (state.sessionProbeRunning) {
+        return jsonResponse(response, 409, { error: '正在探测；本次请求未触发第二次会话创建。' }, origin);
+      }
+      state.sessionProbeRunning = true;
+      try {
+        return jsonResponse(response, 200, await runSessionProbe(sessionCapability), origin);
+      } finally {
+        state.sessionProbeRunning = false;
+      }
     }
 
     if (url.pathname === '/api/prompt-templates/preview') {

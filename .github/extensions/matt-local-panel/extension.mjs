@@ -5,6 +5,17 @@ import { createPanelServer } from './server.mjs';
 const instances = new Map();
 const instanceOperations = new Map();
 
+/** Joined host session; the probe calls session management RPC through it. */
+let joinedSession = null;
+
+const sessionCapability = () => ({
+  configure: (policy) => joinedSession.rpc.management.configure(policy),
+  createSession: (prompt) => joinedSession.rpc.management.create({ prompt }),
+  messageSession: (targetSessionId, message) => (
+    joinedSession.rpc.management.message({ targetSessionId, message })
+  ),
+});
+
 function serializeInstance(instanceId, operation) {
   const previous = instanceOperations.get(instanceId) || Promise.resolve();
   const current = previous.catch(() => {}).then(operation);
@@ -27,7 +38,10 @@ const canvases = declaration.canvases.map((canvas) => createCanvas({
         if (instance) {
           await instance.setSessionWorkspace(session?.workingDirectory);
         } else {
-          instance = await createPanelServer({ sessionWorkingDirectory: session?.workingDirectory });
+          instance = await createPanelServer({
+            sessionWorkingDirectory: session?.workingDirectory,
+            ...(joinedSession?.rpc?.management ? { sessionCapability } : {}),
+          });
           instances.set(instanceId, instance);
         }
         return { url: instance.url };
@@ -48,4 +62,4 @@ const canvases = declaration.canvases.map((canvas) => createCanvas({
   },
 }));
 
-await joinSession({ canvases });
+joinedSession = await joinSession({ canvases });

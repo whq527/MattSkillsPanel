@@ -952,6 +952,8 @@ test('session probe warns before use and exposes a named, read-only result flow'
   assert.match(probeButton, /aria-label="[^"]*实验性/);
   assert.match(html, /id="session-probe-warning"[^>]*>[^<]*可能真实新建一次性会话/);
   assert.match(html, /<pre id="session-probe-text"[^>]*>[^<]*<\/pre>/);
+  assert.match(html, /<pre id="session-probe-initial-text"[^>]*>[^<]*<\/pre>/);
+  assert.match(html, /id="session-probe-warning"[^>]*>[^<]*都会作为消息投递/);
   assert.doesNotMatch(html, /MattSkills 会话探测测试文本/);
   assert.match(html, /id="session-probe-result"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-labelledby="session-probe-result-label"/);
   assert.doesNotMatch(html, /只读面板：不会创建、切换/);
@@ -963,7 +965,11 @@ test('session probe warns before use and exposes a named, read-only result flow'
   assert.match(client, /sessionProbeResult\.textContent = '正在探测…'/);
   assert.match(client, /sessionProbeResult\.setAttribute\('aria-busy', 'true'\)/);
   assert.match(client, /sessionProbeResult\.setAttribute\('aria-busy', 'false'\)/);
-  assert.match(client, /sessionProbeResult\.textContent = .*conclusion/);
+  assert.match(client, /describeProbeReport/);
+  assert.match(client, /新会话标识：/);
+  assert.match(client, /error\.status === 409/);
+  assert.match(client, /页面展示的固定文本与服务端报告不一致/);
+  assert.doesNotMatch(client, /已预填|已填入|已插入输入框|已发送/);
   assert.match(styles, /@media \(max-width: 520px\)[\s\S]*?\.toolbar-primary-row \{\s*flex-wrap:\s*wrap;/);
 });
 
@@ -1103,6 +1109,129 @@ test('session probe POST retains origin, JSON content-type and body-size checks'
     body: JSON.stringify({ payload: 'x'.repeat(16 * 1024) }),
   });
   assert.equal(oversized.status, 413);
+});
+
+test('session probe creates one session then delivers only the fixed probe text', async (t) => {
+  const calls = { configure: [], create: [], message: [] };
+  let releaseCreate;
+  const capability = () => ({
+    configure: async (options) => { calls.configure.push(options); },
+    createSession: async (prompt) => {
+      calls.create.push(prompt);
+      return { sessionId: 'probe-session-1' };
+    },
+    messageSession: async (targetSessionId, message) => {
+      calls.message.push({ targetSessionId, message });
+      return { accepted: true };
+    },
+  });
+  const panel = await createPanel(t, { sessionCapability: capability });
+  const before = await (await fetch(new URL('/api/session', panel.url))).json();
+
+  const texts = await (await fetch(new URL('/api/session-probe', panel.url))).json();
+  assert.equal(typeof texts.initialTaskText, 'string');
+  assert.ok(texts.initialTaskText.length > 0);
+
+  const response = await postPanelApi(panel, '/api/session-probe');
+  assert.equal(response.status, 200);
+  const report = await response.json();
+
+  assert.equal(report.capability, 'available');
+  assert.equal(report.newSessionId, 'probe-session-1');
+  assert.deepEqual(report.stages, [
+    { name: '创建一次性会话', status: '已创建会话' },
+    { name: '投递探测文本', status: '已作为消息投递' },
+  ]);
+  assert.equal(calls.create.length, 1);
+  assert.equal(calls.create[0], texts.initialTaskText);
+  assert.deepEqual(calls.message, [{ targetSessionId: 'probe-session-1', message: texts.probeText }]);
+  assert.equal(report.probeText, texts.probeText);
+  assert.match(report.conclusion, /一次性实验会话/);
+  assert.match(report.conclusion, /自行关闭/);
+  assert.doesNotMatch(JSON.stringify(report), /已预填|已填入|已插入输入框|已发送/);
+
+  const after = await (await fetch(new URL('/api/session', panel.url))).json();
+  assert.deepEqual(after, before);
+});
+
+test('session probe reports create failure as failed and skips delivery', async (t) => {
+  const sent = [];
+  const panel = await createPanel(t, {
+    sessionCapability: () => ({
+      configure: async () => {},
+      createSession: async () => { throw new Error('宿主未注册创建处理器：sessionManagement.create missing'); },
+      messageSession: async (...args) => { sent.push(args); return { accepted: true }; },
+    }),
+  });
+
+  const report = await (await postPanelApi(panel, '/api/session-probe')).json();
+  assert.equal(report.capability, 'available');
+  assert.equal(report.newSessionId, undefined);
+  assert.equal(report.stages[0].status, '失败');
+  assert.match(report.stages[0].errorSummary, /sessionManagement\.create missing/);
+  assert.equal(report.stages[1].status, '未执行');
+  assert.equal(sent.length, 0);
+  assert.match(report.conclusion, /未向任何会话投递/);
+});
+
+test('session probe keeps the new session id when delivery is rejected', async (t) => {
+  const panel = await createPanel(t, {
+    sessionCapability: () => ({
+      configure: async () => {},
+      createSession: async () => ({ sessionId: 'probe-session-2' }),
+      messageSession: async () => { throw new Error('目标会话不在同一进程内'); },
+    }),
+  });
+
+  const report = await (await postPanelApi(panel, '/api/session-probe')).json();
+  assert.equal(report.newSessionId, 'probe-session-2');
+  assert.equal(report.stages[0].status, '已创建会话');
+  assert.equal(report.stages[1].status, '失败');
+  assert.match(report.stages[1].errorSummary, /同一进程/);
+  assert.match(report.conclusion, /自行关闭/);
+});
+
+test('session probe reports "正在探测" for a concurrent request without a second create', async (t) => {
+  let creates = 0;
+  let releaseCreate;
+  let signalStarted;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
+  const gate = new Promise((resolve) => { releaseCreate = resolve; });
+  const panel = await createPanel(t, {
+    sessionCapability: () => ({
+      configure: async () => {},
+      createSession: async () => {
+        creates += 1;
+        signalStarted();
+        await gate;
+        return { sessionId: 'probe-session-3' };
+      },
+      messageSession: async () => ({ accepted: true }),
+    }),
+  });
+
+  const first = postPanelApi(panel, '/api/session-probe');
+  await started;
+  const second = await postPanelApi(panel, '/api/session-probe');
+  assert.equal(second.status, 409);
+  assert.match((await second.json()).error, /正在探测/);
+
+  releaseCreate();
+  assert.equal((await first).status, 200);
+  assert.equal(creates, 1);
+});
+
+test('session probe degrades to "unsupported" when the capability cannot be built', async (t) => {
+  const panel = await createPanel(t, {
+    sessionCapability: () => { throw new Error('扩展尚未加入宿主会话。'); },
+  });
+
+  const report = await (await postPanelApi(panel, '/api/session-probe')).json();
+  assert.equal(report.capability, 'unsupported');
+  assert.deepEqual(report.stages, [
+    { name: '创建一次性会话', status: '不支持' },
+    { name: '投递探测文本', status: '未执行' },
+  ]);
 });
 
 test('session probe leaves the selected workspace snapshot and Markdown untouched', async (t) => {

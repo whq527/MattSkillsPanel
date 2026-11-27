@@ -104,7 +104,10 @@
 
     <section id="session-probe-panel" class="session-probe-panel" aria-labelledby="session-probe-heading">
       <h2 id="session-probe-heading">会话探测（实验）</h2>
-      <p id="session-probe-warning">点击工具栏入口会开始探测，可能真实新建一次性会话。以下固定文本只读展示。</p>
+      <p id="session-probe-warning">点击工具栏入口会开始探测，可能真实新建一次性会话。以下两段固定文本都会作为消息投递，只读展示。</p>
+      <h3>创建会话时的初始任务文本</h3>
+      <pre id="session-probe-initial-text" aria-label="初始任务文本">正在加载固定探测文本…</pre>
+      <h3>随后显式投递的探测文本</h3>
       <pre id="session-probe-text" aria-label="固定探测文本">正在加载固定探测文本…</pre>
       <p id="session-probe-result-label" class="sr-only">会话探测结果</p>
       <div id="session-probe-result" role="status" aria-live="polite"

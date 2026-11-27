@@ -98,8 +98,10 @@ button {
   background: var(--warning-bg);
 }
 .session-probe-panel h2 { margin: 0; font-size: .95rem; }
+.session-probe-panel h3 { margin: 2px 0 0; font-size: .82rem; color: var(--muted); }
 .session-probe-panel p { margin: 0; }
-#session-probe-text {
+#session-probe-text,
+#session-probe-initial-text {
   margin: 0;
   padding: 8px;
   border: 1px solid var(--line);
