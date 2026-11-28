@@ -8,6 +8,7 @@ import {
 } from './card-search-state.mjs';
 import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.mjs';
 import { splitSearchTerms } from './card-search.mjs';
+import { previewRetained, primarySearchHitId } from './card-search-keyboard.mjs';
 import { splitTextByTerms } from './markdown-highlight.mjs';
 
 const directoryOpenButton = document.getElementById('directory-open');
@@ -943,6 +944,33 @@ function resetCardSearch() {
   return true;
 }
 
+function listView() {
+  const base = cardSearch.mode === 'filter'
+    ? { ...cardFilters, text: cardSearch.text }
+    : cardFilters;
+  return deriveCardFilterView(snapshot, base);
+}
+
+// 预览里的卡片一旦被筛掉就整段退出：预览、选中与在途读取一起作废，不留缓存正文冒充可见对象。
+function dropExcludedPreview() {
+  previewRequest += 1;
+  selectedId = null;
+  selectedContentHash = null;
+  selectedPreviewRecord = null;
+  selectedPreviewMarkdown = null;
+  narrowPreviewOpen = false;
+  updateResponsiveView();
+  preview.replaceChildren(makeElement('p', 'empty-note', '选择一张卡片以只读读取并预览对应文件。'));
+}
+
+// 每次重算列表后调用：可见集合与刷新后的存在性共同决定预览是否还能留着。
+// 放在重画之前，窄版面的列表视图才不会先闪一下再跳回来。
+function syncPreviewVisibility() {
+  if (!snapshot || selectedId === null) return;
+  if (previewRetained({ selectedId, visibleIds: viewVisibleIds(listView()), exists: (id) => !!findObject(id) })) return;
+  dropExcludedPreview();
+}
+
 function renderList() {
   const scrollTop = listScrollTop();
   const pageScrollTop = window.scrollY;
@@ -957,9 +985,8 @@ function renderList() {
     return;
   }
 
-  const view = cardSearch.mode === 'filter'
-    ? deriveCardFilterView(snapshot, { ...cardFilters, text: cardSearch.text })
-    : deriveCardFilterView(snapshot, cardFilters);
+  syncPreviewVisibility();
+  const view = listView();
   // 搜索模式只在命中的卡片上做标记，不改变可见集合：未命中的卡片与改动前逐像素一致。
   const hitCounts = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
   const createMarkedCard = (item, child = false) => createCard(item, child, hitCounts[item.id] || 0);
@@ -1059,6 +1086,9 @@ function renderSnapshot(nextSnapshot) {
 
   if (selectedId && !findObject(selectedId)) {
     showUnavailable(selectedPreviewRecord, '所选对象已不在最新扫描结果中；没有显示缓存正文。可再次刷新检查它是否已移回。');
+  } else if (selectedId && !viewVisibleIds(listView()).includes(selectedId)) {
+    // 刷新后卡片还在、只是被当前筛选排除：同样退出预览，不留一块指向不可见对象的正文。
+    dropExcludedPreview();
   } else if (selectedId) {
     const buttons = objectList.querySelectorAll('[data-object-id]');
     for (const button of buttons) {
@@ -2154,6 +2184,28 @@ objectList.addEventListener('click', (event) => {
 });
 
 // 输入变化立即生效：筛选只看本地快照，同步重渲染；正文检索防抖 250ms，停顿后才发一次请求。
+cardSearchInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    const targetId = primarySearchHitId({
+      mode: cardSearch.mode,
+      terms: splitSearchTerms(cardSearch.text),
+      visibleIds: snapshot ? viewVisibleIds(listView()) : [],
+      hits: bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false }),
+    });
+    // 搜索模式下这次按 Enter 只用来打开首个命中：之后的回车不该再提交或重新开始检索。
+    if (!targetId || busy) return;
+    void loadPreview(targetId);
+    return;
+  }
+  if (event.key === 'Escape' && cardSearch.text !== '') {
+    event.preventDefault();
+    event.stopPropagation();
+    resetCardSearch();
+    renderList();
+  }
+});
+
 cardSearchInput.addEventListener('input', () => {
   cardSearch.text = cardSearchInput.value;
   syncSearchResetButton();
@@ -2186,14 +2238,6 @@ async function fetchBodySearch(requestId, text) {
     renderPreviewSearchHighlight();
   }
 }
-
-cardSearchInput.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || cardSearch.text === '') return;
-  event.preventDefault();
-  event.stopPropagation();
-  resetCardSearch();
-  renderList();
-});
 
 cardSearchClear.addEventListener('click', () => {
   resetCardSearch();

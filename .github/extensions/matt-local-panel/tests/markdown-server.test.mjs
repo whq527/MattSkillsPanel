@@ -880,6 +880,7 @@ test('serves the action modules the panel imports, and only same-origin', async 
     ['/card-search-state.mjs', /export function beginBodySearch/],
     ['/card-search-debounce.mjs', /export function createDebounce/],
     ['/markdown-highlight.mjs', /export function splitTextByTerms/],
+    ['/card-search-keyboard.mjs', /export function primarySearchHitId/],
   ]) {
     const response = await fetch(new URL(pathname, panel.url));
     assert.equal(response.status, 200, pathname);
