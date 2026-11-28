@@ -208,6 +208,10 @@ button {
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow-dialog);
+  /* 弹层里既有 <button> 也有普通文本：按钮默认 700 字重，卡片文案挤在一起像行了。
+     这里统一按面板正文给回行高与字重。 */
+  line-height: 1.6;
+  font-weight: 400;
 }
 .entry-chooser-heading, .dialog-heading {
   display: flex;

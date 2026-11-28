@@ -1327,6 +1327,17 @@ test('hovering an entry card keeps its own paper colours instead of the global b
   assert.match(styles, /button\.entry-card:hover:not\(:disabled\)/, '用更高优先级覆盖全局按钮悬停');
 });
 
+test('the entry chooser line height survives the panel base font setting', async (t) => {
+  const panel = await createPanel(t);
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  // :root 的 font 简写把行高设成 1.6；.entry-chooser 只写 font: inherit 会连行高一起吞掉，
+  // 弹层里的标题和卡片文案就挤成一行。必须显式给回行高。
+  const chooser = styles.match(/\.entry-chooser \{[^}]*\}/)?.[0] ?? '';
+  assert.ok(chooser, '弹层自身有规则');
+  assert.match(chooser, /line-height:\s*1\./, '弹层显式给回行高');
+});
+
 test('entry cards use the dark panel layout with the diagram above the copy and a separate chain strip', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
