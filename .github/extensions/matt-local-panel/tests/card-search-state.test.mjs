@@ -8,6 +8,8 @@ import {
   bodySearchBusy,
   createBodySearchState,
   searchControlsUsable,
+  bodySearchSummary,
+  switchToAllResults,
 } from '../card-search-state.mjs';
 
 test('search controls are usable only while the snapshot is trusted and a root is loaded', () => {
@@ -37,6 +39,8 @@ test('a stale snapshot clears displayed hits and every later response is ignored
   assert.equal(stale.totalHits, 0);
   assert.equal(stale.text, '');
   assert.equal(stale.requestId, 0, 'the in-flight request is cancelled, not just hidden');
+
+  assert.equal(stale.unreadable, 0, '快照过期时不可读计数也随命中共存亡');
 
   // 作废后到达的旧响应不得回填。
   const late = applyBodySearchResult(stale, refreshing.requestId, {
@@ -136,4 +140,70 @@ test('hit marks only show in search mode over a trusted snapshot and the current
   assert.equal(stale.error, '');
   assert.equal(stale.requestId, 0);
   assert.deepEqual(bodyHitHits(stale, { mode: 'search' }), {});
+});
+
+test('the result line reports view and library counts, and only a narrowed view offers switching to all', () => {
+  const started = beginBodySearch(createBodySearchState(), '关键词');
+  const shown = applyBodySearchResult(started.state, started.requestId, {
+    hits: { a: 2, b: 1 },
+    totalHits: 9,
+    unreadable: 0,
+    text: '关键词',
+  });
+
+  const narrowed = bodySearchSummary(shown, { mode: 'search', stale: false, visibleIds: ['a', 'b'], status: 'unfinished' });
+  assert.equal(narrowed.viewHits, 3);
+  assert.equal(narrowed.libraryHits, 9);
+  assert.equal(narrowed.none, false);
+  assert.equal(narrowed.canSwitchToAll, true, 'the library holds matches the current view hides');
+
+  // 已经在「全部」就没有可切的地方；全库与视图一样多时也不给入口。
+  assert.equal(bodySearchSummary(shown, {
+    mode: 'search', stale: false, visibleIds: ['a', 'b'], status: 'all',
+  }).canSwitchToAll, false);
+  const covered = applyBodySearchResult(
+    beginBodySearch(shown, '关键词').state,
+    beginBodySearch(shown, '关键词').requestId,
+    { hits: { a: 2 }, totalHits: 2, unreadable: 0, text: '关键词' },
+  );
+  assert.equal(bodySearchSummary(covered, {
+    mode: 'search', stale: false, visibleIds: ['a'], status: 'unfinished',
+  }).canSwitchToAll, false);
+
+  // 视图里命中数只算当前可见集合，与列表上的徽标同源。
+  assert.equal(bodySearchSummary(shown, {
+    mode: 'search', stale: false, visibleIds: ['b'], status: 'unfinished',
+  }).viewHits, 1);
+  assert.equal(bodySearchSummary(shown, {
+    mode: 'search', stale: false, visibleIds: [], status: 'unfinished',
+  }).viewHits, 0);
+
+  // 筛选模式、快照过期、无检索词：没有结果行可算。
+  assert.equal(bodySearchSummary(shown, { mode: 'filter', visibleIds: ['a'] }), null);
+  assert.equal(bodySearchSummary(shown, { mode: 'search', stale: true, visibleIds: ['a'] }), null);
+  assert.equal(bodySearchSummary(createBodySearchState(), { mode: 'search', visibleIds: [] }), null);
+});
+
+test('a search that matches nothing anywhere says so without showing count numbers', () => {
+  const started = beginBodySearch(createBodySearchState(), '无人命中');
+  const shown = applyBodySearchResult(started.state, started.requestId, {
+    hits: {}, totalHits: 0, unreadable: 2, text: '无人命中',
+  });
+  const summary = bodySearchSummary(shown, { mode: 'search', stale: false, visibleIds: ['a'], status: 'unfinished' });
+  assert.equal(summary.none, true);
+  assert.equal(summary.viewHits, 0);
+  assert.equal(summary.libraryHits, 0);
+  assert.equal(summary.canSwitchToAll, false);
+  assert.equal(summary.unreadable, 2, 'unreadable cards are reported but never counted as hits');
+});
+
+test('switching to all is one explicit action: all status, cleared facets, kept search terms', () => {
+  const next = switchToAllResults({
+    status: 'blocked', types: ['ticket:task'], labels: ['bug'],
+  });
+  assert.deepEqual(next, { status: 'all', types: [], labels: [] });
+
+  // 检索词与检索模式不在过滤状态里：切换范围不会替用户改写检索本身。
+  const fromSearch = switchToAllResults({ status: 'unfinished', types: [], labels: [] });
+  assert.deepEqual(fromSearch, { status: 'all', types: [], labels: [] });
 });

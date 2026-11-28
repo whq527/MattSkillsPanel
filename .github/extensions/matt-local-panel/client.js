@@ -1,10 +1,10 @@
 import { buildActionPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
-import { deriveCardFilterView } from './card-filter.mjs';
+import { deriveCardFilterView, viewVisibleIds } from './card-filter.mjs';
 import {
   applyBodySearchResult, applySnapshotStale, beginBodySearch, bodyHitHits, bodySearchBusy,
-  createBodySearchState, searchControlsUsable,
+  bodySearchSummary, createBodySearchState, searchControlsUsable, switchToAllResults,
 } from './card-search-state.mjs';
 import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.mjs';
 import { splitSearchTerms } from './card-search.mjs';
@@ -69,6 +69,9 @@ const cardSearchInput = document.getElementById('card-search-input');
 const cardSearchModes = document.getElementById('card-search-modes');
 const cardSearchClear = document.getElementById('card-search-clear');
 const bodySearchStatusLine = document.getElementById('body-search-status');
+const bodySearchResult = document.getElementById('body-search-result');
+const bodySearchCounts = document.getElementById('body-search-counts');
+const bodySearchSwitchAll = document.getElementById('body-search-switch-all');
 const preview = document.getElementById('preview');
 const previewActions = document.getElementById('preview-actions');
 const columns = document.querySelector('.columns');
@@ -848,6 +851,39 @@ function setBodySearchStatus(message, isError = false) {
   bodySearchStatusLine.textContent = message;
   bodySearchStatusLine.classList.toggle('is-error', isError && message !== '');
   bodySearchStatusLine.hidden = message === '';
+  // 结果行与状态行互斥：同一处只留一句话，不叠两行小字。
+  if (message !== '') {
+    bodySearchResult.hidden = true;
+    bodySearchSwitchAll.hidden = true;
+  }
+}
+
+// 结果行：本视图与全库两个命中数、不可读卡片数，以及「切换到全部」这一个显式入口。
+// 两者都为 0 时不显示数字，只说「无命中」；不可读提示照常跟在后面。
+// 在途检索期间收起结果行：那一行的数字属于上一个检索词，不能让用户拿它做判断。
+function renderBodySearchResult(view) {
+  const busy = bodySearchBusy(bodySearch, { mode: cardSearch.mode });
+  const summary = view && !busy
+    ? bodySearchSummary(bodySearch, {
+      mode: cardSearch.mode,
+      stale: snapshotStale.hidden === false,
+      visibleIds: viewVisibleIds(view),
+      status: cardFilters.status,
+    })
+    : null;
+  bodySearchResult.hidden = !summary;
+  bodySearchSwitchAll.hidden = !summary?.canSwitchToAll;
+  if (!summary) {
+    bodySearchCounts.textContent = '';
+    return;
+  }
+  const shown = [];
+  if (!summary.none) {
+    shown.push(`本视图命中 ${summary.viewHits}`);
+    shown.push(`全库命中 ${summary.libraryHits}`);
+  }
+  if (summary.unreadable > 0) shown.push(`${summary.unreadable} 张正文不可读，未计入搜索`);
+  bodySearchCounts.textContent = shown.length ? shown.join(' · ') : '无命中';
 }
 
 function updateBodySearchStatus() {
@@ -915,6 +951,7 @@ function renderList() {
     cardFilterControls.replaceChildren();
     syncSearchResetButton();
     updateBodySearchStatus();
+    renderBodySearchResult(null);
     setListScrollTop(scrollTop);
     window.scrollTo(0, pageScrollTop);
     return;
@@ -992,6 +1029,7 @@ function renderList() {
     + (snapshot.errors.length ? ` · ${snapshot.errors.length} 项读取错误` : '');
   syncSearchResetButton();
   updateBodySearchStatus();
+  renderBodySearchResult(view);
   setListScrollTop(scrollTop);
   window.scrollTo(0, pageScrollTop);
 }
@@ -2161,6 +2199,18 @@ cardSearchClear.addEventListener('click', () => {
   resetCardSearch();
   cardSearchInput.focus({ preventScroll: true });
   renderList();
+});
+
+// 「切换到全部」是一次显式的用户动作：改状态药丸、清 Type/Label 与文本筛选，检索词与模式原样保留。
+// 检索词没动，因此不重发请求：命中数与全库数照旧，只是本视图此刻把它们全算进来了。
+bodySearchSwitchAll.addEventListener('click', () => {
+  bodySearchDebounce.cancel();
+  cardFilters = switchToAllResults(cardFilters);
+  cardSearch = { ...cardSearch, text: '' };
+  cardSearchInput.value = '';
+  syncSearchResetButton();
+  renderList();
+  renderPreviewSearchHighlight();
 });
 
 cardSearchModes.addEventListener('click', (event) => {

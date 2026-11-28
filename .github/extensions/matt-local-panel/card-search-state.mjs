@@ -77,6 +77,37 @@ export function bodySearchBusy(state = createBodySearchState(), { mode, stale } 
   return state.searching === true && normalizeQuery(state.viewText) !== '';
 }
 
+/**
+ * 结果行所需的数值：本视图命中、全库命中与不可读计数。
+ * 只统计当前可见集合里的命中，与卡片上的徽标同源；不是搜索状态时返回 null。
+ */
+export function bodySearchSummary(state = createBodySearchState(), { mode, stale, visibleIds, status } = {}) {
+  if (stale || mode !== 'search' || normalizeQuery(state.viewText) === '') return null;
+  const visible = new Set(Array.isArray(visibleIds) ? visibleIds : []);
+  const hits = state.hits && typeof state.hits === 'object' ? state.hits : {};
+  let viewHits = 0;
+  for (const [id, count] of Object.entries(hits)) {
+    if (visible.has(id) && Number.isFinite(count)) viewHits += count;
+  }
+  const libraryHits = Number.isFinite(state.totalHits) ? state.totalHits : 0;
+  return {
+    viewHits,
+    libraryHits,
+    unreadable: Number.isFinite(state.unreadable) ? state.unreadable : 0,
+    none: viewHits === 0 && libraryHits === 0,
+    // 已经是「全部」就没有可切的范围；入口只在别处还有命中时出现。
+    canSwitchToAll: status !== 'all' && libraryHits > viewHits,
+  };
+}
+
+/**
+ * 「切换到全部」只改过滤状态：状态切到全部、清空 Type/Label。
+ * 检索词与检索模式不在这里，因此切换范围不会替用户改写检索本身。
+ */
+export function switchToAllResults(filters = {}) {
+  return { ...filters, status: 'all', types: [], labels: [] };
+}
+
 // 刷新失败：清除已显示的命中，并作废在途请求，避免迟到响应把结果填回来。
 export function applySnapshotStale(state = {}) {
   const seq = state.seq ?? 0;

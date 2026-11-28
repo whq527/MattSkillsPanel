@@ -197,3 +197,35 @@ test('the preview highlights hits in the render layer only, scrolls to the first
   assert.match(css, /animation: search-hit-pulse 320ms ease-out 1;/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*markdown-body mark\.search-hit--first \{ animation: none; \}/);
 });
+
+test('the result row offers switching to all only while other views hold more matches', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+
+  assert.match(html, /id="body-search-result"[^>]*hidden/);
+  assert.match(html, /id="body-search-counts"/);
+  assert.match(html, /id="body-search-switch-all"[^>]*hidden/);
+  // 计数与入口都来自共享状态：本视图数按列表实际渲染的卡片统计。
+  assert.match(client, /bodySearchSummary\(bodySearch, \{[\s\S]*?visibleIds: viewVisibleIds\(view\)/);
+  assert.match(client, /本视图命中 \$\{summary\.viewHits\}[\s\S]*?全库命中 \$\{summary\.libraryHits\}/);
+  assert.match(client, /shown\.length \? shown\.join\(' · '\) : '无命中'/);
+  assert.match(client, /张正文不可读，未计入搜索/);
+  // 入口只改过滤状态；检索词与模式原样保留，随后按新集合重算。
+  assert.match(client, /bodySearchSwitchAll\.addEventListener\('click',[\s\S]*?cardFilters = switchToAllResults\(cardFilters\)[\s\S]*?startBodySearch\(\)/);
+  // 检索本身从不改状态：检索入口里不出现 cardFilters，只有用户点入口时才动它。
+  const startBodySearchBody = client.slice(
+    client.indexOf('function startBodySearch()'),
+    client.indexOf('const bodySearchDebounce'),
+  );
+  assert.doesNotMatch(startBodySearchBody, /cardFilters/);
+  // 在途检索期间结果行收起：那一行的数字属于上一个检索词，不能拿来判断当前位置。
+  assert.match(client, /const summary = view && !busy[\s\S]*?bodySearchSummary\(bodySearch, \{/);
+  const switchAllBody = client.slice(
+    client.indexOf('bodySearchSwitchAll.addEventListener'),
+    client.indexOf("cardSearchModes.addEventListener"),
+  );
+  assert.match(switchAllBody, /cardSearch = \{ \.\.\.cardSearch, text: '' \}/, '切到全部只清文本筛选');
+  assert.doesNotMatch(switchAllBody, /cardSearch\.text = ''/, '检索词本身不被清掉');
+  assert.doesNotMatch(switchAllBody, /mode:/, '检索模式不被隐式改写');
+});

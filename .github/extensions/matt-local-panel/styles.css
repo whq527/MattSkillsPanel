@@ -513,6 +513,17 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
 /* 「正在搜索」与检索错误共用一行；错误换成本文危险色，让用户分得清「没搜到」和「出错了」。 */
 .body-search-status { margin: 4px 0 0; color: var(--muted); font-size: .72rem; }
 .body-search-status.is-error { color: var(--danger); }
+/* 结果行只有一行小字：本视图/全库命中与不可读计数属于同一个句子，入口跟在句尾。 */
+.body-search-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: .72rem;
+}
+.body-search-switch { min-height: 22px; padding: 0 8px; font-size: .7rem; }
 .list-scroll > .object-list { padding-top: 10px; }
 .card-filter-group { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .filter-group-label { flex: none; min-width: 46px; color: var(--muted); font-size: .75rem; }

@@ -40,6 +40,20 @@ function ticketKey(featureName, ticketNumber) {
 }
 
 /**
+ * 列表此刻能看到的卡片 id，按渲染顺序：分组内的父级与其子票，再接归属不明确区。
+ * 结果行只该统计这些卡片上的命中，与卡片徽标同源。
+ */
+export function viewVisibleIds(view) {
+  const ids = [];
+  for (const { parent, showParent, children } of view?.groups || []) {
+    if (showParent) ids.push(parent.id);
+    for (const child of children) ids.push(child.id);
+  }
+  for (const item of view?.unowned || []) ids.push(item.id);
+  return ids;
+}
+
+/**
  * 文本筛选：给定快照、筛选状态与工具栏里的检索文本，返回可见集合与文本筛选相关计数。
  * 只看票号与标题；命中数与 mode 无关（模式只决定输入框此刻用在筛选还是正文搜索）。
  */

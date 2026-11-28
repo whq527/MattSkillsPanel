@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveCardFilterView, deriveCardSearchView } from '../card-filter.mjs';
+import { deriveCardFilterView, deriveCardSearchView, viewVisibleIds } from '../card-filter.mjs';
 import { countHeaderHits, splitSearchTerms } from '../card-search.mjs';
 
 function spec(id, status, childIds, overrides = {}) {
@@ -172,4 +172,22 @@ test('the toolbar search view answers visibility and header hit counts for the c
   const unfiltered = deriveCardSearchView(snapshot, {});
   assert.deepEqual(ids(unfiltered.view), ids(deriveCardFilterView(snapshot, { status: 'unfinished' })));
   assert.equal(unfiltered.headerHits.size, 0);
+});
+
+test('visible ids are the exact cards the list shows, in render order', () => {
+  const parent = spec('spec', 'open', ['t1', 't2']);
+  const tickets = [
+    ticket('t1', 'open', parent.id, { ticketNumber: 1, title: '甲' }),
+    ticket('t2', 'open', parent.id, { ticketNumber: 2, title: '乙' }),
+    ticket('t3', 'open', null, { ticketNumber: 3, title: '丙' }),
+  ];
+  const snapshot = snapshotOf([parent], tickets);
+  // 文本筛选真的会藏卡片：命中乙就只剩它；搜索模式的词条不收窄集合。
+  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all', text: '乙' })), ['t2']);
+  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all' })), ['spec', 't1', 't2', 't3']);
+  // 搜索模式的视图与筛选无关，可见集合就是状态与药丸之后的集合。
+  const searched = deriveCardSearchView(snapshot, { status: 'all', text: '乙', mode: 'search' });
+  assert.deepEqual(viewVisibleIds(searched.view), ['spec', 't1', 't2', 't3']);
+  // 父级被筛掉、子票还在时，父级不出现在可见 id 里。
+  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all', text: '1' })), ['t1']);
 });
