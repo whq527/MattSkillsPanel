@@ -443,14 +443,14 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
 /* 药丸与卡片共用一个滚动容器：面板里只有这一个「框」，滚动条也只该有一条。 */
 .list-scroll { min-width: 0; }
 .list-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-/* 检索入口贴着「本地对象」标题下方，与药丸区同行之后；尺寸比工具栏按钮再小一档。 */
+/* 检索入口放在「本地对象」标题与计数行之下、筛选药丸之上；尺寸比工具栏按钮再小一档。 */
 .card-filter-controls { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; padding: 12px 16px 0; }
 .card-search {
   display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  margin: 6px 16px 0;
+  margin-top: 6px;
   padding: 1px 2px 1px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
