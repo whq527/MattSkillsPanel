@@ -18,21 +18,17 @@ export function normalized(value) {
   return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
 }
 
-const COMPLETION_STATUS = {
-  task: 'done',
-  research: 'resolved',
-  prototype: 'resolved',
-  grilling: 'resolved',
-};
+// 终态按状态值判定，不按票种：`done` / `resolved` / `wontfix` / `closed` 都表示这张票结束了，
+// 不再阻塞后续的票。三类对象的状态取值本来就不同，按值统一后「谁当依赖」不再影响结论。
+const COMPLETION_STATUSES = new Set(['done', 'resolved', 'wontfix', 'closed']);
 
-export function isCompletedStatus(ticketType, status) {
-  const expected = COMPLETION_STATUS[normalized(ticketType)];
-  return !!expected && normalized(status) === expected;
+export function isCompletedStatus(status) {
+  return COMPLETION_STATUSES.has(normalized(status));
 }
 
-// Wontfix closes progress without proving delivery; dependency checks still use isCompletedStatus.
-export function isProgressCompleteStatus(ticketType, status) {
-  return normalized(status) === 'wontfix' || isCompletedStatus(ticketType, status);
+// 进度分子与依赖判定共用同一组终态；保留单独的名字，因为两处的语义描述不同。
+export function isProgressCompleteStatus(status) {
+  return isCompletedStatus(status);
 }
 
 // 解析层用这几个字面量表示「这一格没有可用值」；其他模块引用它们，不要各自再抄一遍。
@@ -276,11 +272,20 @@ export function parseMattMarkdown({
     addFinding('Type 字段与 DSH-ISSUE-KIND 标记冲突。', true);
   }
   const rawTypeStatus = visibleValues(outside, 'Status')[0] || metadataValues(raw, 'DSH-STATUS')[0] || '';
+  // 缺 Type 时的归属线索：`claimed` / `wontfix` 只说明还在处理或已终止，不提供线索。
+  const uninformativeStatus = ['claimed', 'wontfix'].includes(normalized(rawTypeStatus));
+  // triage 五态在两套票据里都合法（docs/agents/triage-labels.md），单看它分不出实施票还是决策票。
+  const triageStatusOnly = TRIAGE_LABELS.has(normalized(rawTypeStatus));
+  // 有目录归属时按目录定：map 目录下是决策票，spec 目录下是实施票；
+  // 没有目录归属时（扫描第一遍）只能靠状态：不含 triage 五态时按实施票推断。
+  const inferredType = parentKind
+    ? (parentKind === 'map' ? 'grilling' : 'task')
+    : (uninformativeStatus || triageStatusOnly ? '' : 'task');
   const inferStandardTask = kind === 'ticket'
     && !typeValues.length
     && !markedTicketType
-    && !['claimed', 'resolved'].includes(normalized(rawTypeStatus));
-  let ticketType = conflictingTypeValues ? '' : fieldType || markedTicketType || (inferStandardTask ? 'task' : '');
+    && !!inferredType;
+  let ticketType = conflictingTypeValues ? '' : fieldType || markedTicketType || (inferStandardTask ? inferredType : '');
   let ticketTypeSource = fieldType ? 'visible' : markedTicketType ? 'metadata' : inferStandardTask ? 'inferred' : null;
   let typeIssue = null;
   let explicitParentTypeMismatch = false;
@@ -370,8 +375,8 @@ export function parseMattMarkdown({
     addFinding('Status 与 triage 标签冲突。');
   }
   if (kind === 'ticket' && parentKind === 'map'
-    && status !== '未记录' && !['claimed', 'resolved'].includes(normalized(status))) {
-    addFinding(`探索决策票的 Status 值无法按 claimed / resolved 识别：${status}。`);
+    && status !== '未记录' && !KNOWN_STATUSES.has(normalized(status))) {
+    addFinding(`探索决策票的 Status 值无法识别：${status}。`);
   }
 
   const assigneeValues = visibleValues(outside, 'Assignees?');
@@ -414,6 +419,19 @@ export function parseMattMarkdown({
     for (const reference of blockedBy) {
       if (!reference.includes('/')) {
         addFinding('规格的 Blocked by 必须引用 .scratch 相对规格或任务票路径。', true);
+        continue;
+      }
+      const normalizedReference = reference.startsWith('.scratch/') ? reference : `.scratch/${reference}`;
+      const normalizedCurrentPath = relativePath?.replaceAll('\\', '/');
+      if (normalizedReference === normalizedCurrentPath) {
+        addFinding(`Blocked by 引用了自身文件 ${reference}。`, true);
+      }
+    }
+  }
+  if (kind === 'map-ticket') {
+    for (const reference of blockedBy) {
+      if (!reference.includes('/')) {
+        addFinding('地图子票的 Blocked by 必须引用 .scratch 相对规格、实施票或任务票路径。', true);
         continue;
       }
       const normalizedReference = reference.startsWith('.scratch/') ? reference : `.scratch/${reference}`;
@@ -487,6 +505,7 @@ export function parseMattMarkdown({
   let typeLabel;
   if (kind === 'spec') typeLabel = '规格';
   else if (kind === 'map') typeLabel = '探索地图';
+  else if (kind === 'map-ticket') typeLabel = '地图票据';
   else if (ticketType === 'task') typeLabel = '实施任务票';
   else if (['research', 'prototype', 'grilling'].includes(ticketType)) typeLabel = '探索决策票';
   else typeLabel = '未分类票据';

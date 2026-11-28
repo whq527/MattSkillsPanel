@@ -41,9 +41,17 @@ function featureValue(value) {
   }
   return value;
 }
+function isDecisionType(ticketType) {
+  return ['research', 'prototype', 'grilling'].includes(ticketType);
+}
 function kindValue(value) {
   if (!KINDS.has(value)) throw new Error('kind 必须是 spec、map 或 ticket。');
   return value;
+}
+// 依赖边自身没有种类：`kind: ticket` 的票按票型分属 spec 体系（task）与 map 体系（决策票）。
+// 两者允许的依赖写法相同，`map-ticket` 只用于把「探索体系里的票据」这件事说清楚。
+function blockedByKind(kind, ticketType) {
+  return kind === 'ticket' && isDecisionType(ticketType) ? 'map-ticket' : kind;
 }
 function requiredText(value, label) {
   if (typeof value !== 'string' || !value.trim() || /[\r\n]/.test(value)) throw new Error(`${label}必须是非空单行文本。`);
@@ -51,8 +59,10 @@ function requiredText(value, label) {
 }
 function statusChoices(kind, ticketType) {
   if (kind === 'spec' || kind === 'map') return [...TRIAGE, 'open', 'closed'];
+  // 决策票的状态与仓库 triage 约定同一套（docs/agents/triage-labels.md）。`claimed` / `resolved`
+  // 只有决策票会用，保留给它们，免得旧票改写时被拒。
   if (ticketType === 'task') return [...TRIAGE, 'done', 'in-progress', 'review'];
-  return ['claimed', 'resolved'];
+  return [...TRIAGE, 'claimed', 'resolved'];
 }
 function checkedStatus(value, kind, ticketType, defaultValue = null) {
   if (value === undefined && defaultValue !== null) return defaultValue;
@@ -86,6 +96,8 @@ function labelChangeSummary(before, after) {
 }
 function checkedBlockedBy(value, kind, ticketType) {
   if (value === undefined) return [];
+  if (kind === 'map') throw new Error('探索地图本身不支持 blockedBy；它的子票可以。');
+  const owner = blockedByKind(kind, ticketType);
   if (!Array.isArray(value)) throw new Error('blockedBy 必须是票号或 .scratch 相对路径数组。');
   const references = value.map((reference) => {
     if (Number.isSafeInteger(reference) && reference > 0) {
@@ -95,16 +107,15 @@ function checkedBlockedBy(value, kind, ticketType) {
     if (typeof reference === 'string') {
       const parsed = blockedValues(reference);
       if (parsed.invalid.length || parsed.values.length !== 1 || !parsed.values[0].includes('/')) {
-        throw new Error('blockedBy 路径必须指向 .scratch 下的 spec.md 或具体任务票。');
+        throw new Error('blockedBy 路径必须指向 .scratch 下的 spec.md 或具体票据文件。');
       }
-      if (kind !== 'spec' && !(kind === 'ticket' && ticketType === 'task')) {
-        throw new Error('只有规格和实施任务票可以使用 blockedBy 路径。');
+      if (owner !== 'spec' && owner !== 'map-ticket' && owner !== 'ticket') {
+        throw new Error('只有规格、实施任务票与探索决策票可以使用 blockedBy 路径。');
       }
       return parsed.values[0];
     }
     throw new Error('blockedBy 只能包含正整数票号或有效的 .scratch 相对路径。');
   });
-  if (kind === 'map') throw new Error('探索地图不支持 blockedBy。');
   return [...new Set(references)].sort((left, right) => {
     if (typeof left === 'number' && typeof right === 'number') return left - right;
     if (typeof left === 'number') return -1;
@@ -342,22 +353,20 @@ async function dependencyGraphError(root, relativePath, feature, kind, ticketNum
     group.push(record);
     numbers.set(record.ticketNumber, group);
   }
+  const referenceTickets = (featureKey, number) => ticketsByFeature.get(featureKey)?.get(number) || [];
   const sourcePath = relativePath.toLowerCase();
   const source = recordsByPath.get(sourcePath) || {
-    relativePath, featureName: feature, kind, ticketNumber, blockedBy: [],
+    relativePath, featureName: feature, kind: kind === 'map-ticket' ? 'ticket' : kind, ticketNumber, blockedBy: [],
   };
   const resolve = (owner, reference) => {
     const number = typeof reference === 'number'
       ? String(reference).padStart(2, '0')
       : (/^\d+$/.test(String(reference)) ? String(reference).padStart(2, '0') : null);
     if (number) {
-      return {
-        number,
-        path: null,
-        records: owner.kind === 'ticket'
-          ? ticketsByFeature.get(owner.featureName.toLowerCase())?.get(number) || []
-          : [],
-      };
+      // 结构化调用方必须显式给出 kind（patch 由票文件回退），否则票号无法确定归属目录。
+      const ticketOwner = owner.kind === 'ticket' ? owner
+        : (owner.kind === 'map-ticket' ? { ...owner, kind: 'ticket' } : null);
+      return { number, path: null, records: ticketOwner ? referenceTickets(ticketOwner.featureName.toLowerCase(), number) : [] };
     }
     const normalizedPath = String(reference).replaceAll('\\', '/');
     const targetPath = (normalizedPath.startsWith('.scratch/') ? normalizedPath : `.scratch/${normalizedPath}`).toLowerCase();
@@ -386,8 +395,9 @@ async function dependencyGraphError(root, relativePath, feature, kind, ticketNum
         return { message: `Blocked by 引用的路径 ${reference} 不存在。`, data: { reference } };
       }
       const target = resolution.records[0];
-      if (!(target.kind === 'spec' || (target.kind === 'ticket' && target.ticketType === 'task'))) {
-        return { message: `Blocked by 路径必须指向规格或实施任务票：${reference}。`, data: { reference } };
+      const targetAllowed = target.kind === 'spec' || target.kind === 'map' || isDecisionType(target.ticketType) || target.ticketType === 'task';
+      if (!targetAllowed) {
+        return { message: `Blocked by 路径必须指向规格、实施任务票、探索决策票或探索地图：${reference}。`, data: { reference } };
       }
     }
     const target = resolution.records[0];
@@ -468,10 +478,11 @@ async function createIssue(root, args) {
     if (!TICKET_TYPES.has(args.ticketType)) throw new Error('kind 为 ticket 时必须提供有效的 ticketType。');
     ticketType = args.ticketType;
   } else if (args.ticketType !== undefined) throw new Error('spec 和 map 不能提供 ticketType。');
-  const defaultStatus = kind === 'ticket' && ticketType !== 'task' ? 'claimed' : 'needs-triage';
+  const defaultStatus = 'needs-triage';
   const status = checkedStatus(args.status, kind, ticketType, defaultStatus);
   const labels = checkedLabels(args.labels);
   const blockedBy = checkedBlockedBy(args.blockedBy, kind, ticketType);
+  const ownerKind = blockedByKind(kind, ticketType);
   const assignee = args.assignee === undefined ? '' : checkedFieldString(args.assignee, 'assignee');
   if (args.body !== undefined && typeof args.body !== 'string') throw new Error('body 必须是文本。');
   if (args.body && /\0/.test(args.body)) throw new Error('body 不能包含 NUL 字符。');
@@ -502,7 +513,7 @@ async function createIssue(root, args) {
         return receipt('rejected', `${kind === 'spec' ? '规格' : '探索地图'}文件已存在且标题不同，未覆盖原文件。`, { relativePath });
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (kind === 'spec') {
-        const failure = await dependencyGraphError(root, relativePath, feature, kind, null, blockedBy);
+        const failure = await dependencyGraphError(root, relativePath, feature, ownerKind, null, blockedBy);
         if (failure) return receipt('rejected', failure.message, failure.data);
       }
       const markdown = createMarkdown({ kind, title, status, blockedBy, body: args.body });
@@ -534,7 +545,7 @@ async function createIssue(root, args) {
     const number = String(allocated).padStart(2, '0');
     const fileName = `${number}-${slug}.md`;
     const relativePath = relativeFeaturePath(feature, `issues/${fileName}`);
-    const blockedFailure = await dependencyGraphError(root, relativePath, feature, kind, number, blockedBy);
+    const blockedFailure = await dependencyGraphError(root, relativePath, feature, ownerKind, number, blockedBy);
     if (blockedFailure) return receipt('rejected', blockedFailure.message, blockedFailure.data);
     const absolutePath = path.join(realDirectory, fileName);
     const markdown = createMarkdown({ kind, number, title, ticketType, status, labels, blockedBy, assignee, body: args.body });
@@ -693,7 +704,7 @@ async function patchIssue(root, args, now) {
       fieldLocations = patchFieldLocations(lines);
     }
     if (Object.hasOwn(expected, 'blockedBy')) {
-      const failure = await dependencyGraphError(root, relativePath, feature, kind, number, expected.blockedBy);
+      const failure = await dependencyGraphError(root, relativePath, feature, blockedByKind(kind, parsed.ticketType), number, expected.blockedBy);
       if (failure) return receipt('rejected', failure.message, failure.data);
     }
     let updatedLines = lines;

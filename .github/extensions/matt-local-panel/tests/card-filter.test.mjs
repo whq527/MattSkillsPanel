@@ -41,36 +41,23 @@ test('unfinished view filters terminal cards by type and keeps unknown states an
   assert.equal(view.totalCount, 8);
 });
 
-test('done specs and maps appear in ended view instead of unfinished', () => {
-  const spec = parent('spec-done', 'spec', 'done', []);
-  const map = parent('map-done', 'map', 'done', []);
-  const snapshot = { parents: [spec, map], tickets: [], unowned: [] };
-
-  const unfinished = deriveCardFilterView(snapshot, { status: 'unfinished' });
-  assert.deepEqual(unfinished.groups, []);
-
-  const ended = deriveCardFilterView(snapshot, { status: 'ended' });
-  assert.deepEqual(ended.groups.map(({ parent: item, showParent }) => [item.id, showParent]), [
-    ['spec-done', true],
-    ['map-done', true],
-  ]);
-});
-
-test('ended view uses type-specific terminal states while all view retains every card', () => {
-  const spec = parent('spec', 'spec', 'open', ['task-done', 'task-closed']);
-  const map = parent('map', 'map', 'closed', ['decision-resolved', 'decision-done']);
+test('ended view keeps every terminal status and leaves non-terminal tickets unfinished', () => {
+  const spec = parent('spec', 'spec', 'open', ['task-done', 'task-open']);
+  const map = parent('map', 'map', 'closed', ['decision-resolved', 'decision-wontfix']);
+  const closedSpec = parent('spec-closed', 'spec', 'closed', []);
+  const doneMap = parent('map-done', 'map', 'done', []);
   const tickets = [
     ticket('task-done', 'task', 'done', spec.id),
-    ticket('task-closed', 'task', 'closed', spec.id),
+    ticket('task-open', 'task', 'ready-for-agent', spec.id),
     ticket('decision-resolved', 'research', 'resolved', map.id),
-    ticket('decision-done', 'research', 'done', map.id),
-    ticket('wontfix', 'task', 'wontfix'),
+    ticket('decision-wontfix', 'grilling', 'wontfix', map.id),
+    ticket('task-claimed', 'task', 'claimed', spec.id),
     ticket('unknown', 'task', 'unrecognized'),
   ];
   const snapshot = {
-    parents: [spec, map],
+    parents: [spec, map, closedSpec, doneMap],
     tickets,
-    unowned: tickets.slice(-2),
+    unowned: tickets.slice(-1),
   };
 
   const ended = deriveCardFilterView(snapshot, { status: 'ended' });
@@ -80,17 +67,22 @@ test('ended view uses type-specific terminal states while all view retains every
     childIds: children.map(({ id }) => id),
   })), [
     { id: 'spec', showParent: false, childIds: ['task-done'] },
-    { id: 'map', showParent: true, childIds: ['decision-resolved'] },
+    { id: 'map', showParent: true, childIds: ['decision-resolved', 'decision-wontfix'] },
+    { id: 'spec-closed', showParent: true, childIds: [] },
+    { id: 'map-done', showParent: true, childIds: [] },
   ]);
-  assert.deepEqual(ended.unowned.map(({ id }) => id), ['wontfix']);
-  assert.equal(ended.visibleCount, 4);
+  assert.deepEqual(ended.unowned, []);
+  assert.equal(ended.visibleCount, 6);
+
+  const unfinished = deriveCardFilterView(snapshot, { status: 'unfinished' });
+  assert.deepEqual(unfinished.groups.map(({ parent: item, showParent, children }) => ({
+    id: item.id,
+    showParent,
+    childIds: children.map(({ id }) => id),
+  })), [{ id: 'spec', showParent: true, childIds: ['task-open'] }]);
+  assert.deepEqual(unfinished.unowned.map(({ id }) => id), ['unknown']);
 
   const all = deriveCardFilterView(snapshot, { status: 'all' });
-  assert.deepEqual(all.groups.map(({ showParent, children }) => [
-    showParent,
-    children.length,
-  ]), [[true, 2], [true, 2]]);
-  assert.equal(all.unowned.length, 2);
   assert.equal(all.visibleCount, all.totalCount);
 });
 

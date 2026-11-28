@@ -198,25 +198,12 @@ test('wayfinder:task wins over a ready-for-agent label', () => {
   assertFullyExpanded(result.text);
 });
 
-test('a ticket already in its own completion state has no action', () => {
-  const result = buildActionPrompt(ticket({ status: 'done' }));
-  assert.equal(result.actionKind, null);
-  assert.match(result.unavailableReason, /完成态/);
-  assert.equal(result.text, undefined);
-});
-
-test('a decision ticket completed with its own terminal status has no action', () => {
-  const result = buildActionPrompt(ticket({ ticketType: 'grilling', status: 'resolved' }));
-  assert.equal(result.actionKind, null);
-  assert.match(result.unavailableReason, /完成态/);
-});
-
-test('a wontfix ticket has no action regardless of category', () => {
-  for (const category of ['enhancement', 'bug']) {
-    const result = buildActionPrompt(ticket({ status: 'wontfix', category, labels: [category, 'wontfix'] }));
-    assert.equal(result.actionKind, null);
-    assert.match(result.unavailableReason, /wontfix.*不会继续处理/);
-    assert.equal(result.text, undefined);
+test('every terminal status ends the ticket and leaves no action', () => {
+  for (const status of ['done', 'resolved', 'closed', 'wontfix']) {
+    const result = buildActionPrompt(ticket({ status }));
+    assert.equal(result.actionKind, null, status);
+    assert.equal(result.text, undefined, status);
+    assert.match(result.unavailableReason, /完成态|wontfix/, status);
   }
 });
 

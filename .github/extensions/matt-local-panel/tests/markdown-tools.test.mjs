@@ -80,7 +80,7 @@ test('create writes spec, map, task, and exploration tickets with minimal number
   assert.equal(taskDoc.data.ownershipConfirmed, true);
   assert.equal(researchDoc.data.ownershipConfirmed, true);
   assert.equal(taskDoc.data.status, 'needs-triage');
-  assert.equal(researchDoc.data.status, 'claimed');
+  assert.equal(researchDoc.data.status, 'needs-triage');
   for (const file of [spec.data.relativePath, map.data.relativePath, task.data.relativePath, research.data.relativePath]) {
     const bytes = await readFile(path.join(root, ...file.split('/')));
     assert.equal(bytes.toString('utf8').includes('DSH-'), false);
@@ -163,15 +163,22 @@ test('patch preserves every unspecified byte for CRLF, LF, BOM, and missing-fina
   }
 });
 
-test('exploration tickets reject task-only statuses without touching the file', async (t) => {
+test('exploration tickets accept the five triage statuses and reject implementation-only statuses', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
   await put(root, 'research', 'map.md', '# Map\n\nMap description.\n');
   const filePath = await put(root, 'research', 'issues/01-question.md', '# Question\n\nType: research\nStatus: claimed\nBlocked by: —\n\nA research description.\n');
   const before = await readFile(filePath);
-  const result = await call(tools, 'patch', { feature: 'research', kind: 'ticket', number: 1, expectedDigest: hash(before.toString('utf8')), status: 'done' }, root);
-  assert.equal(result.status, 'rejected');
-  assert.deepEqual(await readFile(filePath), before);
+  const triage = await call(tools, 'patch', { feature: 'research', kind: 'ticket', number: 1, expectedDigest: hash(before.toString('utf8')), status: 'ready-for-human' }, root);
+  assert.equal(triage.status, 'saved', JSON.stringify(triage));
+  const saved = (await readFile(filePath)).toString('utf8');
+  assert.match(saved, /Status: ready-for-human/);
+  assert.match(saved, /Label: ready-for-human/);
+
+  const closed = await call(tools, 'patch', { feature: 'research', kind: 'ticket', number: 1, expectedDigest: hash(saved), status: 'closed' }, root);
+  assert.equal(closed.status, 'rejected');
+  assert.match(closed.message, /允许值为 needs-triage、needs-info、ready-for-agent、ready-for-human、wontfix/);
+  assert.equal((await readFile(filePath)).toString('utf8'), saved);
 });
 test('blockedBy rejects self, missing, and cycles, then writes a parseable sorted dependency', async (t) => {
   const root = await createWorkspace(t);
@@ -251,11 +258,19 @@ test('issue_list recognizes hand-edited multiline Blocked by paths to specs and 
   assert.equal(blocked.data.items.length, 1);
 
   const manualRead = await call(tools, 'get', { feature: 'consumer', kind: 'ticket', number: 1 }, root);
+  assert.equal(manualRead.status, 'saved', JSON.stringify(manualRead));
+  const terminal = await call(tools, 'patch', {
+    feature: 'consumer', kind: 'ticket', number: 1, expectedDigest: manualRead.data.digest, status: 'done',
+  }, root);
+  assert.equal(terminal.status, 'saved', JSON.stringify(terminal));
+  const terminalText = (await readFile(path.join(root, '.scratch', 'consumer', 'issues', '01-lease-recovery.md'))).toString('utf8');
+  assert.match(terminalText, /Status: done/);
+
   const patched = await call(tools, 'patch', {
     feature: 'consumer',
     kind: 'ticket',
     number: 1,
-    expectedDigest: manualRead.data.digest,
+    expectedDigest: hash(terminalText),
     blockedBy: references.slice(0, 2),
   }, root);
   assert.equal(patched.status, 'saved', JSON.stringify(patched));
@@ -329,6 +344,66 @@ test('create and patch add multiple path dependencies to specs and implementatio
   assert.deepEqual(updatedTask.data.blockedBy, ['active-task/issues/01-active.md', 'closed-spec/spec.md']);
   const stillBlockedTask = await call(tools, 'list', { feature: 'ticket-target', kind: 'ticket', blocked: true }, root);
   assert.equal(stillBlockedTask.data.items.length, 1);
+});
+
+test('decision tickets take path dependencies while the map container refuses them', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'decision-dep', 'spec.md', '# Source spec\n\nStatus: open\n\nSource spec.\n');
+  await put(root, 'decision-dep', 'issues/01-source-question.md', '# 01: Source question\n\nType: research\nStatus: resolved\nBlocked by: —\n\nAnswered.\n');
+  await call(tools, 'create', { feature: 'explore', kind: 'map', title: 'Exploration map', body: 'Map body.' }, root);
+
+  const research = await call(tools, 'create', {
+    feature: 'explore',
+    kind: 'ticket',
+    ticketType: 'research',
+    title: 'Follow-up question',
+    body: 'Follow-up.',
+    blockedBy: ['decision-dep/issues/01-source-question.md'],
+  }, root);
+  assert.equal(research.status, 'saved', JSON.stringify(research));
+  const researchRead = await call(tools, 'get', { feature: 'explore', kind: 'ticket', number: research.data.number }, root);
+  assert.equal(researchRead.data.ticketType, 'research');
+  assert.deepEqual(researchRead.data.blockedBy, ['decision-dep/issues/01-source-question.md']);
+
+  const grilling = await call(tools, 'create', {
+    feature: 'explore',
+    kind: 'ticket',
+    ticketType: 'grilling',
+    title: 'Grilled follow-up',
+    body: 'Grilling.',
+  }, root);
+  const grillingRead = await call(tools, 'get', { feature: 'explore', kind: 'ticket', number: grilling.data.number }, root);
+  const grillingPatch = await call(tools, 'patch', {
+    feature: 'explore',
+    kind: 'ticket',
+    number: grilling.data.number,
+    expectedDigest: grillingRead.data.digest,
+    blockedBy: ['.scratch/decision-dep/issues/01-source-question.md'],
+  }, root);
+  assert.equal(grillingPatch.status, 'saved', JSON.stringify(grillingPatch));
+
+  const mapPath = await put(root, 'explore', 'map.md', '# Exploration map\n\nStatus: needs-triage\n\nMap body.\n');
+  const mapBefore = (await readFile(mapPath)).toString('utf8');
+  const mapPatch = await call(tools, 'patch', {
+    feature: 'explore',
+    kind: 'map',
+    expectedDigest: hash(mapBefore),
+    blockedBy: ['decision-dep/spec.md'],
+  }, root);
+  assert.equal(mapPatch.status, 'rejected');
+  assert.match(mapPatch.message, /探索地图本身不支持 blockedBy/);
+  assert.equal((await readFile(mapPath)).toString('utf8'), mapBefore);
+
+  const mapCreate = await call(tools, 'create', {
+    feature: 'second-explore',
+    kind: 'map',
+    title: 'Second map',
+    body: 'Map body.',
+    blockedBy: ['decision-dep/spec.md'],
+  }, root);
+  assert.equal(mapCreate.status, 'rejected');
+  assert.match(mapCreate.message, /探索地图本身不支持 blockedBy/);
 });
 
 test('path dependencies reject missing targets and cycles without changing the spec', async (t) => {
@@ -661,20 +736,18 @@ test('status repair inserts missing Status and accepts empty Status findings', a
   assert.match(await readFile(emptyPath, 'utf8'), /^Status: needs-info$/m);
 });
 
-test('status patch accepts the local review Status for task tickets', async (t) => {
+test('a ticket without Type stays ambiguous when a spec and a map are both present', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
-  await put(root, 'status-invalid', 'spec.md', '# Parent\n\nParent description.\n');
-  const filePath = await put(root, 'status-invalid', 'issues/01-ticket.md',
-    '# 01: Ticket\n\nType: task\nStatus: review\nLabel: ready-for-agent\nBlocked by: —\n\nTicket body.\n');
-  const before = (await readFile(filePath)).toString('utf8');
-  const result = await call(tools, 'patch', {
-    feature: 'status-invalid', kind: 'ticket', number: 1, expectedDigest: hash(before), status: 'ready-for-agent',
-  }, root);
-  assert.equal(result.status, 'saved', JSON.stringify(result));
-  const read = await call(tools, 'get', { feature: 'status-invalid', kind: 'ticket', number: 1 }, root);
-  assert.equal(read.data.status, 'ready-for-agent');
-  assert.equal(read.data.recognition, '已识别');
+  await put(root, 'ambiguous', 'spec.md', '# Parent\n\nParent description.\n');
+  await put(root, 'ambiguous', 'map.md', '# Parent map\n\nMap description.\n');
+  const filePath = await put(root, 'ambiguous', 'issues/01-ticket.md',
+    '# 01: Ticket\n\nStatus: ready-for-agent\n\nTicket body.\n');
+  const saved = (await readFile(filePath)).toString('utf8');
+  const result = await call(tools, 'patch', { feature: 'ambiguous', kind: 'ticket', number: 1, expectedDigest: hash(saved), status: 'ready-for-human' }, root);
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.data.typeIssue, 'missing');
+  assert.equal((await readFile(filePath)).toString('utf8'), saved);
 });
 
 test('ordinary tickets can be patched to the local review Status', async (t) => {
@@ -682,7 +755,7 @@ test('ordinary tickets can be patched to the local review Status', async (t) => 
   const tools = makeTools();
   await put(root, 'review-status', 'spec.md', '# Parent\n\nParent description.\n');
   const filePath = await put(root, 'review-status', 'issues/01-ticket.md',
-    '# 01: Ticket\n\n**Category:** enhancement\n**Status:** ready-for-agent\n**Label:** enhancement\n\nTicket body.\n');
+    '# 01: Ticket\n\nType: task\n\n**Category:** enhancement\n**Status:** ready-for-agent\n**Label:** enhancement\n\nTicket body.\n');
   const before = (await readFile(filePath, 'utf8')).toString('utf8');
   const result = await call(tools, 'patch', {
     feature: 'review-status', kind: 'ticket', number: 1, expectedDigest: hash(before), status: 'review',

@@ -170,7 +170,7 @@ export function buildActionPrompt(item, configuration) {
   if (normalized(item.status) === 'wontfix') {
     return unavailable('这张票已标记为 wontfix，不会继续处理，因此没有可执行的提示词动作。');
   }
-  if (isCompletedStatus(item.ticketType, item.status)) {
+  if (isCompletedStatus(item.status)) {
     return unavailable(`这张票已处于完成态（Status：${item.status}），没有可执行的后续动作。`);
   }
   const kind = ticketActionKind(item);
