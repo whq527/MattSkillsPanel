@@ -879,6 +879,7 @@ test('serves the action modules the panel imports, and only same-origin', async 
     ['/card-search.mjs', /export function countBodyHits/],
     ['/card-search-state.mjs', /export function beginBodySearch/],
     ['/card-search-debounce.mjs', /export function createDebounce/],
+    ['/markdown-highlight.mjs', /export function splitTextByTerms/],
   ]) {
     const response = await fetch(new URL(pathname, panel.url));
     assert.equal(response.status, 200, pathname);
@@ -1250,7 +1251,7 @@ test('skill detail renders markdown as inert text so raw HTML cannot execute', a
   assert.doesNotMatch(client, /insertAdjacentHTML|outerHTML|document\.write/);
   const renderStart = client.indexOf('function renderMarkdown');
   const renderBlock = client.slice(renderStart, client.indexOf('\nfunction ', renderStart + 10));
-  assert.match(renderBlock, /textContent/, 'Markdown 内容按文本写入');
+  assert.match(renderBlock, /appendTokenText|textContent/, 'Markdown 内容按文本写入');
   assert.match(renderBlock, /renderInline/, '行内格式同样走受控渲染');
 
   // 严格 CSP：页面自身不带内联脚本与内联样式，脚本只能来自本服务。

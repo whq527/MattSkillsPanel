@@ -332,6 +332,8 @@ button {
   button, .object-card, .entry-card { transition: none; }
   button:active:not(:disabled) { transform: none; }
   .is-refreshing .refresh-icon { animation: none; }
+  /* 减少动效：命中只保留静态底色，不脉冲。 */
+  .markdown-body mark.search-hit--first { animation: none; }
 }
 
 h1, h2, h3, p { overflow-wrap: anywhere; }
@@ -1124,6 +1126,20 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
 .markdown-body th, .markdown-body td { padding: 6px 8px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
 .markdown-body th { background: var(--surface-muted); }
 .markdown-body a { color: var(--accent); text-underline-offset: 2px; }
+/* 检索高亮：静态底色常驻；只有首个命中脉冲一次描边。减少动效时只剩底色。 */
+.markdown-body mark.search-hit {
+  padding: 0 .1em;
+  border-radius: 3px;
+  background: var(--hit-soft);
+  color: inherit;
+  box-shadow: inset 0 0 0 1px var(--hit-line);
+}
+.markdown-body mark.search-hit--first { animation: search-hit-pulse 320ms ease-out 1; }
+@keyframes search-hit-pulse {
+  0% { box-shadow: inset 0 0 0 1px var(--hit-line), 0 0 0 0 var(--hit-line); }
+  55% { box-shadow: inset 0 0 0 1px var(--hit), 0 0 0 4px var(--hit-soft); }
+  100% { box-shadow: inset 0 0 0 1px var(--hit-line), 0 0 0 0 transparent; }
+}
 .preview-unavailable {
   padding: 12px;
   border: 1px solid var(--danger-line);

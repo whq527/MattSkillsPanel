@@ -175,3 +175,25 @@ test('the panel ships the search row status line and renders hit marks only from
   // 卡片仍只由既有筛选派生，搜索不改可见集合。
   assert.doesNotMatch(client, /deriveCardFilterView\(snapshot,[^)]*bodyHit/);
 });
+
+test('the preview highlights hits in the render layer only, scrolls to the first one and honours reduced motion', async (t) => {
+  const panel = await createPanel(t);
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const css = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  // 正文渲染接收检索词条，链接文字同样走这条通道（href 不参与）。
+  assert.match(client, /function renderMarkdown\(host, markdown, headings = null, searchTerms = null\)/);
+  assert.match(client, /function linkStructureSegments\(text, searchTerms\)/);
+  assert.match(client, /appendTokenText\(link, linkText, searchTerms\)/);  assert.match(client, /mark\.className = 'search-hit'/);
+  // 高亮来源＝当前搜索结果 + 搜索模式 + 可信快照；重画用同一份正文，不重新读盘。
+  assert.match(client, /bodyHitHits\(bodySearch, \{ mode: cardSearch\.mode, stale: snapshotStale\.hidden === false \}\)/);
+  assert.match(client, /function renderPreviewSearchHighlight\(\)/);
+  assert.match(client, /renderPreview\(selectedPreviewRecord, selectedPreviewMarkdown/);
+  // 滚到首个命中：目标位置在可见高度 40% 处，略高于中线。
+  assert.match(client, /visibleHeight \* 0\.4/);
+  assert.match(client, /first\.classList\.add\('search-hit--first'\)/);
+  // 首个命中脉冲一次；减少动效时只剩静态底色。
+  assert.match(css, /\.markdown-body mark\.search-hit \{/);
+  assert.match(css, /animation: search-hit-pulse 320ms ease-out 1;/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*markdown-body mark\.search-hit--first \{ animation: none; \}/);
+});

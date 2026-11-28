@@ -578,6 +578,8 @@ export async function createPanelServer({
   const cardSearchState = await fs.readFile(path.join(extensionDirectory, 'card-search-state.mjs'));
   // 防抖模块同样是 client.js 的静态依赖：漏挂它会让整份 client.js 不执行。
   const cardSearchDebounce = await fs.readFile(path.join(extensionDirectory, 'card-search-debounce.mjs'));
+  // 预览高亮的切分规则也要挂：client.js 静态 import 它。
+  const markdownHighlight = await fs.readFile(path.join(extensionDirectory, 'markdown-highlight.mjs'));
 
   let server;
   let origin;
@@ -701,6 +703,7 @@ export async function createPanelServer({
       if (url.pathname === '/card-search.mjs') return sendFile(response, cardSearch, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-search-state.mjs') return sendFile(response, cardSearchState, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-search-debounce.mjs') return sendFile(response, cardSearchDebounce, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/markdown-highlight.mjs') return sendFile(response, markdownHighlight, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/skills') {
         try {
           return jsonResponse(response, 200, { skills: await loadSkillCatalog(skillDirectory) }, origin);

@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadSkillBody } from '../skills.mjs';
+import { splitTextByTerms as splitSearchSegments } from '../markdown-highlight.mjs';
 
 const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
 
@@ -58,12 +59,15 @@ const slice = (name, nextName) => clientSource.slice(
   clientSource.indexOf(`function ${name}`),
   clientSource.indexOf(`function ${nextName}`),
 );
-// client.js 是给浏览器用的脚本，不能直接 import；只抽取渲染所需的两个纯函数来验证行为。
+// client.js 是给浏览器用的脚本，不能直接 import；只抽取渲染用到的函数来验证行为。
+// 行内文本的切分来自独立模块，这里以同名参数注入，避免把整个模块图拖进测试。
 const { renderMarkdown } = new Function(
+  'splitSearchSegments',
   `${slice('makeElement', 'promptTemplateIsDirty')}\n`
-  + `${slice('renderInline', 'showUnavailable')}\n`
+  + `${slice('appendTokenText', 'renderInline')}\n`
+  + `${slice('renderInline', 'renderPreviewSearchHighlight')}\n`
   + 'return { renderMarkdown };',
-)();
+)(splitSearchSegments);
 
 function render(markdown, headings = null) {
   const host = new FakeElement('div');

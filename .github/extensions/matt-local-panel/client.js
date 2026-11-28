@@ -7,6 +7,8 @@ import {
   createBodySearchState, searchControlsUsable,
 } from './card-search-state.mjs';
 import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.mjs';
+import { splitSearchTerms } from './card-search.mjs';
+import { splitTextByTerms } from './markdown-highlight.mjs';
 
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
@@ -138,6 +140,8 @@ let narrowPreviewOpen = false;
 let savedListScrollTop = 0;
 let savedWindowScrollY = 0;
 let previewRequest = 0;
+// 预览重画要拿上次读到的正文：高亮是「同一份正文的另一种呈现」，不重新读盘。
+let selectedPreviewMarkdown = null;
 let busy = false;
 let directoryMenuTrigger = null;
 let entryChooserOpen = false;
@@ -833,6 +837,7 @@ function startBodySearch() {
     // 清空输入等价于没有检索：错误与「正在搜索」随旧词一起消失。
     setBodySearchStatus('');
     renderList();
+    renderPreviewSearchHighlight();
   }
 }
 
@@ -1028,20 +1033,56 @@ function renderSnapshot(nextSnapshot) {
 
 let selectedPreviewRecord = null;
 
-function renderInline(parent, source) {
+// 行内文本按命中切开后逐段写入文本节点：命中段用 <mark>，其余原样。
+// 只处理 `[可见文字](目标)` 这层结构：方括号与目标原样留下，链接目标不参与标记。
+function appendTokenText(parent, value, searchTerms) {
+  const text = String(value);
+  const segments = searchTerms?.length ? linkStructureSegments(text, searchTerms) : [{ text, hit: false }];
+  for (const segment of segments) {
+    if (!segment.hit) {
+      parent.appendChild(document.createTextNode(segment.text));
+      continue;
+    }
+    const mark = document.createElement('mark');
+    mark.className = 'search-hit';
+    mark.textContent = segment.text;
+    parent.appendChild(mark);
+  }
+}
+
+function linkStructureSegments(text, searchTerms) {
+  const out = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(/\[([^\]]*)\]\(([^)]*)\)/g)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) out.push(...splitTextByTerms(text.slice(lastIndex, index), searchTerms));
+    out.push({ text: '[' }, ...splitTextByTerms(match[1], searchTerms), { text: `](${match[2]})` });
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < text.length) out.push(...splitTextByTerms(text.slice(lastIndex), searchTerms));
+  return out;
+}
+
+function renderInline(parent, source, searchTerms = null) {
   const text = String(source);
   const token = /(`[^`]*`|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\))/g;
   let lastIndex = 0;
   for (const match of text.matchAll(token)) {
     const index = match.index ?? 0;
-    if (index > lastIndex) parent.appendChild(document.createTextNode(text.slice(lastIndex, index)));
+    if (index > lastIndex) appendTokenText(parent, text.slice(lastIndex, index), searchTerms);
     const raw = match[0];
     if (raw.startsWith('`')) {
-      parent.appendChild(makeElement('code', '', raw.slice(1, -1)));
+      const code = makeElement('code', '');
+      code.textContent = raw.slice(1, -1);
+      parent.appendChild(code);
     } else if (raw.startsWith('**') || raw.startsWith('__')) {
-      parent.appendChild(makeElement('strong', '', raw.slice(2, -2)));
+      const strong = makeElement('strong', '');
+      appendTokenText(strong, raw.slice(2, -2), searchTerms);
+      parent.appendChild(strong);
     } else if (raw.startsWith('*') || raw.startsWith('_')) {
-      parent.appendChild(makeElement('em', '', raw.slice(1, -1)));
+      const em = makeElement('em', '');
+      appendTokenText(em, raw.slice(1, -1), searchTerms);
+      parent.appendChild(em);
     } else {
       const linkText = match[2];
       const destination = match[3];
@@ -1053,21 +1094,23 @@ function renderInline(parent, source) {
         safeUrl = null;
       }
       if (safeUrl) {
-        const link = makeElement('a', '', linkText);
+        const link = makeElement('a', '');
+        // 只有链接可见文字参与高亮；href 原样保留，不参与匹配。
+        appendTokenText(link, linkText, searchTerms);
         link.href = safeUrl;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         parent.appendChild(link);
       } else {
-        parent.appendChild(document.createTextNode(raw));
+        appendTokenText(parent, raw, searchTerms);
       }
     }
     lastIndex = index + raw.length;
   }
-  if (lastIndex < text.length) parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+  if (lastIndex < text.length) appendTokenText(parent, text.slice(lastIndex), searchTerms);
 }
 
-function renderMarkdown(host, markdown, headings = null) {
+function renderMarkdown(host, markdown, headings = null, searchTerms = null) {
   host.replaceChildren();
   const lines = String(markdown).split(/\r?\n/);
   // 章节 id 由服务端从同一份正文派生；渲染时按出现顺序对齐，重复标题也能各得唯一锚点。
@@ -1082,7 +1125,7 @@ function renderMarkdown(host, markdown, headings = null) {
   const flushParagraph = () => {
     if (!paragraph.length) return;
     const block = document.createElement('p');
-    renderInline(block, paragraph.join(' '));
+    renderInline(block, paragraph.join(' '), searchTerms);
     host.appendChild(block);
     paragraph = [];
   };
@@ -1111,7 +1154,7 @@ function renderMarkdown(host, markdown, headings = null) {
       if (index < lines.length) index += 1;
       const pre = document.createElement('pre');
       const code = document.createElement('code');
-      code.textContent = codeLines.join('\n');
+      appendTokenText(code, codeLines.join('\n'), searchTerms);
       pre.appendChild(code);
       host.appendChild(pre);
       continue;
@@ -1123,7 +1166,7 @@ function renderMarkdown(host, markdown, headings = null) {
       const level = heading[1].length;
       const text = heading[2].trim().replace(/[ \t]*#*[ \t]*$/, '');
       const element = document.createElement(`h${level}`);
-      renderInline(element, text);
+      renderInline(element, text, searchTerms);
       const anchor = anchors[anchorCursor];
       if (anchor && anchor.level === level && anchor.text === text) {
         anchorCursor += 1;
@@ -1152,7 +1195,7 @@ function renderMarkdown(host, markdown, headings = null) {
       const headRow = document.createElement('tr');
       for (const value of headers) {
         const cell = document.createElement('th');
-        renderInline(cell, value);
+        renderInline(cell, value, searchTerms);
         headRow.appendChild(cell);
       }
       head.appendChild(headRow);
@@ -1163,7 +1206,7 @@ function renderMarkdown(host, markdown, headings = null) {
         const row = document.createElement('tr');
         for (const value of tableCells(lines[index])) {
           const cell = document.createElement('td');
-          renderInline(cell, value);
+          renderInline(cell, value, searchTerms);
           row.appendChild(cell);
         }
         body.appendChild(row);
@@ -1183,7 +1226,7 @@ function renderMarkdown(host, markdown, headings = null) {
         index += 1;
       }
       const block = document.createElement('p');
-      renderInline(block, content.join(' '));
+      renderInline(block, content.join(' '), searchTerms);
       quote.appendChild(block);
       host.appendChild(quote);
       continue;
@@ -1215,7 +1258,7 @@ function renderMarkdown(host, markdown, headings = null) {
           }
         }
         const item = document.createElement('li');
-        renderInline(item, match[1]);
+        renderInline(item, match[1], searchTerms);
         stack.at(-1).list.appendChild(item);
         index += 1;
       }
@@ -1246,12 +1289,13 @@ function markSnapshotStale(message) {
   snapshotStale.textContent = message;
   // 快照不可信就不再假装检索有效：停用控件、清掉已显示的命中，并作废在途请求。
   clearBodySearchForStaleSnapshot();
+  selectedPreviewMarkdown = null;
   syncSearchControls();
   for (const button of objectList.querySelectorAll('[data-object-id]')) button.disabled = true;
   showUnavailable(selectedPreviewRecord, '刷新失败；当前文件内容不可确认，已隐藏旧预览。请修复原因后再次刷新。');
 }
 
-function renderPreview(item, markdown) {
+function renderPreview(item, markdown, { highlight = false } = {}) {
   preview.replaceChildren();
   previewActions.replaceChildren();
   previewActions.hidden = item.kind !== 'ticket';
@@ -1293,8 +1337,37 @@ function renderPreview(item, markdown) {
   }
 
   const body = makeElement('div', 'markdown-body');
-  renderMarkdown(body, markdown);
+  // 高亮只取「当前搜索结果 + 搜索模式 + 可信快照」；缺一条就退回普通渲染。
+  const terms = highlight && hasSearchHit(item.id) ? splitSearchTerms(bodySearch.text) : [];
+  renderMarkdown(body, markdown, null, terms.length ? terms : null);
   preview.appendChild(body);
+  if (terms.length) bringFirstHitIntoView(body);
+}
+
+function hasSearchHit(id) {
+  // 与卡片命中标记同源：同一组条件决定「这张卡现在算不算命中」。
+  const hits = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
+  return (hits[id] || 0) > 0;
+}
+
+function previewTarget() {
+  return isNarrowCanvas() ? window : preview;
+}
+
+// 首个命中停在预览区垂直中线略上方：读起来像「这一句在这里」，而不是被顶到最上面。
+function bringFirstHitIntoView(host) {
+  const first = host.querySelector('mark.search-hit');
+  if (!first) return;
+  // 先定位、再起脉冲：滚动本身就是一次动画，不叠加。
+  const scroller = previewTarget();
+  const hitRect = first.getBoundingClientRect();
+  const previewRect = preview.getBoundingClientRect();
+  const visibleHeight = scroller === window ? Math.min(window.innerHeight, previewRect.bottom) : previewRect.height;
+  const targetTop = (scroller === window ? 0 : previewRect.top) + visibleHeight * 0.4;
+  const nextTop = (scroller === window ? window.scrollY : preview.scrollTop) + hitRect.top - targetTop;
+  scroller.scrollTo({ top: Math.max(0, nextTop), left: 0 });
+  // 类只加在首个命中上：其余命中保持静态，本就由 renderMarkdown 保证。
+  first.classList.add('search-hit--first');
 }
 
 async function loadPreview(id, { preserveBaseline = false, enterPreview = true } = {}) {
@@ -1311,6 +1384,7 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
     if (isNarrowCanvas()) previewHeading.focus();
   }
   const requestId = ++previewRequest;
+  selectedPreviewMarkdown = null;
   if (selectedPreviewRecord?.virtual) {
     const progressRow = makeElement('div', 'preview-progress-row');
     progressRow.appendChild(progressMeter(selectedPreviewRecord.progress));
@@ -1349,7 +1423,8 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
       return false;
     }
     selectedContentHash = result.contentHash ?? result.object?.contentHash ?? null;
-    renderPreview(result.object, result.markdown);
+    selectedPreviewMarkdown = result.markdown;
+    renderPreview(result.object, result.markdown, { highlight: true });
     setNotice(`已只读预览：${result.object.relativePath}`);
     return true;
   } catch (error) {
@@ -1358,6 +1433,14 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
     setNotice(error.message, true);
     return false;
   }
+}
+
+// 检索结算后按「同一份正文」重画预览：命中是渲染层的事，不重新读盘、也不改文件。
+// 是否高亮仍由 hasSearchHit 把关，因此清空、切回筛选、快照过期都会自然退回普通渲染。
+function renderPreviewSearchHighlight() {
+  if (selectedId === null || selectedPreviewMarkdown === null) return;
+  if (!selectedPreviewRecord || !findObject(selectedId)) return;
+  renderPreview(selectedPreviewRecord, selectedPreviewMarkdown, { highlight: true });
 }
 
 async function withBusy(buttons, operation) {
@@ -1748,6 +1831,7 @@ async function refreshWorkspace() {
 
   // 刷新期间快照不可信：检索控件先停手，命中标记先清掉；失败时由 markSnapshotStale 再次兜底。
   clearBodySearchForStaleSnapshot();
+  selectedPreviewMarkdown = null;
   syncSearchControls();
 
   closeDirectoryMenu(false);
@@ -1815,6 +1899,7 @@ rootForm.addEventListener('submit', (event) => {
   selectedId = null;
   selectedContentHash = null;
   selectedPreviewRecord = null;
+  selectedPreviewMarkdown = null;
   narrowPreviewOpen = false;
   cardFilters = { status: 'unfinished', types: [], labels: [] };
   cardSearch = { text: '', mode: 'filter' };
@@ -2050,13 +2135,17 @@ cardSearchInput.addEventListener('input', () => {
 async function fetchBodySearch(requestId, text) {
   try {
     const result = await postJson('/api/search', { text });
+    // 本次结算就是预览高亮的来源：只有「当前在途请求」的响应会被接受，晚到的旧词不会改写高亮。
     bodySearch = applyBodySearchResult(bodySearch, requestId, { ...result, text });
+    // 成功与失败都重画预览：失败只是「没有新命中」，既有高亮该按当前状态收回。
     renderList();
+    renderPreviewSearchHighlight();
   } catch (error) {
     // 失败不冒充「没有命中」：保留上一次结算的结果，并把错误显示在检索行里。
     const message = error instanceof Error ? error.message : String(error);
     bodySearch = applyBodySearchResult(bodySearch, requestId, { error: message, text });
     renderList();
+    renderPreviewSearchHighlight();
   }
 }
 
