@@ -43,6 +43,7 @@ const SHORTCUT_LABELS = Object.freeze({
   handoff1: '交接（写交接文档）',
   handoff2: '交接（读交接文档）',
   fixate: '沉淀',
+  checkup: '体检',
 });
 const COPY_RUNTIME_PARAMETERS = Object.freeze({
   newWayfinder: ['repo'],

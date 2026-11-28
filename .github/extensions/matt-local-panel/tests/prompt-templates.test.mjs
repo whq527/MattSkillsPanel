@@ -60,7 +60,7 @@ test('the template catalog covers each existing prompt entry and shared section'
     'tpl.diagnose', 'tpl.takeover', 'tpl.supplement', 'tpl.fix',
     'tpl.discuss', 'tpl.research', 'tpl.prototype', 'tpl.execute', 'tpl.implement',
     'specSplit', 'specExecute', 'specComplete', 'mapInspect', 'mapExecute', 'complete',
-    'tpl.handoff1', 'tpl.handoff2', 'fixate',
+    'tpl.handoff1', 'tpl.handoff2', 'fixate', 'checkup',
     'shared.firstPrinciples', 'shared.investigation', 'shared.sharedTools',
     'shared.mapTicketAdvance', 'shared.mapTicketAdvanceOpening', 'shared.mapTicketAdvanceWrapUp',
   ]) assert.ok(ids.has(id), `missing prompt template ${id}`);

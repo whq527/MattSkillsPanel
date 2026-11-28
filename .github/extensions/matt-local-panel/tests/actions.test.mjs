@@ -369,6 +369,12 @@ test('shortcut actions that solve their placeholders are copyable', () => {
   assert.equal(fixate.label, '沉淀');
   assertFullyExpanded(fixate.text);
 
+  const checkup = buildShortcutPrompt('checkup');
+  assert.equal(checkup.label, '体检');
+  assert.match(checkup.text, /游离的开放票/);
+  assert.match(checkup.text, /matt-issue_list/);
+  assertFullyExpanded(checkup.text);
+
   const handoff1 = buildShortcutPrompt('handoff1', { timestamp: '20260101-000000-000' });
   assert.equal(handoff1.label, '交接（写交接文档）');
   assert.ok(handoff1.text.includes('20260101-000000-000'));

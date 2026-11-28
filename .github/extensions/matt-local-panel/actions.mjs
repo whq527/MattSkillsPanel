@@ -30,6 +30,7 @@ export const SHORTCUT_LABELS = Object.freeze({
   handoff1: '交接（写交接文档）',
   handoff2: '交接（读交接文档）',
   fixate: '沉淀',
+  checkup: '体检',
 });
 
 const PLACEHOLDER = /\{([a-zA-Z][a-zA-Z0-9]*)\}/g;
@@ -191,14 +192,17 @@ export function handoffTimestamp(date = new Date()) {
 
 // handoff1 需要时间戳，handoff2 需要上一次会话产出的交接文档路径：两者面板都无法凭空生成。
 export function buildShortcutPrompt(kind, options = {}, configuration) {
-  if (kind === 'fixate') {
-    const template = OTHER_TEMPLATES.fixate;
+  if (Object.hasOwn(OTHER_TEMPLATES, kind)) {
+    const template = OTHER_TEMPLATES[kind];
     return {
-      actionKind: 'fixate',
-      label: SHORTCUT_LABELS.fixate,
+      actionKind: kind,
+      label: SHORTCUT_LABELS[kind],
       text: render({}, configuration, template.template),
       unavailableReason: null,
     };
+  }
+  if (kind !== 'handoff' && kind !== 'handoff1' && kind !== 'handoff2') {
+    return unavailable(`未知的独立动作「${kind}」，没有复制任何内容。`);
   }
   if (kind === 'handoff1') {
     if (!options.timestamp) {
