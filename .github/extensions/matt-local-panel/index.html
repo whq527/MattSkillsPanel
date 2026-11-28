@@ -100,12 +100,7 @@
       </div>
       <div class="entry-cards">
         <button type="button" class="entry-card explore-card" data-copy-prompt="newWayfinder">
-          <span class="entry-card-main">
-            <span class="entry-card-copy">
-              <span class="entry-card-kicker">探索地图</span>
-              <strong>目标大而模糊</strong>
-              <span class="entry-card-description" data-entry-description>想清楚了要做什么，没想清楚细节，也没想清楚做到什么程度。</span>
-            </span>
+          <span class="entry-card-body">
             <svg class="entry-card-art" aria-hidden="true" viewBox="0 0 184 88" focusable="false">
               <rect x="4" y="34" width="46" height="20" rx="10" fill="none" stroke="var(--entry-accent)" stroke-dasharray="3 2"/>
               <text x="27" y="47" text-anchor="middle">需求</text>
@@ -117,9 +112,15 @@
               <text x="80" y="48" text-anchor="middle">?</text>
               <text x="80" y="72" text-anchor="middle">?</text>
               <path d="M88 20c12 0 12 22 28 24m-28 0h28m-28 24c12 0 12-22 28-24" fill="none" stroke="currentColor" stroke-dasharray="3 3" opacity=".55"/>
-              <circle cx="145" cy="44" r="10" fill="var(--surface)" stroke="var(--entry-accent)" stroke-width="1.5"/>
+              <circle cx="145" cy="44" r="10" fill="var(--entry-art-node)" stroke="var(--entry-accent)" stroke-width="1.5"/>
               <circle cx="145" cy="44" r="4" fill="none" stroke="var(--entry-accent)" opacity=".75"/>
             </svg>
+            <span class="entry-card-copy">
+              <span class="entry-card-kicker">探索地图</span>
+              <span class="entry-card-headline">目标大而模糊</span>
+              <span class="entry-card-description" data-entry-description>想清楚了要做什么，没想清楚细节，也没想清楚做到什么程度。</span>
+              <span class="entry-card-action"><svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3.5v9l7.5-4.5z" fill="currentColor"/></svg>执行</span>
+            </span>
           </span>
           <span class="entry-skill-chain" aria-label="技能链：wayfinder、prototype、research、grilling、domain-modeling、to-spec、to-tickets">
             <span class="entry-chain-node">/wayfinder</span><span class="entry-chain-arrow" aria-hidden="true">→</span>
@@ -134,15 +135,9 @@
             <span class="entry-chain-node entry-chain-next">/to-spec</span><span class="entry-chain-arrow" aria-hidden="true">→</span>
             <span class="entry-chain-node entry-chain-next">/to-tickets</span>
           </span>
-          <span class="entry-card-action"><svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3.5v9l7.5-4.5z" fill="currentColor"/></svg>执行</span>
         </button>
         <button type="button" class="entry-card implementation-card" data-copy-prompt="newSpec">
-          <span class="entry-card-main">
-            <span class="entry-card-copy">
-              <span class="entry-card-kicker">实施地图</span>
-              <strong>目标明确清晰</strong>
-              <span class="entry-card-description" data-entry-description>要做什么、细节和做到什么程度都想清楚了，还没写成规格。</span>
-            </span>
+          <span class="entry-card-body">
             <svg class="entry-card-art" aria-hidden="true" viewBox="0 0 184 88" focusable="false">
               <rect x="4" y="34" width="46" height="20" rx="10" fill="none" stroke="var(--entry-accent)" stroke-width="1.4"/>
               <text x="27" y="47" text-anchor="middle">需求</text>
@@ -156,9 +151,15 @@
                 <path d="m76 17 2 2 3-4m-5 20 2 2 3-4m-5 20 2 2 3-4m-5 20 2 2 3-4"/>
                 <path d="M110 17c10 0 10 25 25 27m-25-9c10 0 10 9 25 9m-25 9c10 0 10-9 25-9m-25 27c10 0 10-25 25-27"/>
               </g>
-              <circle cx="145" cy="44" r="10" fill="var(--surface)" stroke="var(--entry-accent)" stroke-width="1.5"/>
+              <circle cx="145" cy="44" r="10" fill="var(--entry-art-node)" stroke="var(--entry-accent)" stroke-width="1.5"/>
               <path d="m140 44 3 3 6-7" fill="none" stroke="var(--entry-accent)" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
             </svg>
+            <span class="entry-card-copy">
+              <span class="entry-card-kicker">实施地图</span>
+              <span class="entry-card-headline">目标明确清晰</span>
+              <span class="entry-card-description" data-entry-description>要做什么、细节和做到什么程度都想清楚了，还没写成规格。</span>
+              <span class="entry-card-action"><svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3.5v9l7.5-4.5z" fill="currentColor"/></svg>执行</span>
+            </span>
           </span>
           <span class="entry-skill-chain" aria-label="技能链：grill-with-docs、to-spec、to-tickets">
             <span class="entry-chain-node entry-chain-next">/grill-with-docs</span><span class="entry-chain-arrow" aria-hidden="true">→</span>
@@ -166,7 +167,6 @@
             <span class="entry-chain-node entry-chain-next">/to-spec</span><span class="entry-chain-arrow" aria-hidden="true">→</span>
             <span class="entry-chain-node entry-chain-next">/to-tickets</span>
           </span>
-          <span class="entry-card-action"><svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3.5v9l7.5-4.5z" fill="currentColor"/></svg>执行</span>
         </button>
       </div>
       <p class="popover-help">点击卡片只复制提示词；不会创建、切换或预填会话，也不会自动发送。</p>

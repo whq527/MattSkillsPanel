@@ -1321,8 +1321,32 @@ test('hovering an entry card keeps its own paper colours instead of the global b
   const hoverRule = styles.match(/\.entry-card:hover[^{]*\{[^}]*\}/g)?.join('\n') ?? '';
   assert.ok(hoverRule, '卡片有自己的悬停规则');
   assert.doesNotMatch(hoverRule, /--accent/, '悬停不换成强调色实心底');
-  assert.match(hoverRule, /background:\s*var\(--surface-muted\)/, '悬停只做纸面级别的提亮');
-  assert.match(hoverRule, /color:\s*var\(--ink\)/, '悬停时正文仍是墨色');
+  assert.match(hoverRule, /background:\s*var\(--entry-surface\)/, '悬停保持深色纸面，不刷实心底');
+  assert.match(hoverRule, /color:\s*var\(--entry-text\)/, '悬停时正文仍是浅色字');
   // 选择器要压过 button:hover:not(:disabled)。
   assert.match(styles, /button\.entry-card:hover:not\(:disabled\)/, '用更高优先级覆盖全局按钮悬停');
+});
+
+test('entry cards use the dark panel layout with the diagram above the copy and a separate chain strip', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  const chooser = html.slice(html.indexOf('id="entry-chooser"'), html.indexOf('id="path-dialog"'));
+
+  // 图形与文案并排成一整块深色面板，技能链单独成一横条，不再挤在说明下面。
+  const body = chooser.match(/<span class="entry-card-body">[\s\S]*?<\/span>\s*<span class="entry-skill-chain"/);
+  assert.ok(body, '卡片正文与技能链是两块');
+  assert.ok(body[0].indexOf('entry-card-art') < body[0].indexOf('entry-card-copy'), '图形在文案之前');
+  assert.ok(body[0].indexOf('entry-card-copy') < body[0].indexOf('entry-card-action'), '执行标记留在文案块里');
+
+  // 视觉：卡片用深色底与彩色描边，强调色按卡片区分（探索紫、实施蓝）。
+  assert.match(styles, /\.entry-card \{[\s\S]*?background:\s*var\(--entry-surface\)/);
+  assert.match(styles, /\.explore-card \{[\s\S]*?--entry-accent:\s*var\(--entry-violet\)/);
+  assert.match(styles, /\.implementation-card \{[\s\S]*?--entry-accent:\s*var\(--entry-blue\)/);
+  assert.match(styles, /\.entry-card-headline \{[\s\S]*?color:\s*var\(--entry-accent\)/);
+  assert.match(styles, /\.entry-card-art \{[\s\S]*?background:\s*var\(--entry-art\)/);
+  assert.match(styles, /\.entry-skill-chain \{[\s\S]*?background:\s*var\(--entry-strip\)/);
+  // 深色卡片里的小字要用浅色，不能再沿用浅色主题的 --muted。
+  assert.match(styles, /\.entry-card-description \{[\s\S]*?color:\s*var\(--entry-text-soft\)/);
 });

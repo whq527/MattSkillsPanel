@@ -200,7 +200,7 @@ button {
   top: 72px;
   right: max(12px, calc((100vw - 1500px) / 2 + 32px));
   z-index: 12;
-  width: min(440px, calc(100vw - 24px));
+  width: min(540px, calc(100vw - 24px));
   max-height: calc(100vh - 88px);
   overflow: auto;
   padding: 14px;
@@ -229,68 +229,88 @@ button {
   line-height: 1;
 }
 .popover-close:hover { color: var(--ink); background: var(--surface-muted); }
-.entry-cards { display: grid; gap: 9px; }
+.entry-cards { display: grid; gap: 10px; }
+/* 入口卡片参照深色卡片版式：整块深底、彩色描边，图在左、文案在右，技能链单独一条。
+   卡片是 <button>，所以底色与强调色都走自己的变量，不吃浅色主题的 --surface / --info。 */
 .entry-card {
+  --entry-surface: #14161C;
+  --entry-art: #1B1E26;
+  --entry-art-node: #14161C;
+  --entry-strip: #101218;
+  --entry-text: #F2F4F8;
+  --entry-text-soft: #C3C7D2;
+  --entry-violet: #C08CFF;
+  --entry-blue: #6FA8FF;
+  --entry-accent: var(--entry-violet);
+  --entry-soft: #2A2138;
   display: grid;
-  gap: 9px;
+  gap: 10px;
   width: 100%;
   min-height: 0;
-  padding: 10px;
+  padding: 12px;
   border-width: 1px;
-  border-radius: var(--radius-md);
-  color: var(--ink);
-  background: var(--surface);
+  border-style: solid;
+  border-radius: 12px;
+  color: var(--entry-text);
+  background: var(--entry-surface);
   text-align: left;
   font-weight: 400;
+  box-shadow: none;
 }
-.entry-card:hover { filter: none; transform: translate(-2px, -2px); box-shadow: var(--paper-inset), var(--hard-shadow-sm); }
-/* 卡片本身是 <button>，会吃到全局 button:hover 的 --accent-hover 实心底，
-   而卡片正文用 --ink / --muted，绿底上就成了一片看不清的浅色字。
-   这里连同 color 一起用更高优先级压过全局按钮悬停，只做纸面级别的提亮。 */
+/* 卡片内部是深色纸面，悬停只让描边更亮、微微抬起，绝不再刷实心底。 */
 button.entry-card:hover:not(:disabled), .entry-card:hover {
-  color: var(--ink);
-  background: var(--surface-muted);
-  box-shadow: var(--paper-inset), var(--hard-shadow-sm);
+  color: var(--entry-text);
+  background: var(--entry-surface);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+  transform: translateY(-1px);
 }
-.entry-card:hover .entry-card-description,
-.entry-card:hover .entry-skill-chain,
-.entry-card:hover .entry-chain-arrow { color: var(--muted); }
-.entry-card:hover .entry-card-kicker,
-.entry-card:hover .entry-card-action { color: var(--info); }
-.entry-card:focus-visible { outline-offset: 2px; }
-.explore-card { --entry-accent: var(--info); --entry-soft: var(--info-soft); border-color: var(--info); }
-.implementation-card { --entry-accent: var(--info); --entry-soft: var(--info-soft); border-color: var(--info); }
-.entry-card-main {
+button.entry-card:active:not(:disabled) { transform: translateY(0); box-shadow: none; }
+.entry-card:focus-visible { outline-offset: 3px; outline-color: var(--entry-accent); }
+.explore-card { --entry-accent: var(--entry-violet); --entry-soft: #2A2138; border-color: var(--entry-violet); }
+.implementation-card { --entry-accent: var(--entry-blue); --entry-soft: #1E2A3D; border-color: var(--entry-blue); }
+.entry-card-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(112px, 42%);
+  grid-template-columns: minmax(0, 52%) minmax(0, 1fr);
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 9px;
+  background: var(--entry-surface);
 }
 .entry-card-copy { display: grid; gap: 4px; min-width: 0; }
 .entry-card-art {
   display: block;
+  order: -1;
   width: 100%;
   height: auto;
   overflow: visible;
-  border: 1px solid var(--line);
+  padding: 6px 4px;
+  border: 0;
   border-radius: 8px;
-  color: var(--muted);
-  background: var(--surface-muted);
-  font: 10px/1 ui-monospace, Consolas, monospace;
+  color: var(--entry-text-soft);
+  background: var(--entry-art);
+  font: 11px/1 ui-monospace, Consolas, monospace;
 }
-.entry-card-kicker { font-size: .75rem; font-weight: 800; letter-spacing: .04em; }
-.explore-card .entry-card-kicker, .explore-card .entry-card-action { color: var(--info); }
-.implementation-card .entry-card-kicker, .implementation-card .entry-card-action { color: var(--info); }
-.entry-card strong { font-size: 1rem; }
-.entry-card-description { color: var(--muted); font-size: .8rem; }
+.entry-card-kicker { color: var(--entry-accent); font-size: .74rem; font-weight: 650; letter-spacing: .02em; }
+.explore-card .entry-card-kicker, .explore-card .entry-card-action { color: var(--entry-violet); }
+.implementation-card .entry-card-kicker, .implementation-card .entry-card-action { color: var(--entry-blue); }
+.entry-card-headline { color: var(--entry-accent); font-size: 1.22rem; font-weight: 800; line-height: 1.25; }
+.entry-card-description { color: var(--entry-text-soft); font-size: .82rem; line-height: 1.6; }
+.entry-card:hover .entry-card-description,
+.entry-card:hover .entry-skill-chain,
+.entry-card:hover .entry-chain-arrow { color: var(--entry-text-soft); }
 .entry-skill-chain {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  color: var(--muted);
-  font: .67rem/1.35 ui-monospace, Consolas, monospace;
+  padding: 8px 9px;
+  border-radius: 8px;
+  color: var(--entry-text-soft);
+  background: var(--entry-strip);
+  font: .68rem/1.4 ui-monospace, Consolas, monospace;
 }
 .entry-chain-node {
   display: inline-flex;
@@ -301,11 +321,11 @@ button.entry-card:hover:not(:disabled), .entry-card:hover {
   background: var(--entry-soft);
   white-space: nowrap;
 }
-.entry-chain-branches { display: inline-flex; flex-wrap: wrap; gap: 3px; }
-.entry-chain-goal { border-style: dashed; color: var(--muted); background: transparent; }
-.entry-chain-next { border-color: var(--info); color: var(--info); background: var(--info-soft); }
-.entry-chain-arrow { color: var(--muted); }
-.entry-card-action { display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; font-size: .8rem; font-weight: 750; }
+.entry-chain-branches { display: inline-flex; flex-direction: column; gap: 2px; }
+.entry-chain-goal { border-style: dashed; color: var(--entry-text-soft); background: transparent; }
+.entry-chain-next { border-color: var(--entry-accent); color: var(--entry-accent); background: var(--entry-soft); }
+.entry-chain-arrow { color: var(--entry-text-soft); }
+.entry-card-action { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: .8rem; font-weight: 750; }
 .popover-help { margin: 9px 2px 0; color: var(--muted); font-size: .76rem; }
 
 .path-dialog {
@@ -1416,10 +1436,8 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
     color: var(--accent);
     background: var(--accent-soft);
   }
-  .entry-card { color: var(--ink); background: var(--surface); }
+  /* 入口卡片自带深色纸面，暗色外观下不必再套一遍主题色。 */
   .entry-card:hover { filter: none; }
-  .explore-card .entry-card-kicker, .explore-card .entry-card-action { color: var(--info); }
-  .implementation-card .entry-card-kicker, .implementation-card .entry-card-action { color: var(--info); }
   input { border-color: var(--line); }
 }
 
