@@ -98,8 +98,8 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1 1 320px;
-  min-width: 0;
+  flex: 1 1 260px;
+  min-width: 200px;
   padding: 4px 4px 4px 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -114,7 +114,9 @@ button {
   color: var(--ink);
   background: transparent;
 }
-.card-search-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.card-search-input::-webkit-search-cancel-button { display: none; }
+.card-search-input:focus { outline: none; }
+.card-search-input:focus-visible { outline: none; }
 .card-search-modes { display: inline-flex; flex: none; gap: 2px; }
 .card-search-mode {
   min-height: 26px;

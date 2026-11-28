@@ -93,6 +93,7 @@ export async function scanWorkspace(root) {
     errors: [],
   };
   const internals = new Map();
+  const bodies = new Map();
   const errors = result.errors;
   const addError = (relativePath, reason) => errors.push({ relativePath, reason });
 
@@ -101,17 +102,17 @@ export async function scanWorkspace(root) {
   try {
     scratchInfo = await fs.lstat(scratchPath);
   } catch (error) {
-    if (error.code === 'ENOENT') return { result, internals };
+    if (error.code === 'ENOENT') return { result, internals, bodies };
     addError('.scratch', `无法读取约定目录：${error.message}`);
-    return { result, internals };
+    return { result, internals, bodies };
   }
   if (scratchInfo.isSymbolicLink()) {
     addError('.scratch', '约定目录是符号链接；为避免越界读取已拒绝。');
-    return { result, internals };
+    return { result, internals, bodies };
   }
   if (!scratchInfo.isDirectory()) {
     addError('.scratch', '约定路径存在，但不是目录。');
-    return { result, internals };
+    return { result, internals, bodies };
   }
 
   let scratchRoot;
@@ -119,12 +120,12 @@ export async function scanWorkspace(root) {
     scratchRoot = await fs.realpath(scratchPath);
     if (!isWithin(root, scratchRoot)) {
       addError('.scratch', '约定目录的真实路径越出已确认工作区。');
-      return { result, internals };
+      return { result, internals, bodies };
     }
     await fs.access(scratchRoot, fsConstants.R_OK | fsConstants.X_OK);
   } catch (error) {
     addError('.scratch', `无法读取约定目录：${error.message}`);
-    return { result, internals };
+    return { result, internals, bodies };
   }
   result.scratchPresent = true;
 
@@ -133,12 +134,12 @@ export async function scanWorkspace(root) {
     features = await fs.readdir(scratchRoot, { withFileTypes: true });
   } catch (error) {
     addError('.scratch', `无法列出约定目录：${error.message}`);
-    return { result, internals };
+    return { result, internals, bodies };
   }
   const featureDirs = features.filter((entry) => entry.isDirectory() || entry.isSymbolicLink());
   if (featureDirs.length > MAX_FEATURES) {
     addError('.scratch', `目录数量超过 ${MAX_FEATURES} 上限；扫描不完整。`);
-    return { result, internals };
+    return { result, internals, bodies };
   }
 
   let ticketCount = 0;
@@ -188,6 +189,7 @@ export async function scanWorkspace(root) {
         candidateParents.push(record);
         parentsByKind.set(kind, record);
         internals.set(id, { ...context, ticketNumbers: [] });
+        bodies.set(id, { contentHash: record.contentHash, markdown: raw });
       } catch (error) {
         const record = unreadableObject({ ...context, reason: error.message });
         candidateParents.push(record);
@@ -359,6 +361,7 @@ export async function scanWorkspace(root) {
         record.contentHash = hashMarkdown(raw);
         result.tickets.push(record);
         internals.set(id, ticketContext);
+        bodies.set(id, { contentHash: record.contentHash, markdown: raw });
       } catch (error) {
         const virtualReason = '无法读取票据正文，无法确定 Type 和归属父对象。';
         const ticketContext = {
@@ -432,7 +435,7 @@ export async function scanWorkspace(root) {
     parent.progress = { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
   }
 
-  return { result, internals };
+  return { result, internals, bodies };
 }
 
 function jsonResponse(response, status, value, origin) {
@@ -551,6 +554,7 @@ export async function createPanelServer({
     snapshot: null,
     snapshotError: null,
     internals: new Map(),
+    bodies: new Map(),
     workspaceSource: null,
     workspaceMessage: null,
     promptConfigDirectory,
@@ -568,6 +572,8 @@ export async function createPanelServer({
   const markdown = await fs.readFile(path.join(extensionDirectory, 'markdown.mjs'));
   const refreshChange = await fs.readFile(path.join(extensionDirectory, 'refresh-change.mjs'));
   const cardFilter = await fs.readFile(path.join(extensionDirectory, 'card-filter.mjs'));
+  // 浏览器端唯一一份检索规范化；漏挂它会令 card-filter.mjs 的依赖解析失败、整个 client.js 不执行。
+  const cardSearch = await fs.readFile(path.join(extensionDirectory, 'card-search.mjs'));
 
   let server;
   let origin;
@@ -608,6 +614,7 @@ export async function createPanelServer({
     state.snapshot = null;
     state.snapshotError = null;
     state.internals.clear();
+    state.bodies.clear();
     state.workspaceSource = null;
     state.workspaceMessage = null;
 
@@ -644,6 +651,7 @@ export async function createPanelServer({
     state.root = root;
     state.snapshot = scanned.result;
     state.internals = scanned.internals;
+    state.bodies = scanned.bodies;
     state.workspaceSource = 'automatic';
     return renderSnapshot();
   });
@@ -686,6 +694,7 @@ export async function createPanelServer({
       if (url.pathname === '/markdown.mjs') return sendFile(response, markdown, 'text/javascript; charset=utf-8');
       if (url.pathname === '/refresh-change.mjs') return sendFile(response, refreshChange, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-filter.mjs') return sendFile(response, cardFilter, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/card-search.mjs') return sendFile(response, cardSearch, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/skills') {
         try {
           return jsonResponse(response, 200, { skills: await loadSkillCatalog(skillDirectory) }, origin);
@@ -791,13 +800,14 @@ export async function createPanelServer({
         try {
           const root = await validateWorkspaceRoot(recordedRoot);
           if (root !== recordedRoot) throw new Error('目录真实路径已变化；为避免刷新其他目录，已拒绝本次扫描。');
-          const { result, internals } = await scanWorkspace(root);
+          const { result, internals, bodies } = await scanWorkspace(root);
           state.refreshRoot = root;
           state.snapshotError = null;
           if (!result.scratchPresent && !state.root) {
             const scratchError = result.errors.find((item) => item.relativePath === '.scratch');
             state.snapshot = null;
             state.internals.clear();
+            state.bodies.clear();
             state.workspaceMessage = scratchError
               ? `无法安全使用当前会话工作目录下的 .scratch：${scratchError.reason} 可修复后刷新重试。`
               : '当前会话工作目录下仍不存在 .scratch；初始化后可再次刷新。';
@@ -806,12 +816,14 @@ export async function createPanelServer({
           state.root = root;
           state.snapshot = result;
           state.internals = internals;
+          state.bodies = bodies;
           state.workspaceMessage = null;
           if (!state.workspaceSource) state.workspaceSource = 'automatic';
           return jsonResponse(response, 200, renderSnapshot(), origin);
         } catch (error) {
           state.snapshot = null;
           state.internals.clear();
+          state.bodies.clear();
           const detail = error instanceof Error ? error.message : String(error);
           state.snapshotError = {
             relativePath: '.scratch',
@@ -946,14 +958,16 @@ export async function createPanelServer({
         state.snapshot = null;
         state.snapshotError = null;
         state.internals.clear();
+        state.bodies.clear();
         state.workspaceSource = null;
         state.workspaceMessage = null;
         const root = await validateWorkspaceRoot(body.root);
         state.refreshRoot = root;
-        const { result, internals } = await scanWorkspace(root);
+        const { result, internals, bodies } = await scanWorkspace(root);
         state.root = root;
         state.snapshot = result;
         state.internals = internals;
+        state.bodies = bodies;
         state.workspaceSource = 'manual';
         state.workspaceMessage = null;
         return jsonResponse(response, 200, renderSnapshot(), origin);
@@ -998,6 +1012,7 @@ export async function createPanelServer({
             };
           const contentHash = hashMarkdown(markdown);
           record.contentHash = contentHash;
+          state.bodies.set(current.id, { contentHash, markdown });
           return jsonResponse(response, 200, { object: publicObject(record), markdown, contentHash }, origin);
         } catch (error) {
           return jsonResponse(response, 200, {
