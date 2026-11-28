@@ -2334,7 +2334,7 @@ for (const [kind, copy] of Object.entries({
   const card = entryChooser.querySelector(`[data-copy-prompt="${kind}"]`);
   if (!card) continue;
   card.querySelector('.entry-card-kicker').textContent = copy.title;
-  card.querySelector('strong').textContent = copy.state;
+  card.querySelector('.entry-card-headline').textContent = copy.state;
   card.querySelector('[data-entry-description]').textContent = copy.body;
 }
 

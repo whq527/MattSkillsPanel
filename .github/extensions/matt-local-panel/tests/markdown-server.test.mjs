@@ -1327,6 +1327,32 @@ test('hovering an entry card keeps its own paper colours instead of the global b
   assert.match(styles, /button\.entry-card:hover:not\(:disabled\)/, '用更高优先级覆盖全局按钮悬停');
 });
 
+test('the entry card copy sync never targets a missing node', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+
+  // 客户端启动时会用 ENTRY_CARD_COPY 逐块写回卡片文案：选择器必须和 HTML 里的类名一致，
+  // 否则会对 null 赋值，整个脚本在会话恢复之前就中断，面板看起来永远空白。
+  const syncBlock = client.slice(client.indexOf('for (const [kind, copy] of Object.entries({'));
+  const selectors = [...syncBlock.slice(0, 600).matchAll(/card\.querySelector\('([^']+)'\)/g)]
+    .map((match) => match[1]);
+  assert.ok(selectors.length >= 3, '三块文案都从 HTML 里取');
+
+  const cardHtml = html.slice(html.indexOf('class="entry-card explore-card"'));
+  const cardMarkup = cardHtml.slice(0, cardHtml.indexOf('</button>'));
+  for (const selector of selectors) {
+    if (selector.startsWith('[data-')) {
+      assert.ok(cardMarkup.includes(selector.slice(1, -1)), `${selector} 在卡片里存在`);
+      continue;
+    }
+    const className = selector.replace(/^\./, '');
+    assert.ok(cardMarkup.includes(`class="${className}"`), `${selector} 在卡片里存在`);
+  }
+  // 标题不再是 <strong>，任何 querySelector('strong') 都会拿到 null。
+  assert.doesNotMatch(client, /\.entry-card[^;\n]*querySelector\('strong'\)/);
+});
+
 test('the entry chooser line height survives the panel base font setting', async (t) => {
   const panel = await createPanel(t);
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
