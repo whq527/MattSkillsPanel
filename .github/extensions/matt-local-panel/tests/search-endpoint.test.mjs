@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createPanelServer } from '../server.mjs';
+
+async function createWorkspace(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'matt-local-panel-search-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+async function createPanel(t) {
+  const panel = await createPanelServer({});
+  t.after(() => panel.close());
+  return panel;
+}
+
+async function post(panel, endpoint, body = {}) {
+  const origin = new URL(panel.url).origin;
+  return fetch(`${origin}${endpoint}`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+async function writeFeature(root, feature, spec, tickets) {
+  const dir = path.join(root, '.scratch', feature);
+  await mkdir(path.join(dir, 'issues'), { recursive: true });
+  await writeFile(path.join(dir, 'spec.md'), spec);
+  for (const [name, markdown] of Object.entries(tickets)) {
+    await writeFile(path.join(dir, 'issues', name), markdown);
+  }
+}
+
+test('search returns per-id hit counts, a library total and unreadable count without any body text', async (t) => {
+  const root = await createWorkspace(t);
+  await writeFeature(root, 'demo', '# Demo\n\n规格正文里也写着关键词\n', {
+    '01-first.md': '# First\n\nType: task\nStatus: ready-for-agent\n\n关键词一次\n',
+    '02-second.md': '# Second\n\nType: task\nStatus: ready-for-agent\n\n关键词一次，关键词两次\n',
+  });
+  await writeFile(
+    path.join(root, '.scratch', 'demo', 'issues', '03-big.md'),
+    '# Big\n\nType: task\nStatus: ready-for-agent\n\n' + '关键词'.repeat(400_000),
+  );
+
+  const panel = await createPanel(t);
+  const selected = await (await post(panel, '/api/select-root', { root })).json();
+  const first = selected.tickets.find((item) => item.ticketNumber === '01');
+  const second = selected.tickets.find((item) => item.ticketNumber === '02');
+  const spec = selected.parents.find((item) => item.kind === 'spec');
+
+  const whole = await post(panel, '/api/search', { text: '关键词' });
+  assert.equal(whole.status, 200);
+  const raw = await whole.text();
+  const body = JSON.parse(raw);
+  assert.equal(body.hits[first.id], 1);
+  assert.equal(body.hits[second.id], 2);
+  assert.equal(body.hits[spec.id], 1);
+  // 全库命中：三张可读卡片都算上，超限那张不可读、不参与。
+  assert.equal(body.totalHits, 4);
+  assert.equal(body.unreadable, 1);
+  // 只下发数值：响应里不能出现任何正文片段、偏移或 markdown 字段。
+  assert.doesNotMatch(raw, /关键词一次/);
+  assert.doesNotMatch(raw, /markdown|snippet|offset|excerpt/i);
+
+  const scoped = await (await post(panel, '/api/search', { text: '关键词', ids: [first.id] })).json();
+  assert.deepEqual(scoped.hits, { [first.id]: 1 });
+  // 目标集合只收窄逐 id 命中；全库命中与不可读计数仍按整个快照统计。
+  assert.equal(scoped.totalHits, 4);
+  assert.equal(scoped.unreadable, 1);
+
+  const none = await (await post(panel, '/api/search', { text: '不存在的词' })).json();
+  assert.deepEqual(none.hits, {});
+  assert.equal(none.totalHits, 0);
+});
+
+test('search rejects cross-origin requests and oversized bodies like every other endpoint', async (t) => {
+  const root = await createWorkspace(t);
+  await writeFeature(root, 'demo', '# Demo\n', {});
+
+  const panel = await createPanel(t);
+  await post(panel, '/api/select-root', { root });
+  const origin = new URL(panel.url).origin;
+
+  const foreign = await fetch(`${origin}/api/search`, {
+    method: 'POST',
+    headers: { origin: 'http://evil.example', 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'a' }),
+  });
+  assert.equal(foreign.status, 403);
+
+  const oversized = await fetch(`${origin}/api/search`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'x'.repeat(17 * 1024) }),
+  });
+  assert.equal(oversized.status, 413);
+
+  // 服务端重启后索引即失效：快照不可信时必须 409，而不是拿空结果冒充「没有命中」。
+  const invalid = await post(panel, '/api/search', { text: 42 });
+  assert.equal(invalid.status, 400);
+});
+
+test('search answers 409 when no snapshot is loaded', async (t) => {
+  const root = await createWorkspace(t);
+  const panel = await createPanel(t);
+  const response = await post(panel, '/api/search', { text: 'x' });
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /工作区/);
+  assert.ok(root);
+});
+
+test('search ignores virtual parents that have no file of their own', async (t) => {
+  const root = await createWorkspace(t);
+  await writeFeature(root, 'demo', '# Demo\n', {
+    '01-orphan.md': '# Orphan\n\nType: research\nStatus: ready-for-agent\n\n关键词正文\n',
+  });
+
+  const panel = await createPanel(t);
+  const selected = await (await post(panel, '/api/select-root', { root })).json();
+  const virtual = selected.parents.find((item) => item.virtual);
+  const ticket = selected.tickets.find((item) => item.ticketNumber === '01');
+  assert.ok(virtual);
+  assert.ok(ticket);
+
+  const body = await (await post(panel, '/api/search', { text: '关键词', ids: [virtual.id] })).json();
+  // 虚拟父级没有正文，也不是目标；请求它的 id 不会牵出别人的命中。
+  assert.deepEqual(body.hits, {});
+  assert.equal(body.totalHits, 1);
+  assert.equal(body.unreadable, 0);
+
+  const scoped = await (await post(panel, '/api/search', { text: '关键词', ids: [ticket.id] })).json();
+  assert.deepEqual(scoped.hits, { [ticket.id]: 1 });
+});

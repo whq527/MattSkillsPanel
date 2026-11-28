@@ -11,6 +11,7 @@ import {
   previewPromptTemplate, savePromptTemplate, validatePromptTemplate,
 } from './prompt-templates.mjs';
 import { loadSkillCatalog, loadSkillBody } from './skills.mjs';
+import { countBodyHits, hasSearchTerms, searchableMarkdownText, splitSearchTerms } from './card-search.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -574,6 +575,7 @@ export async function createPanelServer({
   const cardFilter = await fs.readFile(path.join(extensionDirectory, 'card-filter.mjs'));
   // 浏览器端唯一一份检索规范化；漏挂它会令 card-filter.mjs 的依赖解析失败、整个 client.js 不执行。
   const cardSearch = await fs.readFile(path.join(extensionDirectory, 'card-search.mjs'));
+  const cardSearchState = await fs.readFile(path.join(extensionDirectory, 'card-search-state.mjs'));
 
   let server;
   let origin;
@@ -695,6 +697,7 @@ export async function createPanelServer({
       if (url.pathname === '/refresh-change.mjs') return sendFile(response, refreshChange, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-filter.mjs') return sendFile(response, cardFilter, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-search.mjs') return sendFile(response, cardSearch, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/card-search-state.mjs') return sendFile(response, cardSearchState, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/skills') {
         try {
           return jsonResponse(response, 200, { skills: await loadSkillCatalog(skillDirectory) }, origin);
@@ -1022,6 +1025,33 @@ export async function createPanelServer({
           }, origin);
         }
       });
+    }
+
+    // 检索端点只回数值：不把正文、片段或偏移下发给浏览器。
+    if (url.pathname === '/api/search') {
+      if (!state.root || !state.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
+      if (typeof body.text !== 'string') throw new RequestError(400, '检索文本无效。');
+      if (body.ids !== undefined && (!Array.isArray(body.ids) || body.ids.some((id) => typeof id !== 'string'))) {
+        throw new RequestError(400, '目标 id 集合必须是字符串数组。');
+      }
+      const terms = splitSearchTerms(body.text);
+      const hits = {};
+      let totalHits = 0;
+      let unreadable = 0;
+      const targets = body.ids === undefined ? null : new Set(body.ids);
+      for (const item of [...state.snapshot.parents, ...state.snapshot.tickets]) {
+        const cached = state.bodies.get(item.id);
+        if (!cached) {
+          // 虚拟父级没有文件；可读对象的正文都在缓存里，缺条目即不可读。
+          if (!item.virtual) unreadable += 1;
+          continue;
+        }
+        if (!hasSearchTerms(terms)) continue;
+        const count = countBodyHits(searchableMarkdownText(cached.markdown), terms);
+        totalHits += count;
+        if (count > 0 && (!targets || targets.has(item.id))) hits[item.id] = count;
+      }
+      return jsonResponse(response, 200, { hits, totalHits, unreadable }, origin);
     }
 
     throw new RequestError(404, '请求接口不存在。');
