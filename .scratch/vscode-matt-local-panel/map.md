@@ -1,3 +1,4 @@
+Status: closed
 ## Destination
 
 为“VS Code 中的 Matt 本地任务面板”确定可进入开发的首版规格与技术选型：明确本地 Markdown 兼容边界、结构化读写工具、卡片交互和当前 Copilot SDK 会话的提示词接入方式。
