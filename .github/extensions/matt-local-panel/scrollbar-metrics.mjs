@@ -53,6 +53,53 @@ export function maxThumbScrollStep({ scrollHeight, clientHeight }) {
   return reach > 0 ? extent / reach : extent;
 }
 
+// #10 命中刻度：刻度只是「命中在这段内容里的位置」投影到轨道上。
+// 只用一个量：比例。画刻度与点击都用它，两者天然互为反函数，指针与位置不会错位。
+
+// 命中停在容器 40% 高度处（略高于中线），与 #06「首个命中滚到略高于中线」同一手感，
+// 刻度画在同一处，所以滚到命中后刻度正好落在滑块对应的位置。
+export const TICK_ANCHOR_RATIO = 0.4;
+
+// 一帧里最多画这么多块：再多轨道就被涂满，读不出「哪里有命中」。
+export const DEFAULT_TICK_LIMIT = 24;
+export const TICK_THICKNESS = 3;
+export const MORE_TICK_THICKNESS = 5;
+
+// 一处命中 → 轨道比例：命中停在可视区 40% 高度处时，刻度正好压在轨道 40% 处。
+// 比例按「内容绝对位置 / 内容总高」算，所以滚动后只需重画、不需重解：
+// 滑块走到哪、刻度就跟着在同一处出现或离开，指针下的刻度永远对得上内容。
+export function tickRatioForOffset({ offset, contentHeight }) {
+  const total = contentHeight > 0 ? contentHeight : 0;
+  if (!total) return 0;
+  return clamp((offset || 0) / total, 0, 1);
+}
+
+// 一帧里要画哪些命中：超过上限只取前 limit-1 处，剩下还有命中时再补一块更厚的「更多」刻度。
+// 按文档顺序取前若干处，不重排：最后一块的位置就是「从这里起还有更多」。
+export function tickSamples(offsets, { limit = DEFAULT_TICK_LIMIT } = {}) {
+  const max = Math.max(1, Math.floor(limit));
+  const list = offsets || [];
+  if (list.length <= max) return list.map((offset) => ({ offset, more: false }));
+  return [
+    ...list.slice(0, max - 1).map((offset) => ({ offset, more: false })),
+    { offset: list[max - 1], more: true },
+  ];
+}
+
+// 一块刻度在轨道上的像素位置：比例 × 轨道高度，减去半个厚度让刻度中心压在比例点上。
+export function tickPlacement({ ratio, railHeight, more = false }) {
+  const height = Math.max(0, railHeight || 0);
+  const size = Math.min(more ? MORE_TICK_THICKNESS : TICK_THICKNESS, height);
+  const top = clamp((ratio || 0) * height - size / 2, 0, Math.max(0, height - size));
+  return { top, size };
+}
+
+// 点击轨道：轨道上的像素位置换算回比例，再由调用方乘上滚动范围。
+export function tickRatioAt({ railPosition, railHeight }) {
+  const height = Math.max(1, railHeight || 0);
+  return clamp((railPosition || 0) / height, 0, 1);
+}
+
 const MIN_THUMB_LENGTH = 28;
 
 function clamp(value, min, max) {

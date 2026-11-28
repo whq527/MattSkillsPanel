@@ -10,7 +10,10 @@ import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.
 import { splitSearchTerms } from './card-search.mjs';
 import { previewRetained, primarySearchHitId } from './card-search-keyboard.mjs';
 import { splitTextByTerms } from './markdown-highlight.mjs';
-import { resolveScrollbarRail } from './scrollbar-metrics.mjs';
+import {
+  TICK_ANCHOR_RATIO, resolveScrollbarRail, scrollExtent, tickPlacement, tickRatioForOffset, tickSamples,
+} from './scrollbar-metrics.mjs';
+import { tickRailWidth } from './tick-rail-state.mjs';
 
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
@@ -59,6 +62,8 @@ const snapshotStale = document.getElementById('snapshot-stale');
 const objectList = document.getElementById('object-list');
 // 宽版面把药丸与卡片收进同一个滚动容器；窄版面它不滚动，整页滚动照旧。
 const listScroll = document.querySelector('.list-scroll');
+// 刻度浮层挂在这两层上（滚动容器的上级），因此不会被滚走。
+const listPanel = listScroll?.closest('.list-panel') ?? listScroll;
 const listScrollTop = () => (listScroll ? listScroll.scrollTop : objectList.scrollTop);
 const setListScrollTop = (value) => {
   if (listScroll) listScroll.scrollTop = value;
@@ -75,6 +80,7 @@ const bodySearchResult = document.getElementById('body-search-result');
 const bodySearchCounts = document.getElementById('body-search-counts');
 const bodySearchSwitchAll = document.getElementById('body-search-switch-all');
 const preview = document.getElementById('preview');
+const previewPanel = preview.closest('.preview-panel');
 const previewActions = document.getElementById('preview-actions');
 const columns = document.querySelector('.columns');
 const previewHeading = document.getElementById('preview-heading');
@@ -179,6 +185,9 @@ function returnToList() {
 
 // #09：轨道宽度取一次系统滚动条宽度。自定义滚动条常驻，所以「滚动条出现/消失」
 // 不再改变内容区宽度；换缩放或系统设置时重新量一次，保证与同屏其它原生滚动条同粗细。
+// #10 的刻度浮层要量位置：缺 ResizeObserver 的环境直接不画，正文与卡片照常可用。
+const canPaintTicks = typeof window.ResizeObserver === 'function';
+
 function systemScrollbarWidth() {
   const probe = document.createElement('div');
   probe.setAttribute('aria-hidden', 'true');
@@ -192,7 +201,193 @@ function systemScrollbarWidth() {
 
 function applyScrollbarRailWidth() {
   const { width } = resolveScrollbarRail({ systemWidth: systemScrollbarWidth() });
+  tickRailWidth.px = width;
   document.documentElement.style.setProperty('--scrollbar-rail-size', `${width}px`);
+}
+
+// #10 命中刻度：#09 的轨道是原生滚动条，画不进 DOM，所以在轨道左边叠一条只画刻度的浮层。
+// 浮层挂在滚动容器外面那一层（面板 / 页面根），所以不会被内容滚走；它用 absolute 定位到轨道位置，
+// 浮层本身 pointer-events: none，只有刻度自己接点击，正文与卡片的点击区域一点没变。
+// 刻度是纯指示层：aria-hidden、无 tabindex、无 role，读屏仍只读到正文命中与卡片命中标记。
+const TICK_RAIL_CLASS = 'tick-rail';
+// 预览与列表面板各挂一块浮层，按各自的滚动容器登记：互不覆盖，点击也各走各的。
+const tickRails = new Map();
+// 一帧只重算一次：滚动、改尺寸、重画都走同一个排队口。
+let tickFrame = 0;
+
+function makeTickLayer(className = TICK_RAIL_CLASS) {
+  const layer = makeElement('div', className);
+  layer.setAttribute('aria-hidden', 'true');
+  layer.hidden = true;
+  return layer;
+}
+
+// 一块浮层记住自己的滚动容器与点击换算：位置、刻度、点击都只认这两个值，不再按名字分支。
+function tickRail(host, scroller, { fixed = false } = {}) {
+  if (!canPaintTicks || !host || !scroller) return null;
+  let rail = tickRails.get(scroller);
+  if (rail) return rail;
+  const layer = makeTickLayer(fixed ? `${TICK_RAIL_CLASS} ${TICK_RAIL_CLASS}--window` : TICK_RAIL_CLASS);
+  rail = { host, scroller, layer, marks: [], context: null };
+  layer.addEventListener('click', (event) => {
+    const mark = event.target.closest('[data-tick-ratio]');
+    if (!mark || !layer.contains(mark)) return;
+    pickTick(mark, rail);
+  });
+  host.appendChild(layer);
+  tickRails.set(scroller, rail);
+  return rail;
+}
+
+// 浮层位置 = 滚动容器在 host 里的位置：宽度取 #09 量到的轨道宽度，正好盖住滚动条，
+// 纵向与滚动容器的可视区对齐；滚动只移动内容，浮层不动。
+function placeTickLayer(rail) {
+  const { layer, scroller } = rail;
+  layer.style.top = `${scroller.offsetTop}px`;
+  layer.style.left = `${scroller.offsetLeft + scroller.clientLeft + scroller.clientWidth}px`;
+  layer.style.width = `${tickRailWidth.px}px`;
+  layer.style.height = `${scroller.clientHeight}px`;
+}
+
+// 刻度只描述位置：每块是一个带 data-tick-ratio 的 span，点击后由 pickTick 换算回滚动位置。
+function paintTicks(rail, samples, railHeight) {
+  const marks = samples.map((sample) => {
+    const { top, size } = tickPlacement({ ratio: sample.ratio, railHeight, more: sample.more });
+    const mark = makeElement('span', 'tick-mark');
+    mark.dataset.tickRatio = String(sample.ratio);
+    if (sample.more) mark.classList.add('tick-mark--more');
+    mark.style.top = `${top}px`;
+    mark.style.height = `${size}px`;
+    return mark;
+  });
+  rail.marks = marks;
+  rail.layer.replaceChildren(...marks);
+  rail.layer.hidden = marks.length === 0;
+}
+
+function clearTicks(rail) {
+  if (!rail) return;
+  rail.marks = [];
+  rail.context = null;
+  rail.layer.replaceChildren();
+  rail.layer.hidden = true;
+}
+
+function clearAllTickRails() {
+  for (const rail of tickRails.values()) clearTicks(rail);
+}
+
+// 一处内容位置 → 轨道比例。内容总高为 0 的容器没有可画的刻度，返回 null 由调用方丢掉。
+function tickRatios(offsets, contentHeight) {
+  if (!(contentHeight > 0)) return [];
+  return offsets.map((offset) => tickRatioForOffset({ offset, contentHeight }));
+}
+
+// 宽版面：预览刻度贴在预览内部滚动条的左侧，纵向覆盖可视区。
+function paintPreviewRail(scroller) {
+  const rail = tickRail(previewPanel, scroller);
+  const marks = activeHitMarks();
+  if (!rail || !marks.length) {
+    clearTicks(rail);
+    return;
+  }
+  const contentTop = scroller.getBoundingClientRect().top - scroller.scrollTop;
+  const ratios = tickRatios(
+    marks.map((mark) => mark.getBoundingClientRect().top - contentTop),
+    scroller.scrollHeight,
+  );
+  if (!ratios.length) {
+    clearTicks(rail);
+    return;
+  }
+  placeTickLayer(rail);
+  rail.context = { scroller, extent: scrollExtent(scroller) };
+  paintTicks(rail, toSamples(ratios), scroller.clientHeight);
+}
+
+// 窄版面：预览随整页滚动，沿窗口右侧给出同一组刻度，位置按整页文档比例换算。
+// 只有窄版面的预览视图才显示：列表视图里预览已不可见，刻度跟着收起。
+function paintWindowRail() {
+  const rail = tickRail(document.body, window, { fixed: true });
+  const marks = narrowPreviewOpen && rail ? activeHitMarks() : [];
+  if (!rail || !marks.length) {
+    clearTicks(rail);
+    return;
+  }
+  const viewport = { scrollHeight: document.documentElement.scrollHeight, clientHeight: window.innerHeight };
+  const ratios = tickRatios(marks.map((mark) => mark.getBoundingClientRect().top + window.scrollY), viewport.scrollHeight);
+  if (!ratios.length) {
+    clearTicks(rail);
+    return;
+  }
+  const { layer } = rail;
+  layer.style.top = `${window.scrollY}px`;
+  layer.style.left = `${Math.max(0, document.documentElement.clientWidth)}px`;
+  layer.style.width = `${tickRailWidth.px}px`;
+  layer.style.height = `${viewport.clientHeight}px`;
+  rail.context = { scroller: window, extent: scrollExtent(viewport) };
+  paintTicks(rail, toSamples(ratios), viewport.clientHeight);
+}
+
+// tickSamples 只做抽样，比例本来就跟着样本走：这里把样本的位置还原成比例。
+function toSamples(ratios) {
+  return tickSamples(ratios).map((sample) => ({ ratio: sample.offset, more: sample.more }));
+}
+
+// 列表面板刻度：只给带命中标记的卡片画，位置取卡片相对滚动内容的偏移，列表重排后重算。
+function paintListRail() {
+  const rail = listScroll ? tickRail(listPanel, listScroll) : null;
+  const cards = [...objectList.querySelectorAll('.object-card--hit[data-object-id]')];
+  if (!rail || !cards.length) {
+    clearTicks(rail);
+    return;
+  }
+  const contentTop = listScroll.getBoundingClientRect().top - listScroll.scrollTop;
+  const ratios = tickRatios(
+    cards.map((card) => card.getBoundingClientRect().top - contentTop),
+    listScroll.scrollHeight,
+  );
+  if (!ratios.length) {
+    clearTicks(rail);
+    return;
+  }
+  placeTickLayer(rail);
+  rail.context = { scroller: listScroll, extent: scrollExtent(listScroll) };
+  paintTicks(rail, toSamples(ratios), listScroll.clientHeight);
+}
+
+function refreshTickRails() {
+  try {
+    paintListRail();
+    const scroller = previewTarget();
+    if (scroller === window) {
+      clearTicks(tickRails.get(preview));
+      paintWindowRail();
+    } else {
+      clearTicks(tickRails.get(window));
+      paintPreviewRail(scroller);
+    }
+  } catch {
+    // 刻度只是指示层：量位置失败就当作没有刻度，正文与卡片照常可用。
+    clearAllTickRails();
+  }
+}
+
+// 滚动与改尺寸都只排队一帧：刻度跟着位置重算，但不进键盘路径。
+function scheduleTickRails() {
+  if (tickFrame) return;
+  tickFrame = requestAnimationFrame(() => {
+    tickFrame = 0;
+    refreshTickRails();
+  });
+}
+
+// 点击刻度：按比例滚到对应位置。预览、列表、整页共用同一条换算，
+// 于是「点完」的那一刻刻度正落在指针下方，选中卡片与预览内容都不变。
+function pickTick(mark, rail) {
+  const ratio = Number(mark.dataset.tickRatio);
+  if (!Number.isFinite(ratio) || !rail.context) return;
+  rail.context.scroller.scrollTo({ top: ratio * rail.context.extent, left: 0 });
 }
 
 function setNotice(message, isError = false) {
@@ -980,6 +1175,10 @@ function dropExcludedPreview() {
   narrowPreviewOpen = false;
   updateResponsiveView();
   preview.replaceChildren(makeElement('p', 'empty-note', '选择一张卡片以只读读取并预览对应文件。'));
+  // 预览退出时预览刻度一起消失，列表面板刻度仍按命中卡片保留。
+  clearTicks(tickRails.get(preview));
+  clearTicks(pageTickRail);
+  refreshTickRails();
 }
 
 // 每次重算列表后调用：可见集合与刷新后的存在性共同决定预览是否还能留着。
@@ -1078,6 +1277,8 @@ function renderList() {
   renderBodySearchResult(view);
   setListScrollTop(scrollTop);
   window.scrollTo(0, pageScrollTop);
+  // 列表重排、筛选或药丸变化后，刻度按新的卡片位置重算。
+  refreshTickRails();
 }
 
 function renderSnapshot(nextSnapshot) {
@@ -1369,6 +1570,8 @@ function showUnavailable(item, message) {
   const warning = makeElement('p', 'preview-unavailable', message);
   warning.setAttribute('role', 'alert');
   preview.appendChild(warning);
+  // 预览不可用时正文里没有命中：刻度不能留在旧位置上冒充结果。
+  refreshTickRails();
 }
 
 function markSnapshotStale(message) {
@@ -1429,6 +1632,8 @@ function renderPreview(item, markdown, { highlight = false } = {}) {
   renderMarkdown(body, markdown, null, terms.length ? terms : null);
   preview.appendChild(body);
   if (terms.length) bringFirstHitIntoView(body);
+  // 刻度与正文高亮同源：同一份命中、同一时刻出现或消失。
+  refreshTickRails();
 }
 
 function hasSearchHit(id) {
@@ -1439,6 +1644,11 @@ function hasSearchHit(id) {
 
 function previewTarget() {
   return isNarrowCanvas() ? window : preview;
+}
+
+// 正文里的命中标记：只读当前预览里真正画出来的那些，与高亮同一来源。
+function activeHitMarks() {
+  return [...preview.querySelectorAll('.markdown-body mark.search-hit')];
 }
 
 // 首个命中停在预览区垂直中线略上方：读起来像「这一句在这里」，而不是被顶到最上面。
@@ -1559,6 +1769,8 @@ function syncViewVisibility() {
     || !promptTemplateView.hidden
     || !skillView.hidden
     || !skillDetail.hidden;
+  // 面板整块换视图后布局重排：刻度按新的可见区域重算，隐藏时一并收起。
+  scheduleTickRails();
 }
 
 function closeSkillView(restoreFocus = true) {
@@ -2032,6 +2244,12 @@ rootForm.addEventListener('submit', (event) => {
 
 returnToListButton.addEventListener('click', returnToList);
 window.addEventListener('resize', updateResponsiveView);
+// 窗口尺寸变化后正文与卡片的纵向位置全变：刻度按新布局重算。
+window.addEventListener('resize', scheduleTickRails, { passive: true });
+// 刻度跟着滚动走：两个滚动容器与整页滚动都只排队一帧重画。
+preview.addEventListener('scroll', scheduleTickRails, { passive: true });
+window.addEventListener('scroll', scheduleTickRails, { passive: true });
+listScroll?.addEventListener('scroll', scheduleTickRails, { passive: true });
 restoreFontSizePreference();
 updateSearchModeButtons();
 syncSearchResetButton();
@@ -2262,6 +2480,8 @@ cardSearchClear.addEventListener('click', () => {
   resetCardSearch();
   cardSearchInput.focus({ preventScroll: true });
   renderList();
+  // 清空检索后正文高亮与命中刻度必须一起收回，否则预览还留着上一轮命中。
+  renderPreviewSearchHighlight();
 });
 
 // 「切换到全部」是一次显式的用户动作：改状态药丸、清 Type/Label 与文本筛选，检索词与模式原样保留。

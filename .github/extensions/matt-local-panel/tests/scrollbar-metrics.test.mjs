@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DEFAULT_TICK_LIMIT,
+  MORE_TICK_THICKNESS,
+  TICK_THICKNESS,
   resolveScrollbarRail,
   scrollExtent,
   scrollRange,
   thumbMetrics,
   maxThumbScrollStep,
+  tickPlacement,
+  tickRatioAt,
+  tickRatioForOffset,
+  tickSamples,
 } from '../scrollbar-metrics.mjs';
 
 test('a long document keeps the rail at the system scrollbar width', () => {
@@ -85,4 +92,56 @@ test('dragging maps one rail pixel to the same step the thumb uses', () => {
   // 亚像素舍入让可走距离变小时，步长也不能变成无穷大。
   const tiny = maxThumbScrollStep({ scrollHeight: 2001, clientHeight: 800, railWidth: 15 });
   assert.ok(Number.isFinite(tiny) && tiny > 0);
+});
+
+// #10 命中刻度：刻度只记一个比例，位置与点击都用它，所以不需要真浏览器也能验证两者一致。
+
+test('a tick sits at the same rail fraction as the hit is in the document', () => {
+  // 命中在文档 1/4 处 → 轨道 1/4 处；同一份内容滚动后比例不变，刻度自然跟着滑块走。
+  assert.equal(tickRatioForOffset({ offset: 500, contentHeight: 2000 }), 0.25);
+  const tile = tickPlacement({ ratio: 0.25, railHeight: 800 });
+  assert.ok(Math.abs(tile.top + tile.size / 2 - 200) < 1e-9);
+  assert.equal(tile.size, TICK_THICKNESS);
+});
+
+test('clicking a tick lands on the fraction the tick was drawn at', () => {
+  // 点击换算只有一条：轨道比例 × 滚动范围，画与点用的是同一个比例。
+  assert.equal(0.25 * scrollExtent({ scrollHeight: 2000, clientHeight: 800 }), 300);
+  assert.equal(tickRatioAt({ railPosition: 200, railHeight: 800 }), 0.25);
+  assert.equal(tickRatioAt({ railPosition: -20, railHeight: 800 }), 0);
+  assert.equal(tickRatioAt({ railPosition: 900, railHeight: 800 }), 1);
+});
+
+test('a ratio stays inside the rail for positions beyond the content', () => {
+  assert.equal(tickRatioForOffset({ offset: 5000, contentHeight: 1000 }), 1);
+  assert.equal(tickRatioForOffset({ offset: -30, contentHeight: 1000 }), 0);
+  // 内容总高未知时不画：没有比例可言。
+  assert.equal(tickRatioForOffset({ offset: 100, contentHeight: 0 }), 0);
+});
+
+test('ticks stay inside the rail at both ends', () => {
+  const top = tickPlacement({ ratio: 0, railHeight: 800 });
+  const bottom = tickPlacement({ ratio: 1, railHeight: 800 });
+  assert.equal(top.top, 0);
+  assert.ok(bottom.top + bottom.size <= 800);
+  // 轨道比刻度还薄时厚度收缩到轨道高度，不会溢出。
+  assert.equal(tickPlacement({ ratio: 0.5, railHeight: 2 }).size, 2);
+  assert.deepEqual(tickPlacement({ ratio: 0.5, railHeight: 0 }), { top: 0, size: 0 });
+});
+
+test('many hits are cut by document order and the last tick is the thicker more marker', () => {
+  const ratios = Array.from({ length: 50 }, (_, index) => index / 100);
+  const samples = tickSamples(ratios, { limit: 5 });
+  assert.equal(samples.length, 5);
+  // 按文档顺序取前 5 处，只有最后一块标成「还有更多」。
+  assert.deepEqual(samples.map((sample) => sample.offset), [0, 0.01, 0.02, 0.03, 0.04]);
+  assert.deepEqual(samples.map((sample) => sample.more), [false, false, false, false, true]);
+  const more = tickPlacement({ ratio: 0.04, railHeight: 800, more: true });
+  assert.equal(more.size, MORE_TICK_THICKNESS);
+  assert.ok(more.size > TICK_THICKNESS);
+  // 数量不超过上限时原样返回，且不标「还有更多」。
+  const few = tickSamples([10, 20]);
+  assert.deepEqual(few.map((sample) => sample.more), [false, false]);
+  assert.equal(tickSamples(ratios).length, DEFAULT_TICK_LIMIT);
+  assert.deepEqual(tickSamples([]), []);
 });

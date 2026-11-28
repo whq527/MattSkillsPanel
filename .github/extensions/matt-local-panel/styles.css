@@ -378,6 +378,40 @@ h1, h2, h3, p { overflow-wrap: anywhere; }
 .list-scroll::-webkit-scrollbar-corner, #preview::-webkit-scrollbar-corner, #read-errors::-webkit-scrollbar-corner {
   background: var(--scrollbar-track);
 }
+/* #10 命中刻度：轨道是原生滚动条，画不进 DOM，所以在其左侧叠一条只画刻度的浮层。
+   浮层本身不吃指针（pointer-events: none），只有刻度自己接点击，因此正文与卡片的点击区域一点没变；
+   刻度直接用命中色 --hit，与正文高亮、卡片命中条是同一件事的两种呈现。 */
+.tick-rail {
+  position: absolute;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+.tick-rail--window { position: fixed; }
+.tick-mark {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  min-height: 4px;
+  border-radius: 2px;
+  background: var(--hit);
+  opacity: .85;
+  pointer-events: auto;
+  cursor: pointer;
+}
+/* 每块刻度往上下各借 2px 点击区：细线也好点中，借到的仍是刻度自己的区域。 */
+.tick-mark::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+}
+.tick-mark:hover { opacity: 1; }
+/* 超过上限时最后一块更宽一档，表示「这里起还有更多命中」。 */
+.tick-mark--more {
+  left: 0;
+  right: 0;
+  opacity: .55;
+}
 h1 { margin: 0; font-size: clamp(1.45rem, 3vw, 2rem); line-height: 1.25; }
 h2 { margin: 0; font-size: 1.05rem; line-height: 1.35; }
 h3 { margin: 0; font-size: .95rem; line-height: 1.4; }
@@ -480,7 +514,7 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   align-items: start;
   gap: 12px;
 }
-.list-panel, .preview-panel { overflow: hidden; }
+.list-panel, .preview-panel { position: relative; overflow: hidden; }
 .panel-heading {
   padding: 14px 16px 12px;
   border-bottom: 1px solid var(--line);
