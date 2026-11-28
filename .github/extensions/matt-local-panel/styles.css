@@ -27,6 +27,10 @@
   --danger: #B91C1C;
   --danger-bg: #F8DCD4;
   --danger-line: #D8806F;
+  /* 命中标记专用：--warning 归 open 状态与被阻塞，--accent-soft 归选中卡片底色，都不能借用。 */
+  --hit: #7C3AED;
+  --hit-soft: #EDE4FB;
+  --hit-line: #B79BE8;
   --bug: #A3231A;
   --focus-ring: #15803D;
   --radius-sm: 4px;
@@ -503,6 +507,9 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
 }
 .card-search-clear:hover:not(:disabled) { color: var(--ink); background: var(--surface-muted); transform: none; box-shadow: none; }
 .card-search-clear:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* 「正在搜索」与检索错误共用一行；错误换成本文危险色，让用户分得清「没搜到」和「出错了」。 */
+.body-search-status { margin: 4px 0 0; color: var(--muted); font-size: .72rem; }
+.body-search-status.is-error { color: var(--danger); }
 .list-scroll > .object-list { padding-top: 10px; }
 .card-filter-group { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .filter-group-label { flex: none; min-width: 46px; color: var(--muted); font-size: .75rem; }
@@ -1038,6 +1045,21 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
 .object-entry .card-actions { padding-inline: 12px; }
 .child-entry .card-actions { padding-inline: 10px; }
 .child-card { padding: 9px 10px; }
+/* 命中标记：色条落在左侧内边缘，靠 padding 避让；标题色、底色与既有徽标都不动。 */
+.object-card--hit { padding-left: 22px; }
+.child-card.object-card--hit { padding-left: 18px; }
+.entry-hit-bar {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  bottom: 8px;
+  left: 5px;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--hit);
+  pointer-events: none;
+}
+.hit-chip { color: var(--hit); border-color: var(--hit-line); background: var(--hit-soft); }
 .unowned-section {
   display: grid;
   gap: 7px;
@@ -1239,6 +1261,9 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
     --danger: #FF9C8A;
     --danger-bg: #3F2A25;
     --danger-line: #7A4A40;
+    --hit: #BFA0FF;
+    --hit-soft: #322A45;
+    --hit-line: #6B5791;
     --bug: #FF8A7A;
     --focus-ring: #6CC48A;
   }

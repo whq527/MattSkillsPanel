@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyBodySearchResult,
+  applySnapshotStale,
   beginBodySearch,
+  bodyHitHits,
+  bodySearchBusy,
   createBodySearchState,
   searchControlsUsable,
 } from '../card-search-state.mjs';
@@ -75,4 +78,62 @@ test('out-of-order responses keep only the latest request, and empty terms never
   // 非空检索词一定发起新请求：序号继续增长，不被上一次结算抹掉。
   const next = beginBodySearch(doneB, '新');
   assert.ok(next.requestId > b.requestId);
+});
+
+test('an in-flight search keeps the previous hits visible instead of blanking them first', () => {
+  const first = beginBodySearch(createBodySearchState(), '旧词');
+  const shown = applyBodySearchResult(first.state, first.requestId, { hits: { a: 2 }, totalHits: 2, unreadable: 0, text: '旧词' });
+  assert.equal(bodySearchBusy(shown, { mode: 'search' }), false);
+
+  // 改词后发起的请求还在路上：上一轮的命中仍在，同时报告「正在搜索」，不先清空再填满。
+  const next = beginBodySearch(shown, '新词');
+  assert.equal(next.state.searching, true);
+  assert.deepEqual(bodyHitHits(next.state, { mode: 'search' }), { a: 2 });
+  assert.equal(bodySearchBusy(next.state, { mode: 'search' }), true);
+
+  const settled = applyBodySearchResult(next.state, next.requestId, { hits: { b: 4 }, totalHits: 4, unreadable: 0, text: '新词' });
+  assert.equal(settled.searching, false);
+  assert.deepEqual(bodyHitHits(settled, { mode: 'search' }), { b: 4 });
+});
+
+test('a failed search reports an error and keeps the previous result', () => {
+  const first = beginBodySearch(createBodySearchState(), '关键词');
+  const shown = applyBodySearchResult(first.state, first.requestId, { hits: { a: 2 }, totalHits: 2, unreadable: 0, text: '关键词' });
+
+  const retry = beginBodySearch(shown, '关键词');
+  const failed = applyBodySearchResult(retry.state, retry.requestId, { error: '服务不可用', text: '关键词' });
+  assert.equal(failed.searching, false);
+  assert.equal(failed.error, '服务不可用');
+  assert.equal(failed.requestId, 0);
+  assert.deepEqual(failed.hits, { a: 2 }, 'a failure must not masquerade as "no hit"');
+  assert.equal(failed.totalHits, 2);
+
+  // 再次成功即清掉错误。
+  const again = beginBodySearch(failed, '关键词');
+  const ok = applyBodySearchResult(again.state, again.requestId, { hits: { a: 3 }, totalHits: 3, unreadable: 0, text: '关键词' });
+  assert.equal(ok.error, '');
+  assert.deepEqual(ok.hits, { a: 3 });
+});
+
+test('hit marks only show in search mode over a trusted snapshot and the current term', () => {
+  const started = beginBodySearch(createBodySearchState(), '关键词');
+  const shown = applyBodySearchResult(started.state, started.requestId, { hits: { a: 1 }, totalHits: 1, unreadable: 0, text: '关键词' });
+
+  assert.deepEqual(bodyHitHits(shown, { mode: 'search', stale: false }), { a: 1 });
+  assert.deepEqual(bodyHitHits(shown, { mode: 'filter' }), {}, 'filter mode narrows the list, it does not mark hits');
+  assert.deepEqual(bodyHitHits(shown, { mode: 'search', stale: true }), {});
+
+  // 清空输入：请求与结果都作废，标记立刻消失。
+  const cleared = beginBodySearch(shown, '');
+  assert.deepEqual(bodyHitHits(cleared.state, { mode: 'search' }), {});
+  assert.equal(bodySearchBusy(cleared.state, { mode: 'search' }), false);
+
+  // 快照过期：一次调用同时清掉命中、在途状态与错误。
+  const retrying = beginBodySearch(shown, '关键词');
+  const stale = applySnapshotStale(retrying.state);
+  assert.deepEqual(stale.hits, {});
+  assert.equal(stale.searching, false);
+  assert.equal(stale.error, '');
+  assert.equal(stale.requestId, 0);
+  assert.deepEqual(bodyHitHits(stale, { mode: 'search' }), {});
 });

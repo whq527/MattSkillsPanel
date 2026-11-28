@@ -878,6 +878,7 @@ test('serves the action modules the panel imports, and only same-origin', async 
     ['/card-filter.mjs', /export function deriveCardFilterView/],
     ['/card-search.mjs', /export function countBodyHits/],
     ['/card-search-state.mjs', /export function beginBodySearch/],
+    ['/card-search-debounce.mjs', /export function createDebounce/],
   ]) {
     const response = await fetch(new URL(pathname, panel.url));
     assert.equal(response.status, 200, pathname);

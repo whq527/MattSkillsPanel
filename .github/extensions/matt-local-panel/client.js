@@ -3,9 +3,10 @@ import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import { deriveCardFilterView } from './card-filter.mjs';
 import {
-  applyBodySearchResult, applySnapshotStale, beginBodySearch,
+  applyBodySearchResult, applySnapshotStale, beginBodySearch, bodyHitHits, bodySearchBusy,
   createBodySearchState, searchControlsUsable,
 } from './card-search-state.mjs';
+import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.mjs';
 
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
@@ -65,6 +66,7 @@ const cardFilterControls = document.getElementById('card-filter-controls');
 const cardSearchInput = document.getElementById('card-search-input');
 const cardSearchModes = document.getElementById('card-search-modes');
 const cardSearchClear = document.getElementById('card-search-clear');
+const bodySearchStatusLine = document.getElementById('body-search-status');
 const preview = document.getElementById('preview');
 const previewActions = document.getElementById('preview-actions');
 const columns = document.querySelector('.columns');
@@ -119,7 +121,7 @@ let snapshot = null;
 let cardFilters = { status: 'unfinished', types: [], labels: [] };
 // 检索词与模式随刷新保留，寿命与折叠状态一致；重新打开面板、手动确认目录、切换工作区时清空回到筛选。
 let cardSearch = { text: '', mode: 'filter' };
-// 正文检索的命中与在途请求序号；本票只铺数据与纪律，不渲染命中标记。
+// 正文检索的命中与在途请求序号；命中标记由 bodyHitHits 决定是否展示。
 let bodySearch = createBodySearchState();
 let promptConfiguration = null;
 let promptCatalog = [];
@@ -630,7 +632,7 @@ function progressMeter(progress) {
 const showsProgress = (item) => item.kind !== 'ticket';
 const hasRecordedValue = (value) => !!value && !['未记录', '未读取'].includes(value);
 
-function createCard(item, child = false) {
+function createCard(item, child = false, hitCount = 0) {
   const entry = makeElement('article', `object-entry${child ? ' child-entry' : ''}`);
   const hasFileActions = !item.virtual && /\.md$/i.test(item.relativePath || '');
   const topClasses = ['card-top-row'];
@@ -640,6 +642,11 @@ function createCard(item, child = false) {
   button.type = 'button';
   button.dataset.objectId = item.id;
   button.setAttribute('aria-pressed', String(item.id === selectedId));
+  // 命中标记只是一个视觉层：色条靠内边距避让，徽标是可读文本，卡片其余呈现一律不变。
+  if (hitCount > 0) {
+    entry.classList.add('object-entry--hit');
+    button.classList.add('object-card--hit');
+  }
 
   const top = makeElement('span', topClasses.join(' '));
   const badges = makeElement('span', 'card-badges');
@@ -660,6 +667,7 @@ function createCard(item, child = false) {
   button.appendChild(main);
 
   const facts = makeElement('span', 'card-facts');
+  if (hitCount > 0) addChip(facts, 'hit-chip', `${hitCount} 处命中`);
   if (item.ticketType && item.ticketTypeSource !== 'inferred') addChip(facts, 'type-chip', `Type: ${item.ticketType}`);
   if (item.category) addChip(facts, 'label-chip', `Category: ${item.category}`);
   if (hasRecordedValue(item.assignee)) {
@@ -668,6 +676,11 @@ function createCard(item, child = false) {
   for (const label of (item.labels || []).slice(0, 6)) addChip(facts, 'label-chip', `Label: ${label}`);
   if (item.blockedBy?.length) addChip(facts, 'label-chip', `Blocked by: ${item.blockedBy.join(', ')}`);
   if (facts.childNodes.length) button.appendChild(facts);
+  if (hitCount > 0) {
+    const hitBar = makeElement('span', 'entry-hit-bar');
+    hitBar.setAttribute('aria-hidden', 'true');
+    entry.appendChild(hitBar);
+  }
   entry.appendChild(button);
   entry.appendChild(createCardTools(item));
 
@@ -814,7 +827,42 @@ function getCardSearchForm() {
 function startBodySearch() {
   const started = beginBodySearch(bodySearch, cardSearch.text);
   bodySearch = started.state;
-  if (started.requestId) void fetchBodySearch(started.requestId, cardSearch.text);
+  if (started.requestId) {
+    void fetchBodySearch(started.requestId, started.state.text);
+  } else {
+    // 清空输入等价于没有检索：错误与「正在搜索」随旧词一起消失。
+    setBodySearchStatus('');
+    renderList();
+  }
+}
+
+// 防抖只作用于输入：模式切换、清空与刷新走立即路径（见各自处理函数）。
+const bodySearchDebounce = createDebounce(BODY_SEARCH_DEBOUNCE_MS, () => startBodySearch());
+
+function setBodySearchStatus(message, isError = false) {
+  bodySearchStatusLine.textContent = message;
+  bodySearchStatusLine.classList.toggle('is-error', isError && message !== '');
+  bodySearchStatusLine.hidden = message === '';
+}
+
+function updateBodySearchStatus() {
+  if (!snapshot?.root || snapshotStale.hidden === false) {
+    setBodySearchStatus('');
+    return;
+  }
+  if (cardSearch.mode !== 'search' || cardSearch.text === '') {
+    setBodySearchStatus('');
+    return;
+  }
+  if (bodySearchBusy(bodySearch, { mode: cardSearch.mode })) {
+    setBodySearchStatus('正在搜索…');
+    return;
+  }
+  if (bodySearch.error) {
+    setBodySearchStatus(`正文检索失败：${bodySearch.error}`, true);
+    return;
+  }
+  setBodySearchStatus('');
 }
 
 // 快照过期（刷新失败）或没有工作区时，检索输入框与模式切换一律停手。
@@ -829,7 +877,9 @@ function syncSearchControls() {
 }
 
 function clearBodySearchForStaleSnapshot() {
+  bodySearchDebounce.cancel();
   bodySearch = applySnapshotStale(bodySearch);
+  setBodySearchStatus('');
 }
 
 function updateSearchModeButtons() {
@@ -840,8 +890,10 @@ function updateSearchModeButtons() {
 
 function resetCardSearch() {
   const changed = cardSearch.text !== '' || cardSearch.mode !== 'filter';
-  // 正文检索与检索框同寿命：清空检索词也清掉命中与在途请求。
+  // 正文检索与检索框同寿命：清空检索词也清掉命中、在途请求与待发的防抖计时。
+  bodySearchDebounce.cancel();
   bodySearch = createBodySearchState();
+  setBodySearchStatus('');
   if (!changed) return false;
   cardSearch = { text: '', mode: 'filter' };
   cardSearchInput.value = '';
@@ -857,6 +909,7 @@ function renderList() {
   if (!snapshot) {
     cardFilterControls.replaceChildren();
     syncSearchResetButton();
+    updateBodySearchStatus();
     setListScrollTop(scrollTop);
     window.scrollTo(0, pageScrollTop);
     return;
@@ -865,6 +918,9 @@ function renderList() {
   const view = cardSearch.mode === 'filter'
     ? deriveCardFilterView(snapshot, { ...cardFilters, text: cardSearch.text })
     : deriveCardFilterView(snapshot, cardFilters);
+  // 搜索模式只在命中的卡片上做标记，不改变可见集合：未命中的卡片与改动前逐像素一致。
+  const hitCounts = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
+  const createMarkedCard = (item, child = false) => createCard(item, child, hitCounts[item.id] || 0);
   renderCardFilterControls(view);
   for (const [groupIndex, { parent, showParent, children }] of view.groups.entries()) {
     const collapsed = collapsedParents.has(parent.id);
@@ -890,14 +946,14 @@ function renderList() {
       heading.appendChild(collapseButton);
     }
     group.appendChild(heading);
-    if (showParent) group.appendChild(createCard(parent));
+    if (showParent) group.appendChild(createMarkedCard(parent));
 
     if (children.length) {
       const childList = makeElement('div', 'child-list');
       childList.id = `children-${parent.id}`;
       childList.hidden = collapsed;
       childList.setAttribute('aria-label', `${parent.title} 的目录内票据`);
-      for (const child of children) childList.appendChild(createCard(child, true));
+      for (const child of children) childList.appendChild(createMarkedCard(child, true));
       group.appendChild(childList);
     }
     objectList.appendChild(group);
@@ -907,7 +963,7 @@ function renderList() {
     const section = makeElement('section', 'unowned-section');
     section.appendChild(makeElement('h3', '', '归属不明确的票据候选'));
     section.appendChild(makeElement('p', '', '保留路径、原因和可读预览；不猜测父级。'));
-    for (const item of view.unowned) section.appendChild(createCard(item, true));
+    for (const item of view.unowned) section.appendChild(createMarkedCard(item, true));
     objectList.appendChild(section);
   }
 
@@ -930,6 +986,7 @@ function renderList() {
   listSummary.textContent = `显示 ${view.visibleCount} / 共 ${view.totalCount} 张卡片`
     + (snapshot.errors.length ? ` · ${snapshot.errors.length} 项读取错误` : '');
   syncSearchResetButton();
+  updateBodySearchStatus();
   setListScrollTop(scrollTop);
   window.scrollTo(0, pageScrollTop);
 }
@@ -1761,7 +1818,9 @@ rootForm.addEventListener('submit', (event) => {
   narrowPreviewOpen = false;
   cardFilters = { status: 'unfinished', types: [], labels: [] };
   cardSearch = { text: '', mode: 'filter' };
+  bodySearchDebounce.cancel();
   bodySearch = createBodySearchState();
+  setBodySearchStatus('');
   cardSearchInput.value = '';
   updateSearchModeButtons();
   savedListScrollTop = 0;
@@ -1971,11 +2030,20 @@ objectList.addEventListener('click', (event) => {
   void loadPreview(button.dataset.objectId);
 });
 
-// 输入变化立即生效：筛选只看本地快照，同步重渲染；正文命中的请求与丢弃规则在本票铺好，标记留到后续票。
+// 输入变化立即生效：筛选只看本地快照，同步重渲染；正文检索防抖 250ms，停顿后才发一次请求。
 cardSearchInput.addEventListener('input', () => {
   cardSearch.text = cardSearchInput.value;
   syncSearchResetButton();
-  startBodySearch();
+  if (cardSearch.mode === 'search') {
+    if (cardSearch.text.trim() === '') {
+      bodySearchDebounce.cancel();
+      startBodySearch();
+    } else {
+      // 在途期间保留上一次结果，并立刻挂上「正在搜索」，不让列表先变空再填满。
+      bodySearch = { ...bodySearch, viewText: cardSearch.text, searching: true, error: '' };
+      bodySearchDebounce.schedule();
+    }
+  }
   renderList();
 });
 
@@ -1985,9 +2053,10 @@ async function fetchBodySearch(requestId, text) {
     bodySearch = applyBodySearchResult(bodySearch, requestId, { ...result, text });
     renderList();
   } catch (error) {
-    // 失败不冒充「没有命中」：只丢弃本次序号，保留上一次结算的结果。
-    if (bodySearch.requestId === requestId) bodySearch = { ...bodySearch, requestId: 0 };
-    setNotice(`正文检索失败：${error instanceof Error ? error.message : String(error)}`, true);
+    // 失败不冒充「没有命中」：保留上一次结算的结果，并把错误显示在检索行里。
+    const message = error instanceof Error ? error.message : String(error);
+    bodySearch = applyBodySearchResult(bodySearch, requestId, { error: message, text });
+    renderList();
   }
 }
 
@@ -2012,10 +2081,14 @@ cardSearchModes.addEventListener('click', (event) => {
   if (nextMode === cardSearch.mode) return;
   cardSearch.mode = nextMode;
   updateSearchModeButtons();
-  renderList();
-  // 切到搜索模式后按当前文本补一次正文命中请求；切回筛选则清掉，免得旧命中残留。
+  // 模式切换立即生效：取消待发的防抖计时，按当前文本立刻补一次请求或清掉旧命中。
+  bodySearchDebounce.cancel();
   if (nextMode === 'search') startBodySearch();
-  else bodySearch = createBodySearchState();
+  else {
+    bodySearch = createBodySearchState();
+    setBodySearchStatus('');
+  }
+  renderList();
 });
 
 cardFilterControls.addEventListener('click', (event) => {

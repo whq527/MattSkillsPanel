@@ -135,3 +135,43 @@ test('search ignores virtual parents that have no file of their own', async (t) 
   const scoped = await (await post(panel, '/api/search', { text: '关键词', ids: [ticket.id] })).json();
   assert.deepEqual(scoped.hits, { [ticket.id]: 1 });
 });
+
+test('per-id hit counts equal the shared pure function computed on the same body', async (t) => {
+  const { countBodyHits, searchableMarkdownText, splitSearchTerms } = await import('../card-search.mjs');
+  const root = await createWorkspace(t);
+  const bodies = {
+    '01-first.md': '# First\n\nType: task\nStatus: open\n\n关键词一次，另一次\n\n```\n关键词在代码块里\n```\n',
+    '02-second.md': '# Second\n\nType: task\nStatus: open\n\n没有那个词，只有别的\n',
+  };
+  await writeFeature(root, 'demo', '# Demo\n\n关键词在规格正文\n', bodies);
+
+  const panel = await createPanel(t);
+  const selected = await (await post(panel, '/api/select-root', { root })).json();
+  const byNumber = (number) => selected.tickets.find((item) => item.ticketNumber === number);
+
+  for (const text of ['关键词', '关键词 另一次', 'first', '代码块']) {
+    const body = await (await post(panel, '/api/search', { text, ids: [byNumber('01').id, byNumber('02').id] })).json();
+    const terms = splitSearchTerms(text);
+    for (const [number, file] of Object.entries(bodies)) {
+      const ticket = byNumber(number.slice(0, 2));
+      const expected = countBodyHits(searchableMarkdownText(file), terms);
+      assert.equal(body.hits[ticket.id] ?? 0, expected, `${text} on ${file}`);
+    }
+  }
+});
+
+test('the panel ships the search row status line and renders hit marks only from body results', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+
+  assert.match(html, /id="body-search-status"[^>]*role="status"[^>]*aria-live="polite"/);
+  // 命中徽标是文本，随卡片渲染；未命中时不渲染徽标与色条。
+  assert.match(client, /`\$\{hitCount\} 处命中`/);
+  assert.match(client, /makeElement\('span', 'entry-hit-bar'\)/);
+  // 输入走防抖，清空与模式切换走立即路径。
+  assert.match(client, /bodySearchDebounce\.schedule\(\)/);
+  assert.match(client, /bodySearchDebounce\.cancel\(\)/);
+  // 卡片仍只由既有筛选派生，搜索不改可见集合。
+  assert.doesNotMatch(client, /deriveCardFilterView\(snapshot,[^)]*bodyHit/);
+});
