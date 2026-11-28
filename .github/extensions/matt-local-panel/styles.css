@@ -27,10 +27,11 @@
   --danger: #B91C1C;
   --danger-bg: #F8DCD4;
   --danger-line: #D8806F;
-  /* 命中标记专用：--warning 归 open 状态与被阻塞，--accent-soft 归选中卡片底色，都不能借用。 */
-  --hit: #7C3AED;
-  --hit-soft: #EDE4FB;
-  --hit-line: #B79BE8;
+  /* 命中标记专用：不借用 --warning（open 状态与被阻塞，偏琥珀），也不借用 --accent-soft（选中卡片底色）；
+     用更饱和的橙色与右侧状态色、被阻塞色拉开距离。 */
+  --hit: #EA580C;
+  --hit-soft: #FDE3D0;
+  --hit-line: #F3A574;
   --bug: #A3231A;
   --focus-ring: #15803D;
   --radius-sm: 4px;
@@ -1277,9 +1278,9 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
     --danger: #FF9C8A;
     --danger-bg: #3F2A25;
     --danger-line: #7A4A40;
-    --hit: #BFA0FF;
-    --hit-soft: #322A45;
-    --hit-line: #6B5791;
+    --hit: #FF9A4D;
+    --hit-soft: #4A2F1B;
+    --hit-line: #A5653A;
     --bug: #FF8A7A;
     --focus-ring: #6CC48A;
   }
