@@ -1327,6 +1327,27 @@ test('hovering an entry card keeps its own paper colours instead of the global b
   assert.match(styles, /button\.entry-card:hover:not\(:disabled\)/, '用更高优先级覆盖全局按钮悬停');
 });
 
+test('the entry chooser opens under the 新增需求 button on the left side', async (t) => {
+  const panel = await createPanel(t);
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  // 「新增需求」在工具栏最左侧，弹层曾固定在右上角，鼠标要横穿整个面板。
+  // 现在按按钮的矩形定位：左边缘对齐按钮左侧，顶边落在按钮下方。
+  assert.match(client, /function positionEntryChooser\(\)/);
+  assert.match(client, /getBoundingClientRect\(\)/);
+  assert.match(client, /entryChooser\.style\.left = /);
+  assert.match(client, /entryChooser\.style\.top = /);
+  // 打开、窗口尺寸变化、滚动都要重新贴合，否则按钮移动后弹层会飘走。
+  assert.match(client, /positionEntryChooser\(\);[\s\S]{0,200}entryChooser\.querySelector\('\[data-copy-prompt\]'\)\.focus\(\)/);
+  assert.match(client, /window\.addEventListener\('resize', positionEntryChooser/);
+
+  const chooserRule = styles.match(/\.entry-chooser \{[^}]*\}/)?.[0] ?? '';
+  assert.doesNotMatch(chooserRule, /right:\s*max\(/, '不再用右对齐定位');
+  assert.match(chooserRule, /left:\s*0;/, '默认位置有兜底');
+  assert.match(chooserRule, /top:\s*0;/);
+});
+
 test('the entry card copy sync never targets a missing node', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();

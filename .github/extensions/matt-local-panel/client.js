@@ -521,6 +521,22 @@ function closeEntryChooser(restoreFocus = false) {
   if (restoreFocus) requirementButton.focus();
 }
 
+// 「新增需求」在工具栏最左侧：弹层左边缘对齐按钮左侧，顶边落在按钮下方，
+// 并夹在视口内，免得窄窗口时右侧被裁掉。
+function positionEntryChooser() {
+  if (entryChooser.hidden) return;
+  const anchor = requirementButton.getBoundingClientRect();
+  const gap = 6;
+  const margin = 12;
+  const width = entryChooser.offsetWidth || 0;
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+  const left = Math.min(Math.max(anchor.left, margin), maxLeft);
+  const top = anchor.bottom + gap;
+  entryChooser.style.left = `${Math.round(left)}px`;
+  entryChooser.style.top = `${Math.round(top)}px`;
+  entryChooser.style.maxHeight = `${Math.max(160, window.innerHeight - top - margin)}px`;
+}
+
 async function postJson(endpoint, value) {
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -2243,6 +2259,8 @@ rootForm.addEventListener('submit', (event) => {
 });
 
 returnToListButton.addEventListener('click', returnToList);
+window.addEventListener('resize', positionEntryChooser, { passive: true });
+window.addEventListener('scroll', positionEntryChooser, { passive: true });
 window.addEventListener('resize', updateResponsiveView);
 // 窗口尺寸变化后正文与卡片的纵向位置全变：刻度按新布局重算。
 window.addEventListener('resize', scheduleTickRails, { passive: true });
@@ -2314,6 +2332,7 @@ requirementButton.addEventListener('click', () => {
   entryChooser.hidden = false;
   entryChooserOpen = true;
   requirementButton.setAttribute('aria-expanded', 'true');
+  positionEntryChooser();
   entryChooser.querySelector('[data-copy-prompt]').focus();
 });
 

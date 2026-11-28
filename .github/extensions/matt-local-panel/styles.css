@@ -197,8 +197,9 @@ button {
 
 .entry-chooser {
   position: fixed;
-  top: 72px;
-  right: max(12px, calc((100vw - 1500px) / 2 + 32px));
+  /* 位置由 client.js 按「新增需求」按钮的矩形写入；这里的值只是首帧兜底。 */
+  top: 0;
+  left: 0;
   z-index: 12;
   width: min(540px, calc(100vw - 24px));
   max-height: calc(100vh - 88px);
@@ -1381,7 +1382,8 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   .toolbar-primary-row .directory-control { flex: 1 1 150px; }
   .toolbar-primary-row .toolbar-button { flex: none; }
   .toolbar-button { flex: 1 1 auto; }
-  .entry-chooser { top: 72px; right: 12px; }
+  /* 窄屏同样跟随按钮定位，只让宽度撑满可用空间。 */
+  .entry-chooser { width: calc(100vw - 24px); }
   .path-dialog { padding: 14px; }
   .preview-meta { grid-template-columns: minmax(80px, 105px) minmax(0, 1fr); }
 }
