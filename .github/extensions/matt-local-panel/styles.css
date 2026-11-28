@@ -244,6 +244,19 @@ button {
   font-weight: 400;
 }
 .entry-card:hover { filter: none; transform: translate(-2px, -2px); box-shadow: var(--paper-inset), var(--hard-shadow-sm); }
+/* 卡片本身是 <button>，会吃到全局 button:hover 的 --accent-hover 实心底，
+   而卡片正文用 --ink / --muted，绿底上就成了一片看不清的浅色字。
+   这里连同 color 一起用更高优先级压过全局按钮悬停，只做纸面级别的提亮。 */
+button.entry-card:hover:not(:disabled), .entry-card:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
+  box-shadow: var(--paper-inset), var(--hard-shadow-sm);
+}
+.entry-card:hover .entry-card-description,
+.entry-card:hover .entry-skill-chain,
+.entry-card:hover .entry-chain-arrow { color: var(--muted); }
+.entry-card:hover .entry-card-kicker,
+.entry-card:hover .entry-card-action { color: var(--info); }
 .entry-card:focus-visible { outline-offset: 2px; }
 .explore-card { --entry-accent: var(--info); --entry-soft: var(--info-soft); border-color: var(--info); }
 .implementation-card { --entry-accent: var(--info); --entry-soft: var(--info-soft); border-color: var(--info); }

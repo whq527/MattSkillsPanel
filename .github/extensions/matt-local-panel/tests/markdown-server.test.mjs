@@ -1311,3 +1311,18 @@ test('forced-colors pairs the search highlight instead of inheriting inverted pa
   // 正文底色由系统强制，面板不再自造一套纸墨色，避免与系统背景相反。
   assert.doesNotMatch(forcedLayer, /--page:|--surface:|--ink:/);
 });
+
+test('hovering an entry card keeps its own paper colours instead of the global button green', async (t) => {
+  const panel = await createPanel(t);
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  // .entry-card 是 <button>，会吃到全局 button:hover 的 --accent-hover 实心底；
+  // 卡片正文是 --ink / --muted，绿底上就成了一片看不清的浅色字。
+  const hoverRule = styles.match(/\.entry-card:hover[^{]*\{[^}]*\}/g)?.join('\n') ?? '';
+  assert.ok(hoverRule, '卡片有自己的悬停规则');
+  assert.doesNotMatch(hoverRule, /--accent/, '悬停不换成强调色实心底');
+  assert.match(hoverRule, /background:\s*var\(--surface-muted\)/, '悬停只做纸面级别的提亮');
+  assert.match(hoverRule, /color:\s*var\(--ink\)/, '悬停时正文仍是墨色');
+  // 选择器要压过 button:hover:not(:disabled)。
+  assert.match(styles, /button\.entry-card:hover:not\(:disabled\)/, '用更高优先级覆盖全局按钮悬停');
+});
