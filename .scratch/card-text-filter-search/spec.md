@@ -1,6 +1,6 @@
 # 卡片文本筛选与正文搜索
 
-Status: ready-for-agent
+Status: closed
 Label: enhancement
 ## Problem Statement
 
@@ -21,7 +21,7 @@ Label: enhancement
 
 ## User Stories
 
-1. 作为面板用户，我想在工具栏里直接看到检索输入框，而不是先点开某个菜单，以便一有想法就能开始找。
+1. 作为面板用户，我想在列表面板顶部（标题与计数行下方）直接看到检索输入框，而不是先点开某个菜单，以便一有想法就能开始找。
 2. 作为面板用户，我想在筛选与搜索之间显式切换，以便清楚此刻输入到底是在收窄列表还是在标注正文。
 3. 作为面板用户，我想默认进入筛选模式，以便打开面板后输入就直接改变可见卡片，不需先做一次选择。
 4. 作为面板用户，我想输入票号时只命中那一张票据，以便不必在结果里逐个比对路径。
@@ -35,7 +35,7 @@ Label: enhancement
 12. 作为面板用户，我想全角半角与连续空白自动归一，以便从别处复制一段文字粘贴进来就能用。
 13. 作为面板用户，我想文本筛选与状态、Type、Label 同时满足才显示卡片，以便在既有视图里继续收窄而不被打回全量。
 14. 作为面板用户，我想不因为文本筛选无结果就被自动切到「全部」状态，以便我正在用的生命周期视图保持稳定、能自己判断是改词还是改状态。
-15. 作为面板用户，我想在卡片上看到序号与标题两处命中，而不是看到一段正文摘要，以便卡片保持紧凑、预览仍是我读正文的唯一入口。
+15. 作为面板用户，我想在卡片上看到标题命中的标记，而不是看到一段正文摘要，以便卡片保持紧凑、预览仍是我读正文的唯一入口。
 16. 作为面板用户，我想在搜索模式下看到每张命中卡片有左侧色条和命中次数，以便一眼判断哪些卡片值得点开、以及该看哪一张。
 17. 作为面板用户，我想搜索时不隐藏未命中的卡片，以便父子分组与票号顺序不跳动靠拢，读过的地方还留在原地。
 18. 作为面板用户，想亮出「N 处命中」徽标且不显示正文片段，以便不破坏「卡片不显示正文摘要」这条既有规则。
@@ -70,7 +70,7 @@ Label: enhancement
 
 **两个机制，语义严格分开。** 「文本筛选」改变可见集合；「正文搜索」不改可见集合，只标注命中。二者共用一个输入控件与一段规范化逻辑，但结果用途不同绝不互相借用。术语以此为准，已写入 GLOSSARY.md（票号、文本筛选、正文搜索、命中）。
 
-**控件落点。** 输入框与「筛选 / 搜索」模式切换放在列表面板**之外**的工具栏行，与刷新等既有按钮同级；列表面板内部不新增常驻输入控件。这样面板内唯一的「框」是药丸与卡片共用的那个滚动区，面板本身只有一条外框。
+**控件落点。** 输入框与「筛选 / 搜索」模式切换放在列表面板顶部：标题与计数行之下、筛选药丸之上的不滚动区。检索与「要收窄的那份列表」同属一块面板，面板内仍然只有一个滚动区（药丸与卡片）。
 
 **规范化（两种模式共用）。** 比较前对输入与候选文本做：`NFKC` 归一 → 大小写折叠 → 连续空白压成单个空格 → 子串包含判断。不做中文分词、不做拼音、不做编辑距离/模糊、不跳过反引号中的代码标识符。不支持正则、引号短语与 `-` 取反。
 
@@ -174,7 +174,7 @@ Label: enhancement
 
 ## 拆票进度
 
-已拆成 8 张实施 issue（`.scratch/card-text-filter-search/issues/`）：
+已拆成 10 张实施 issue（`.scratch/card-text-filter-search/issues/`）。01–08 来自初版规格；09–10 在实施过程中按真实面板反馈追加（滚动条观感未统一、命中位置不可见），不改变检索语义。
 
 | # | 标题 | Blocked by |
 |---|---|---|
@@ -186,11 +186,77 @@ Label: enhancement
 | 06 | 预览内高亮、滚到首个命中与减少动效 | 05 |
 | 07 | 本视图/全库命中提示与不可读计数 | 05 |
 | 08 | 键盘闭环与当前预览被筛掉时的退出 | 05 |
+| 09 | 统一样式的自定义滚动条 | 无 |
+| 10 | 滚动条上的命中刻度 | 09 |
 
-推进方式：在规格详情里点「执行」逐票推进；全部实施 issue 关闭后再点「完成」做收口核对。
+推进方式：在规格详情里点「执行」逐票推进；全部实施 issue 关闭后再点「完成」做收口核对。10 张实施 issue 已于 2026-11-28 全部关闭。
+
+**实施中经确认的规格调整（2026-11-28，用户确认）。** 以下三处与初版正文不一致，均按最终形态确认，不是缺口：
+
+1. 控件落点：检索框实际落在列表面板顶部的不滚动区（标题与计数行之下），而不是面板之外的工具栏行。检索与「要收窄的列表」同属一块面板，面板内仍只有一个滚动区。
+2. 卡片上不额外标出「标题里的命中片段」：文本筛选只做票号与标题的子串匹配，卡片继续只显示既有的「N 处命中」徽标与左侧色条（搜索模式），不新增标题内命中标记。
+3. 滚动条统一（#09）与命中刻度（#10）来自实施期追加，语义上仍属本规格的「怎么找、在哪找」，已补入拆票进度表。
 
 ## Further Notes
 
 - 术语落点：本规格新增「票号」「文本筛选」「正文搜索」「命中」四条到根目录 GLOSSARY.md，其中「文本筛选」刻意定义为「票号或标题」，避免与「正文搜索」混称。
 - 与既有约定的冲突点：仓库原有 ADR 0002（格式保真）要求面板不改写 Markdown。本需求完全遵守——高亮与命中标记只存在于渲染层，正文缓存只读，read-through 只更新内存中的副本，不产生任何写盘。
 - 布局与高亮的视觉结果没有自动化承接，需在真实 Canvas、至少两种窗口高度（高屏与矮屏，矮屏即触发问题的高度）下由人目视确认；建议验收时附截图，与「小 bug 另开票」的习惯一致，现象而非推断。
+
+## Comments
+
+### copilot — 2026-11-28T08:34:40.320Z
+
+## 收尾核对（2026-11-28）
+
+### ① 实施票逐票核对（10/10 关闭）
+
+| # | 查了什么 | 证据 |
+|---|---|---|
+| 01 | 检索纯函数与正文缓存 | `card-search.mjs:17 normalizeSearchText`、`:81 countBodyHits`；`tests/card-search.test.mjs`（8）、`tests/body-cache.test.mjs`（3） |
+| 02 | 宽版面单滚动链 | `styles.css` `@media (min-width: 801px)` 内 `.list-panel > .panel-heading { border-bottom: 0; background: var(--surface) }` 与 `.list-scroll { overflow: auto }`；窄版面 `.list-scroll` 不设 `overflow` |
+| 03 | 文本筛选入口与票号/标题匹配 | `index.html` `#card-search`（`role="search"` + `role="group"` 模式按钮 + `aria-pressed`）；`card-filter.mjs:86 deriveCardFilterView`；`tests/card-filter-search.test.mjs`（10） |
+| 04 | 检索端点与快照过期 | `server.mjs:1046 '/api/search'`；`client.js:940 syncSearchControls`；`tests/search-endpoint.test.mjs`（8） |
+| 05 | 防抖、在途丢弃、命中标记 | `card-search-debounce.mjs:6 createDebounce`、`card-search-state.mjs:68 bodyHitHits`；`client.js:892` `N 处命中`、`:902` `.entry-hit-bar`；对应 2 + 9 个用例 |
+| 06 | 预览高亮、滚到首命中、减少动效 | `markdown-highlight.mjs:14 splitTextByTerms`、`client.js` `bringFirstHitIntoView`；`styles.css:340` `prefers-reduced-motion` 下取消脉冲、`:1238` 320ms 脉冲；`tests/markdown-highlight.test.mjs`（5） |
+| 07 | 本视图/全库命中与不可读计数 | `card-search-state.mjs:84 bodySearchSummary`；`client.js` `renderBodySearchResult` + `#body-search-switch-all` |
+| 08 | 键盘闭环与被筛掉退出 | `card-search-keyboard.mjs:5 primarySearchHitId`、`:16 previewRetained`；`tests/card-search-keyboard.test.mjs`（3） |
+| 09 | 滚动条统一 | `styles.css:356-380` `::-webkit-scrollbar` 一族（轨道/滑块/悬停/拖动）；`scrollbar-metrics.mjs:10 resolveScrollbarRail`；`tests/scrollbar-metrics.test.mjs` |
+| 10 | 命中刻度 | `scrollbar-metrics.mjs:71 tickRatioForOffset` + `tickSamples/tickPlacement`；`client.js` `tick-rail` 浮层（`aria-hidden`、`pointer-events: none`，仅 `.tick-mark` 接点击）；`tests/scrollbar-metrics.test.mjs`（13） |
+
+### ② 用户故事覆盖（44 条）
+
+- **1–2**：`#card-search` 在列表面板头部，`筛选/搜索` 两枚 `aria-pressed` 按钮（真实渲染验收可见）。
+- **3**：`cardSearch = { text: '', mode: 'filter' }` 初值。
+- **4–9、12–13**：`tests/card-filter-search.test.mjs` 覆盖整数等价、`1` 不命中 `10`、多词并集、纯数字不参与标题、无票号规格不命中、与状态/Type/Label 的 AND。
+- **10–11**：`normalizeSearchText` 的 NFKC + 大小写折叠 + 空白压缩（`tests/card-search.test.mjs`）。
+- **14**：`deriveCardFilterView` 不改 `cardFilters.status`，`tests/card-filter-search.test.mjs` 断言。
+- **15–18**：卡片只加 `.entry-hit-bar` 与 `N 处命中` 徽标；**标题内命中标记按已确认调整不做**（见下方缩减记录）。
+- **19–23**：`bodySearchSummary` 给本视图/全库/不可读三个数，`#body-search-switch-all` 为显式动作。
+- **24–26**：`renderPreview` 高亮 + `bringFirstHitIntoView`；`--hit` 为独立语义色（`styles.css:32`）。
+- **27–29**：`Enter` 走 `primarySearchHitId`、`Esc`/清空按钮走 `resetCardSearch`，空文本不显示清空按钮。
+- **30–32**：`createDebounce` 250ms；在途期间保留上次结果；失败分支只换错误文案。
+- **33–36**：刷新保留检索、换目录重置、快照过期 `applySnapshotStale`、`previewRetained` 退出预览。
+- **37–41**：宽版面单外框 + 单滚动链；窄版面整页滚动不变；预览滚动结构未改（上述 CSS 行）。
+- **42–43**：可读名称/`aria-pressed`/`prefers-reduced-motion` 均已落。
+- **44**：面板只加只读检索端点，无任何写盘；ADR 0002 未被触碰。
+
+### ③ 交付证明
+
+- 分支 `master`（仓库无远端），交付提交 **9ac3ed6**（其上为 3c523ce…#09 及 01–08 各票提交）。
+- 检查命令（在 9ac3ed6 这棵树的工作区上执行）：`cd .github/extensions/matt-local-panel && node --test "tests/*.test.mjs"`。
+- 结果：连续 5 轮均为 **225 tests / 224 pass / 0 fail / 1 skip**（跳过的 1 项为仓库原有）。
+- 真实渲染验收（无头 Chromium，宽 1400×900 与窄 720×900）：刻度比例与命中比例逐一相同；点击刻度滚动位置精确等于 `比例 × 滚动范围`（宽版 4024、窄版 4601）且选中与正文不变；清空检索后三处刻度归零。
+
+### ④ 遗留处置
+
+- 规格「待定/后续」：正文无此类条目。
+- 未提交改动：本次仅提交代码；`.scratch` 下 spec 回写与 09/10 两张票文件仍未纳入版本控制（沿用本仓库既有工作区状态，不从本次提交处理）。
+- stash / 未合并分支 / 临时工作区 / 临时文件：均无。
+
+### 已确认的规格缩减（用户 2026-11-28 确认，已回写规格正文）
+
+1. 检索控件落在列表面板顶部的不滚动区，而不是面板之外的工具栏行。
+2. 卡片不额外标出标题内的命中片段，只保留既有徽标与色条。
+3. #09（滚动条统一）与 #10（命中刻度）为实施期追加，已补进拆票进度表。
+
