@@ -931,7 +931,7 @@ test('toolbar keeps shortcuts on row two and uses labelled icons in narrow view'
   for (const id of ['refresh-workspace', 'prompt-templates', 'panel-settings']) {
     assert.ok(primaryRow.includes(`id="${id}"`), `${id} belongs to the primary row`);
   }
-  const shortcutIds = ['new-requirement', 'new-bug', 'handoff', 'fixate'];
+  const shortcutIds = ['new-requirement', 'new-bug', 'handoff', 'fixate', 'checkup'];
   let previous = -1;
   for (const id of shortcutIds) {
     const position = shortcutsRow.indexOf(`id="${id}"`);
@@ -980,6 +980,7 @@ test('the page wires a copy-only action control for cards and shortcuts', async 
   const html = await (await fetch(new URL('/', panel.url))).text();
   assert.match(html, /id="handoff"/);
   assert.match(html, /id="fixate"/);
+  assert.match(html, /id="checkup"/);
 
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
   assert.match(client, /buildActionPrompt/);
