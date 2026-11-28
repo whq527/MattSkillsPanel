@@ -1290,3 +1290,24 @@ test('skill detail never touches the workspace or the session', async (t) => {
   assert.doesNotMatch(client, /joinSession|createSession|switchSession|sessionDraft|insertText/,
     '详情视图不触碰会话');
 });
+
+test('forced-colors pairs the search highlight instead of inheriting inverted paper ink', async (t) => {
+  const panel = await createPanel(t);
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+  const forcedStart = styles.indexOf('@media (forced-colors: active) {');
+  assert.ok(forcedStart >= 0, '强制色模式有一层显式覆盖');
+
+  const forcedLayer = styles.slice(forcedStart);
+  const hitRule = forcedLayer.match(/\.markdown-body mark\.search-hit \{[\s\S]*?\}/)?.[0] ?? '';
+  // 底与字必须成对取自系统 Highlight 组，不能只换底再继承被翻转的正文色。
+  assert.match(hitRule, /color:\s*HighlightText/);
+  assert.match(hitRule, /background:\s*Highlight;/);
+  assert.match(forcedLayer, /\.markdown-body mark\.search-hit--first \{ animation: none; \}/,
+    '强制色下不再脉冲');
+
+  // 覆盖层必须排在链接规则之后，否则命中词作为链接文字时会拿到 LinkText。
+  assert.ok(styles.lastIndexOf('.markdown-body a {') < forcedStart, '显式规则压过链接色');
+
+  // 正文底色由系统强制，面板不再自造一套纸墨色，避免与系统背景相反。
+  assert.doesNotMatch(forcedLayer, /--page:|--surface:|--ink:/);
+});

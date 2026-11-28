@@ -1409,3 +1409,21 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   .implementation-card .entry-card-kicker, .implementation-card .entry-card-action { color: var(--info); }
   input { border-color: var(--line); }
 }
+
+/* 系统反色与强制颜色（Windows 反色、高对比度主题）：正文与按钮的 color / background-color
+   由系统强制成 CanvasText / Canvas 并保证对比度，面板不必也改不了它们的纸墨色。
+   会被翻转吃掉的是「自己画上去的前景对」：命中标记的浅橙底配继承来的正文色，
+   以及靠纯色填充表达的命中刻度。这里只修这两处，其余交给系统。
+   mark 的显式规则放在文末，是为了压过 .markdown-body a 的 LinkText。 */
+@media (forced-colors: active) {
+  .markdown-body mark.search-hit {
+    color: HighlightText;
+    background: Highlight;
+    box-shadow: none;
+  }
+  .markdown-body mark.search-hit--first { animation: none; }
+  .tick-mark, .entry-hit-bar {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+}
