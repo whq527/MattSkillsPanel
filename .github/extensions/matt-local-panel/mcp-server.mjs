@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { createIssueTools } from './tools.mjs';
@@ -110,7 +111,18 @@ export async function startStdioServer({ input = process.stdin, output = process
   }
 }
 
-const entryPath = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : null;
+// import.meta.url is already realpath-resolved, so the entry must be resolved the same way.
+// Resolving argv[1] alone breaks when the extension lives behind a junction (e.g. ~/.copilot).
+function entryUrl(argv) {
+  if (!argv) return null;
+  try {
+    return pathToFileURL(realpathSync(argv)).href;
+  } catch {
+    return pathToFileURL(path.resolve(argv)).href;
+  }
+}
+
+const entryPath = entryUrl(process.argv[1]);
 if (entryPath && import.meta.url === entryPath) {
   startStdioServer().catch((error) => {
     process.stderr.write(`MCP server stopped: ${error instanceof Error ? error.message : String(error)}\n`);
