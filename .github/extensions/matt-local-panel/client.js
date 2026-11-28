@@ -10,6 +10,7 @@ import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.
 import { splitSearchTerms } from './card-search.mjs';
 import { previewRetained, primarySearchHitId } from './card-search-keyboard.mjs';
 import { splitTextByTerms } from './markdown-highlight.mjs';
+import { resolveScrollbarRail } from './scrollbar-metrics.mjs';
 
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
@@ -174,6 +175,24 @@ function returnToList() {
   else objectList.focus({ preventScroll: true });
   setListScrollTop(savedListScrollTop);
   if (isNarrowCanvas()) window.scrollTo(0, savedWindowScrollY);
+}
+
+// #09：轨道宽度取一次系统滚动条宽度。自定义滚动条常驻，所以「滚动条出现/消失」
+// 不再改变内容区宽度；换缩放或系统设置时重新量一次，保证与同屏其它原生滚动条同粗细。
+function systemScrollbarWidth() {
+  const probe = document.createElement('div');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText = 'position:absolute;top:-100px;left:-100px;width:100px;height:100px;'
+    + 'overflow:scroll;visibility:hidden;pointer-events:none;';
+  document.body.appendChild(probe);
+  const width = probe.offsetWidth - probe.clientWidth;
+  probe.remove();
+  return width > 0 ? width : null;
+}
+
+function applyScrollbarRailWidth() {
+  const { width } = resolveScrollbarRail({ systemWidth: systemScrollbarWidth() });
+  document.documentElement.style.setProperty('--scrollbar-rail-size', `${width}px`);
 }
 
 function setNotice(message, isError = false) {
@@ -2328,3 +2347,6 @@ async function restoreSessionState() {
 }
 
 void restoreSessionState();
+applyScrollbarRailWidth();
+window.matchMedia('(resolution: 1dppx)').addEventListener?.('change', applyScrollbarRailWidth);
+window.addEventListener('resize', applyScrollbarRailWidth, { passive: true });

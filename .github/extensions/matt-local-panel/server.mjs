@@ -582,6 +582,8 @@ export async function createPanelServer({
   const markdownHighlight = await fs.readFile(path.join(extensionDirectory, 'markdown-highlight.mjs'));
   // Enter 导航与预览退出的判定同属 client.js 的静态依赖，漏挂它同样会让整份 client.js 不执行。
   const cardSearchKeyboard = await fs.readFile(path.join(extensionDirectory, 'card-search-keyboard.mjs'));
+  // 滚动条几何（#09/#10）同样是 client.js 的静态依赖，漏挂整份 client.js 不执行。
+  const scrollbarMetrics = await fs.readFile(path.join(extensionDirectory, 'scrollbar-metrics.mjs'));
 
   let server;
   let origin;
@@ -707,6 +709,7 @@ export async function createPanelServer({
       if (url.pathname === '/card-search-debounce.mjs') return sendFile(response, cardSearchDebounce, 'text/javascript; charset=utf-8');
       if (url.pathname === '/markdown-highlight.mjs') return sendFile(response, markdownHighlight, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-search-keyboard.mjs') return sendFile(response, cardSearchKeyboard, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/scrollbar-metrics.mjs') return sendFile(response, scrollbarMetrics, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/skills') {
         try {
           return jsonResponse(response, 200, { skills: await loadSkillCatalog(skillDirectory) }, origin);
