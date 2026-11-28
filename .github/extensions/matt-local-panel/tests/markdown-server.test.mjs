@@ -1349,4 +1349,10 @@ test('entry cards use the dark panel layout with the diagram above the copy and 
   assert.match(styles, /\.entry-skill-chain \{[\s\S]*?background:\s*var\(--entry-strip\)/);
   // 深色卡片里的小字要用浅色，不能再沿用浅色主题的 --muted。
   assert.match(styles, /\.entry-card-description \{[\s\S]*?color:\s*var\(--entry-text-soft\)/);
+  // SVG 里的 <text> 默认是黑色填充，深色卡片上等于看不见，必须显式取色。
+  const artText = chooser.match(/<text[^>]*>/g) ?? [];
+  assert.ok(artText.length > 0, '示意图确实有文字');
+  for (const tag of artText) {
+    assert.match(tag, /fill="var\(--entry-[a-z-]+\)"/, `示意图文字要显式取色：${tag}`);
+  }
 });
