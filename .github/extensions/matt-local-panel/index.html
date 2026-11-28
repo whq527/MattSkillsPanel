@@ -68,15 +68,6 @@
           aria-haspopup="dialog" aria-expanded="false" aria-controls="entry-chooser">
           <span class="toolbar-button-label">新增需求</span><span aria-hidden="true">▾</span>
         </button>
-        <form id="card-search" class="card-search" role="search" aria-label="检索卡片">
-          <input type="search" id="card-search-input" class="card-search-input" autocomplete="off" spellcheck="false"
-            aria-label="检索词：筛选模式匹配票号或标题，搜索模式匹配正文" placeholder="检索票号或标题">
-          <div id="card-search-modes" class="card-search-modes" role="group" aria-label="检索模式">
-            <button type="button" class="card-search-mode" data-search-mode="filter" aria-pressed="true">筛选</button>
-            <button type="button" class="card-search-mode" data-search-mode="search" aria-pressed="false">搜索</button>
-          </div>
-          <button type="button" id="card-search-clear" class="card-search-clear" aria-label="清空检索内容" hidden>×</button>
-        </form>
         <button type="button" id="new-bug" class="toolbar-button bug-button" aria-label="新增 Bug" title="新增 Bug">
           <svg class="bug-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
             <path d="M6 4.5 4.8 3.2M10 4.5l1.2-1.3M3.4 6 1.9 5.3M12.6 6l1.5-.7M3.1 9H1.5m11.4 0h1.6M4 12.4l-1.2 1.2m9.2-1.2 1.2 1.2"
@@ -219,6 +210,15 @@
           </div>
           <div class="list-scroll" tabindex="-1">
             <div id="card-filter-controls" class="card-filter-controls" role="group" aria-label="卡片筛选"></div>
+            <form id="card-search" class="card-search" role="search" aria-label="检索卡片">
+              <input type="search" id="card-search-input" class="card-search-input" autocomplete="off" spellcheck="false"
+                aria-label="检索词：筛选模式匹配票号或标题，搜索模式匹配正文" placeholder="检索票号或标题">
+              <div id="card-search-modes" class="card-search-modes" role="group" aria-label="检索模式">
+                <button type="button" class="card-search-mode" data-search-mode="filter" aria-pressed="true">筛选</button>
+                <button type="button" class="card-search-mode" data-search-mode="search" aria-pressed="false">搜索</button>
+              </div>
+              <button type="button" id="card-search-clear" class="card-search-clear" aria-label="清空检索内容" hidden>×</button>
+            </form>
             <div id="object-list" class="object-list" tabindex="-1"></div>
           </div>
         </section>

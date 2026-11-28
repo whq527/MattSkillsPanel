@@ -1043,9 +1043,9 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.ok(!primaryRow.slice(skillsPosition + 'id="skills"'.length).includes('<button'), '技能入口之后没有其他工具栏按钮');
   assert.match(primaryRow, /id="skills"[^>]*aria-label="技能"/);
 
-  // 检索入口与「新增需求」同一行，不参与「刷新行以技能收尾」的断言范围。
-  assert.ok(html.indexOf('id="card-search"') > html.indexOf('id="new-requirement"'), '检索入口在新增需求之后');
-  assert.ok(html.indexOf('id="new-requirement"') > html.indexOf('id="skills"'), '新增需求在刷新行之后');
+  // 检索入口在列表面板内、「本地对象」标题下方，与药丸区同一滚动容器；下拉层的工具栏不再承载它。
+  assert.ok(html.indexOf('id="list-heading"') < html.indexOf('id="card-search"'), '检索入口在本地对象标题之后');
+  assert.ok(html.indexOf('id="card-search"') < html.indexOf('id="object-list"'), '检索入口在卡片列表之前');
   assert.ok(!primaryRow.includes('id="card-search"'), '检索入口不在刷新行内');
 
   assert.match(html, /<section id="skill-view"[^>]*hidden[^>]*aria-labelledby="skill-heading"/);
