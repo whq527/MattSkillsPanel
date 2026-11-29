@@ -19,18 +19,25 @@ const MAX_REQUEST_BYTES = 16 * 1024;
 const MAX_FEATURES = 500;
 const MAX_TICKETS = 5000;
 // 对象的更新时间（毫秒）：票面 `Updated` 优先，没有或不可用时回退到文件自身的修改时间。
-// 目录时间不作数——目录条目变化不代表内容变化；父级改由「自身与归属子票的最新那个」汇总。
-// 用毫秒而不是秒，避免票面时间与文件时间落在同一秒时无法分辨先后。
+// 目录时间不作数——目录条目变化不代表内容变化。用毫秒而不是秒，避免票面时间与文件时间
+// 落在同一秒时无法分辨先后。
 function resolveUpdatedAt(record, fileMtimeMs) {
   return typeof record.fieldUpdatedAt === 'number' ? record.fieldUpdatedAt : Math.round(fileMtimeMs);
 }
 
-// 父级时间 = 自身与归属子票中最新的那个；全部缺失时保持 null，让排序按并列处理而不是编造时间。
-function newestUpdatedAt(records) {
+// 父级时间 = max(父级自身时间, 归属子票的 `updatedAt`)。
+// 父级自身时间按「票面 Updated → 文件自身修改时间」定（票面存在时文件时间不参与，否则票面被
+// 人工改小就没有意义）；子票更新不一定回写到父票（写回见票 35），因此父级要能被子票带动。
+// 全部缺失时保持 null，让排序按并列处理而不是编造时间。
+function parentUpdatedAt(parent, children) {
+  const candidates = [
+    resolveUpdatedAt(parent, parent.fileMtimeMs),
+    ...children.map(({ updatedAt }) => updatedAt),
+  ];
   let newest = null;
-  for (const { updatedAt } of records) {
-    if (typeof updatedAt !== 'number') continue;
-    if (newest === null || updatedAt > newest) newest = updatedAt;
+  for (const value of candidates) {
+    if (typeof value !== 'number') continue;
+    if (newest === null || value > newest) newest = value;
   }
   return newest;
 }
@@ -206,6 +213,7 @@ export async function scanWorkspace(root) {
         const parsed = parseMattMarkdown({ ...context, markdown: raw });
         const record = { ...parsed, ...context, contentHash: hashMarkdown(raw) };
         record.updatedAt = resolveUpdatedAt(parsed, mtimeMs);
+        record.fileMtimeMs = mtimeMs;
         candidateParents.push(record);
         parentsByKind.set(kind, record);
         internals.set(id, { ...context, ticketNumbers: [] });
@@ -444,7 +452,7 @@ export async function scanWorkspace(root) {
   const ticketsById = new Map(result.tickets.map((ticket) => [ticket.id, ticket]));
   for (const parent of result.parents) {
     const children = parent.childIds.map((id) => ticketsById.get(id)).filter(Boolean);
-    parent.updatedAt = newestUpdatedAt([parent, ...children]);
+    parent.updatedAt = parentUpdatedAt(parent, children);
     if (parent.childrenKnown === false) {
       parent.progress = null;
       continue;

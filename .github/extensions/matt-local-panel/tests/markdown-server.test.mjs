@@ -1776,6 +1776,61 @@ test('the header time wins over a file time in the same second, down to the mill
   assert.equal(snapshot.tickets[0].updatedAt, fieldTime.getTime());
 });
 
+test('the parent falls back through its own header time, its file time and then its children', async (t) => {
+  const root = await createWorkspace(t);
+  const { specPath, ticketPath } = await writeFeature(root, 'demo', {
+    ticketMarkdown: '# 01: Child\n\nType: task\nStatus: open\n\nBody.\n',
+  });
+
+  // 子票固定在最旧，避免它盖住要验证的父级候选。
+  const earliest = new Date(2020, 0, 1);
+  await utimes(ticketPath, earliest, earliest);
+
+  // 父票没有票面时间 → 自身时间回退到文件时间；子票更旧，所以父级取文件时间。
+  const fileTime = new Date(2035, 0, 1);
+  await writeFile(specPath, '# demo spec\n\nSpec body.\n');
+  await utimes(specPath, fileTime, fileTime);
+  let panel = await createPanel(t);
+  let snapshot = await (await selectRoot(panel, root)).json();
+  assert.equal(snapshot.parents[0].updatedAt, fileTime.getTime(), '没有票面时间时父级自身取文件时间');
+  await panel.close();
+
+  // 父票票面时间最新 → 取票面值；此时文件时间再新也不参与（票面优先）。
+  const lateFile = new Date(2060, 0, 1);
+  await writeFile(specPath, '# demo spec\n\nUpdated: 2040-01-01 00:00:00\n\nSpec body.\n');
+  await utimes(specPath, lateFile, lateFile);
+  panel = await createPanel(t);
+  snapshot = await (await selectRoot(panel, root)).json();
+  assert.equal(snapshot.parents[0].updatedAt, new Date(2040, 0, 1).getTime(), '票面存在时文件时间不参与');
+  await panel.close();
+
+  // 子票最新 → 父级被子票带动，即使父票票面与文件时间都落后。
+  const newerChild = new Date(2070, 0, 1);
+  await writeFile(ticketPath, '# 01: Child\n\nType: task\nStatus: open\nUpdated: 2070-01-01 00:00:00\n\nBody.\n');
+  await utimes(ticketPath, earliest, earliest);
+  panel = await createPanel(t);
+  snapshot = await (await selectRoot(panel, root)).json();
+  assert.equal(snapshot.tickets[0].updatedAt, newerChild.getTime());
+  assert.equal(snapshot.parents[0].updatedAt, newerChild.getTime(), '子票最新时父级被子票带动');
+});
+
+test('a parent header time that was hand-reduced still wins over its own file time', async (t) => {
+  const root = await createWorkspace(t);
+  const { specPath, ticketPath } = await writeFeature(root, 'demo', {
+    ticketMarkdown: '# 01: Child\n\nType: task\nStatus: open\n\nBody.\n',
+  });
+  const childFile = new Date(2030, 0, 1);
+  await utimes(ticketPath, childFile, childFile);
+  // 父票文件时间远在票面之后，但票面优先：父级自身时间取票面值，不被文件时间顶上去。
+  await writeFile(specPath, '# demo spec\n\nUpdated: 2050-01-01 00:00:00\n\nSpec body.\n');
+  const lateFile = new Date(2060, 0, 1);
+  await utimes(specPath, lateFile, lateFile);
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  assert.equal(snapshot.parents[0].updatedAt, new Date(2050, 0, 1).getTime());
+});
+
 test('the snapshot no longer publishes the retired directory time', async (t) => {
   const root = await createWorkspace(t);
   await writeFeature(root, 'demo', {
