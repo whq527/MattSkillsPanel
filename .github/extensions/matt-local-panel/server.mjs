@@ -18,21 +18,31 @@ const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 16 * 1024;
 const MAX_FEATURES = 500;
 const MAX_TICKETS = 5000;
+// 对象的更新时间（毫秒）：票面 `Updated` 优先，没有或不可用时回退到文件自身的修改时间。
+// 目录时间不作数——目录条目变化不代表内容变化；父级改由「自身与归属子票的最新那个」汇总。
+// 用毫秒而不是秒，避免票面时间与文件时间落在同一秒时无法分辨先后。
+function resolveUpdatedAt(record, fileMtimeMs) {
+  return typeof record.fieldUpdatedAt === 'number' ? record.fieldUpdatedAt : Math.round(fileMtimeMs);
+}
+
+// 父级时间 = 自身与归属子票中最新的那个；全部缺失时保持 null，让排序按并列处理而不是编造时间。
+function newestUpdatedAt(records) {
+  let newest = null;
+  for (const { updatedAt } of records) {
+    if (typeof updatedAt !== 'number') continue;
+    if (newest === null || updatedAt > newest) newest = updatedAt;
+  }
+  return newest;
+}
+
 function publicObject(record) {
   const keys = [
     'id', 'relativePath', 'featureName', 'ticketNumber', 'kind', 'typeLabel', 'ticketType', 'ticketTypeSource', 'category', 'title', 'description',
     'status', 'statusSource', 'assignee', 'blockedBy', 'blocked', 'labels', 'parentKind', 'parentId',
     'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'childrenKnown', 'progress', 'readError', 'virtual', 'virtualReason', 'contentHash',
+    'updatedAt',
   ];
   return Object.fromEntries(keys.filter((key) => key in record).map((key) => [key, record[key]]));
-}
-
-// 目录名不做数字前缀约束，分组顺序因此不能靠名字：扫描时记下每个目录的更新时间（秒级整数），
-// 由快照下发 groupUpdatedAt，前端用 group-order.mjs 的同一套规则排序。
-const groupUpdatedAt = new Map();
-
-export function withGroupOrder(record) {
-  return { ...record, groupUpdatedAt: groupUpdatedAt.get(record.id) ?? null };
 }
 
 function unreadableObject({ id, relativePath, kind, ticketNumber, parentKind, parentId, parentConflict, reason }) {
@@ -60,6 +70,7 @@ function unreadableObject({ id, relativePath, kind, ticketNumber, parentKind, pa
     findings: [reason],
     readError: reason,
     contentHash: null,
+    updatedAt: null,
   };
 }
 
@@ -85,7 +96,7 @@ async function readCandidate(root, scratchRoot, absolutePath, remainingBudget = 
   const raw = await readSafeMarkdown(root, scratchRoot, relativePath);
   const bytes = Buffer.byteLength(raw, 'utf8');
   if (bytes > remainingBudget) throw new Error('本轮扫描已达到 32 MiB 读取上限；此文件未读取。');
-  return { relativePath, raw, bytes };
+  return { relativePath, raw, bytes, mtimeMs: info.mtimeMs };
 }
 
 function hiddenErrorPath(featureName, name) {
@@ -104,7 +115,6 @@ export async function scanWorkspace(root) {
   const internals = new Map();
   const bodies = new Map();
   const errors = result.errors;
-  const scannedGroups = new Map();
   const addError = (relativePath, reason) => errors.push({ relativePath, reason });
 
   const scratchPath = path.join(root, '.scratch');
@@ -160,12 +170,6 @@ export async function scanWorkspace(root) {
       addError(`.scratch/${featureEntry.name}`, '对象目录是符号链接；为避免越界读取已拒绝。');
       continue;
     }
-    const groupTimes = new Map();
-    let featureSeconds = 0;
-    try { featureSeconds = Math.floor((await fs.lstat(featurePath)).mtimeMs / 1000); }
-    catch (error) { addError(hiddenErrorPath(featureEntry.name, ''), `无法读取目录时间：${error.message}`); }
-    const rememberGroup = (id) => groupTimes.set(id, featureSeconds);
-
     const candidateParents = [];
     const parentsByKind = new Map();
     const parentCheckErrors = new Map();
@@ -197,10 +201,11 @@ export async function scanWorkspace(root) {
       try {
         if (info.isSymbolicLink()) throw new Error('文件是符号链接；为避免越界读取已拒绝。');
         if (!info.isFile()) throw new Error('路径存在，但不是普通文件。');
-        const { raw, bytes } = await readCandidate(root, scratchRoot, absolutePath, MAX_TOTAL_SCAN_BYTES - scannedBytes);
+        const { raw, bytes, mtimeMs } = await readCandidate(root, scratchRoot, absolutePath, MAX_TOTAL_SCAN_BYTES - scannedBytes);
         scannedBytes += bytes;
         const parsed = parseMattMarkdown({ ...context, markdown: raw });
         const record = { ...parsed, ...context, contentHash: hashMarkdown(raw) };
+        record.updatedAt = resolveUpdatedAt(parsed, mtimeMs);
         candidateParents.push(record);
         parentsByKind.set(kind, record);
         internals.set(id, { ...context, ticketNumbers: [] });
@@ -215,9 +220,6 @@ export async function scanWorkspace(root) {
     }
 
     result.parents.push(...candidateParents);
-    for (const parent of candidateParents) rememberGroup(parent.id);
-    // 没有 issues 目录时下面会 continue，分组时间必须在这些出口之前记账，否则排序退回按名字。
-    for (const [id, seconds] of groupTimes) scannedGroups.set(id, seconds);
     const setChildrenKnown = (known) => {
       for (const parent of candidateParents) parent.childrenKnown = known;
     };
@@ -301,9 +303,10 @@ export async function scanWorkspace(root) {
           virtual: true,
           virtualReason: '',
           contentHash: null,
+          // 合成父级只代表归属未定，时间口径与普通对象一致：跟随其归属子票。
+          updatedAt: null,
         };
         result.parents.push(virtualParent);
-        rememberGroup(virtualParent.id);
       }
       if (!virtualReasons.includes(reason)) virtualReasons.push(reason);
       return virtualParent.id;
@@ -328,9 +331,9 @@ export async function scanWorkspace(root) {
       try {
         if (entry.isSymbolicLink()) throw new Error('票据文件是符号链接；为避免越界读取已拒绝。');
         if (!entry.isFile()) throw new Error('Markdown 路径存在，但不是普通文件。');
-        const { raw, bytes } = await readCandidate(root, scratchRoot, absolutePath, MAX_TOTAL_SCAN_BYTES - scannedBytes);
+        const { raw, bytes, mtimeMs } = await readCandidate(root, scratchRoot, absolutePath, MAX_TOTAL_SCAN_BYTES - scannedBytes);
         scannedBytes += bytes;
-        candidates.push({ ...ticketBaseContext, raw });
+        candidates.push({ ...ticketBaseContext, raw, mtimeMs });
       } catch (error) {
         const virtualReason = '无法读取票据正文，无法确定 Type 和归属父对象。';
         const ticketContext = {
@@ -356,7 +359,7 @@ export async function scanWorkspace(root) {
     // 都不成立就落「未知父级」。带归属做唯一一次最终解析，Type / 父级 / ownershipConfirmed 由此一次定下。
     const availableParentKinds = [...parentsByKind.keys()];
     for (const candidate of candidates) {
-      const { raw, ...ticketBaseContext } = candidate;
+      const { raw, mtimeMs, ...ticketBaseContext } = candidate;
       const targetParentKind = resolveTicketParentKind({ markdown: raw, kind: 'ticket', availableParentKinds });
       let parentKind = null;
       let parentId = null;
@@ -392,6 +395,7 @@ export async function scanWorkspace(root) {
       };
       const parsed = parseMattMarkdown({ ...ticketContext, markdown: raw });
       const record = finalizeTicketRecord(parsed, ticketContext);
+      record.updatedAt = resolveUpdatedAt(parsed, mtimeMs);
       record.contentHash = hashMarkdown(raw);
       result.tickets.push(record);
       internals.set(ticketContext.id, ticketContext);
@@ -440,6 +444,7 @@ export async function scanWorkspace(root) {
   const ticketsById = new Map(result.tickets.map((ticket) => [ticket.id, ticket]));
   for (const parent of result.parents) {
     const children = parent.childIds.map((id) => ticketsById.get(id)).filter(Boolean);
+    parent.updatedAt = newestUpdatedAt([parent, ...children]);
     if (parent.childrenKnown === false) {
       parent.progress = null;
       continue;
@@ -449,7 +454,6 @@ export async function scanWorkspace(root) {
     parent.progress = { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
   }
 
-  for (const [id, seconds] of scannedGroups) groupUpdatedAt.set(id, seconds);
   return { result, internals, bodies };
 }
 
@@ -618,7 +622,7 @@ export async function createPanelServer({
     workspaceSource: state.workspaceSource,
     workspaceMessage: state.workspaceMessage,
     scratchPresent: state.snapshot?.scratchPresent ?? false,
-    parents: (state.snapshot?.parents ?? []).map((record) => withGroupOrder(publicObject(record))),
+    parents: (state.snapshot?.parents ?? []).map(publicObject),
     tickets: (state.snapshot?.tickets ?? []).map(publicObject),
     unowned: (state.snapshot?.unowned ?? []).map(publicObject),
     errors: state.snapshot?.errors ?? (state.snapshotError ? [state.snapshotError] : []),

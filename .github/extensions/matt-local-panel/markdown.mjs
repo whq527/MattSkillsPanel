@@ -20,7 +20,31 @@ const CATEGORIES = new Set(['bug', 'enhancement']);
 export const STATUS_FIELD_PATTERN = '(?:Status|状态)';
 // Type 键同样有两种写法，写入侧用它找行、改写或插入，与读取侧的 `(?:Type|类型)` 保持同一张表。
 export const TYPE_FIELD_PATTERN = '(?:Type|类型)';
+// 更新时间键同样两种写法；写回固定用 `Updated`，`更新时间` 只是读取兼容。
+export const UPDATED_FIELD_PATTERN = '(?:Updated|更新时间)';
 export const TICKET_TYPE_VALUES = Object.freeze([...TICKET_TYPES]);
+
+const SPACE_TIME = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
+
+// 只认两种输入：本地时间 `2026-11-29 12:05:00`（按运行环境时区）与 ISO 8601。其余一律视为无法解析。
+export function parseUpdatedValue(value) {
+  const text = String(value ?? '').trim();
+  const space = SPACE_TIME.exec(text);
+  if (space) {
+    const [, year, month, day, hour, minute, second] = space.map(Number);
+    const local = new Date(year, month - 1, day, hour, minute, second);
+    const exact = local.getFullYear() === year && local.getMonth() === month - 1
+      && local.getDate() === day && local.getHours() === hour
+      && local.getMinutes() === minute && local.getSeconds() === second;
+    return exact ? local.getTime() : null;
+  }
+  if (ISO_TIME.test(text)) {
+    const time = Date.parse(text);
+    return Number.isFinite(time) ? time : null;
+  }
+  return null;
+}
 
 export function normalized(value) {
   return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
@@ -164,9 +188,12 @@ export function fallbackTitle(kind, featureName, ticketNumber, relativePath) {
   return ticketNumber ? `#${ticketNumber}` : (relativePath.split('/').at(-1) || '未知 Markdown 文件');
 }
 
+// 头部字段区里那些「不是描述」的键；键表与读取侧同源，避免两处各写一份写法。
+const HEADER_FIELD_PATTERN = `(?:${TYPE_FIELD_PATTERN}|Category|${STATUS_FIELD_PATTERN}|Assignees?|Blocked[ \\t]+by|Labels?|${UPDATED_FIELD_PATTERN})`;
+
 export function descriptionFrom(outsideFence) {
   const withoutComments = outsideFence.join('\n').replace(/<!--[\s\S]*?-->/g, '');
-  const ignoredField = /^[ \t]*(?:\*\*)?(?:Type|Category|Status|Assignee|Blocked[ \t]+by|Labels?)(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?/i;
+  const ignoredField = new RegExp(`^[ \\t]*(?:\\*\\*)?${HEADER_FIELD_PATTERN}(?:\\*\\*)?[ \\t]*[:：][ \\t]*(?:\\*\\*)?`, 'i');
   let paragraph = [];
   const flush = () => paragraph.join(' ').replace(/\s+/g, ' ').trim();
 
@@ -452,6 +479,23 @@ export function parseMattMarkdown({
   const assigneeList = unique(assigneeValues.length ? visibleAssignees : metadataAssignees);
   const assignee = assigneeList.length ? assigneeList.join(', ') : '未记录';
 
+  // 票面时间只是候选值：重复即冲突（不取最后一个），无法解析就记 finding 走文件时间兜底。
+  const updatedValues = visibleValues(outside, UPDATED_FIELD_PATTERN);
+  let fieldUpdatedAt = null;
+  if (updatedValues.length > 1) {
+    addFinding('文件含有重复的 Updated 字段。', true);
+  } else if (updatedValues.length === 1) {
+    const rawUpdated = updatedValues[0];
+    if (!rawUpdated) {
+      addFinding('Updated 字段为空。');
+    } else {
+      fieldUpdatedAt = parseUpdatedValue(rawUpdated);
+      if (fieldUpdatedAt === null) {
+        addFinding(`无法解析 Updated 时间（应为 2026-11-29 12:05:00 或 ISO 8601）：${rawUpdated}。`);
+      }
+    }
+  }
+
   const visibleBlockedValues = visibleBlockedFieldValues(outside);
   const metadataBlockedValues = metadataValues(raw, 'DSH-BLOCKED-BY');
   const visibleBlocked = blockedFieldValues(visibleBlockedValues);
@@ -583,6 +627,7 @@ export function parseMattMarkdown({
     assignee,
     blockedBy,
     labels,
+    fieldUpdatedAt,
     relativePath,
     parentKind,
     ownershipConfirmed,

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { deriveCardFilterView } from '../card-filter.mjs';
 
 function parent(id, kind, status, childIds, labels = [], overrides = {}) {
-  return { id, kind, status, title: `${id} title`, typeLabel: kind, childIds, labels, groupUpdatedAt: 1, ...overrides };
+  return { id, kind, status, title: `${id} title`, typeLabel: kind, childIds, labels, updatedAt: 1, ...overrides };
 }
 
 function ticket(id, ticketType, status, parentId = null, labels = [], overrides = {}) {

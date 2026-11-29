@@ -1587,21 +1587,171 @@ test('entry cards use the dark panel layout with the diagram above the copy and 
   }
 });
 
-test('feature directories need no number prefix and card groups follow newest directory update time', async (t) => {
+test('feature directories need no number prefix and card groups follow the newest card update time', async (t) => {
   const root = await createWorkspace(t);
   const older = path.join(root, '.scratch', '2-older-work');
   const newer = path.join(root, '.scratch', 'zeta-recent');
   await mkdir(older, { recursive: true });
   await mkdir(newer, { recursive: true });
-  await writeFile(path.join(older, 'spec.md'), '# Older work\n');
-  await writeFile(path.join(newer, 'spec.md'), '# Recent work\n');
+  const olderSpec = path.join(older, 'spec.md');
+  const newerSpec = path.join(newer, 'spec.md');
+  await writeFile(olderSpec, '# Older work\n\nUpdated: 2026-01-01 00:00:00\n');
+  await writeFile(newerSpec, '# Recent work\n\nUpdated: 2026-02-01 00:00:00\n');
+  // 目录时间反过来：分组顺序不该再随目录条目变化。
+  await utimes(older, new Date(), new Date());
   const past = new Date(Date.now() - 86400000);
-  await utimes(older, past, past);
-  await utimes(newer, new Date(), new Date());
+  await utimes(newer, past, past);
 
   const panel = await createPanel(t);
   const snapshot = await (await selectRoot(panel, root)).json();
   const groups = deriveCardFilterView(snapshot, {}).groups.map(({ parent: item }) => item.featureName);
-  // 名字顺序与时间顺序相反：按名字会把 2- 排前，结果应当按目录更新时间倒序。
+  // 名字顺序与时间顺序相反：按名字会把 2- 排前，结果应当按票面更新时间倒序。
   assert.deepEqual(groups, ['zeta-recent', '2-older-work']);
+});
+
+async function writeFeature(root, feature, { ticketMarkdown, ticketName = '01-time.md' } = {}) {
+  const directory = path.join(root, '.scratch', feature);
+  await mkdir(path.join(directory, 'issues'), { recursive: true });
+  const specPath = path.join(directory, 'spec.md');
+  await writeFile(specPath, `# ${feature} spec\n\nSpec body.\n`);
+  const ticketPath = path.join(directory, 'issues', ticketName);
+  if (ticketMarkdown) await writeFile(ticketPath, ticketMarkdown);
+  return { specPath, ticketPath, directory };
+}
+
+test('updatedAt prefers the ticket header time and ignores the file time', async (t) => {
+  const root = await createWorkspace(t);
+  const header = new Date(2020, 0, 2, 3, 4, 5);
+  const { ticketPath } = await writeFeature(root, 'demo', {
+    ticketMarkdown: '# 01: Timed\n\nType: task\nStatus: open\nUpdated: 2020-01-02 03:04:05\n\nBody.\n',
+  });
+  const touched = new Date();
+  await utimes(ticketPath, touched, touched);
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const ticket = snapshot.tickets[0];
+  assert.equal(ticket.updatedAt, header.getTime());
+});
+
+test('updatedAt falls back to the file modification time without a header value', async (t) => {
+  const root = await createWorkspace(t);
+  const { ticketPath } = await writeFeature(root, 'demo', {
+    ticketMarkdown: '# 01: Plain\n\nType: task\nStatus: open\n\nBody.\n',
+  });
+  const touched = new Date(Date.now() - 3600_000);
+  await utimes(ticketPath, touched, touched);
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  assert.equal(snapshot.tickets[0].updatedAt, Math.round(touched.getTime()));
+});
+
+test('an unparseable header time falls back to the file time without a format conflict', async (t) => {
+  const root = await createWorkspace(t);
+  const { ticketPath } = await writeFeature(root, 'demo', {
+    ticketMarkdown: '# 01: Broken\n\nType: task\nStatus: open\nUpdated: 昨天下午\n\nBody.\n',
+  });
+  const touched = new Date(Date.now() - 7200_000);
+  await utimes(ticketPath, touched, touched);
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const ticket = snapshot.tickets[0];
+  assert.equal(ticket.updatedAt, Math.round(touched.getTime()));
+  assert.match(ticket.findings.join(' '), /Updated/);
+  assert.notEqual(ticket.recognition, '格式冲突');
+});
+
+test('a parent takes the newest child time and keeps its own file time when that is newer', async (t) => {
+  const root = await createWorkspace(t);
+  const { specPath, ticketPath } = await writeFeature(root, 'demo', {
+    ticketMarkdown: '# 01: Child\n\nType: task\nStatus: open\nUpdated: 2030-05-06 07:08:09\n\nBody.\n',
+  });
+  const specTime = new Date(2021, 5, 6, 7, 8, 9);
+  await utimes(specPath, specTime, specTime);
+  const ticketTime = new Date(2022, 5, 6, 7, 8, 9);
+  await utimes(ticketPath, ticketTime, ticketTime);
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const childTime = new Date(2030, 4, 6, 7, 8, 9).getTime();
+  assert.equal(snapshot.tickets[0].updatedAt, childTime);
+  assert.equal(snapshot.parents[0].updatedAt, childTime);
+
+  const newerSpec = new Date(2040, 0, 1);
+  await utimes(specPath, newerSpec, newerSpec);
+  const refreshed = await (await postPanelApi(panel, '/api/refresh')).json();
+  assert.equal(refreshed.parents[0].updatedAt, newerSpec.getTime());
+});
+
+test('refresh follows a rewritten child time back and directory mtime no longer moves times', async (t) => {
+  const root = await createWorkspace(t);
+  const { specPath, ticketPath, directory } = await writeFeature(root, 'demo', {
+    ticketMarkdown: '# 01: Child\n\nType: task\nStatus: open\nUpdated: 2030-05-06 07:08:09\n\nBody.\n',
+  });
+  const specTime = new Date(2021, 5, 6, 7, 8, 9);
+  // 文件时间刻意比票面时间早，证明优先取票面；父级取 max，两者都不该把目录时间算进来。
+  const ticketTime = new Date(2031, 5, 6, 7, 8, 9);
+  await utimes(specPath, specTime, specTime);
+  await utimes(ticketPath, ticketTime, ticketTime);
+
+  const panel = await createPanel(t);
+  const first = await (await selectRoot(panel, root)).json();
+  assert.equal(first.parents[0].updatedAt, new Date(2030, 4, 6, 7, 8, 9).getTime());
+
+  // 目录 mtime 前进、文件都没变：时间必须原地不动。
+  const future = new Date(2050, 0, 1);
+  await utimes(directory, future, future);
+  const touched = await (await postPanelApi(panel, '/api/refresh')).json();
+  assert.equal(touched.tickets[0].updatedAt, new Date(2030, 4, 6, 7, 8, 9).getTime());
+  assert.equal(touched.parents[0].updatedAt, new Date(2030, 4, 6, 7, 8, 9).getTime());
+
+  // 人工把票面时间改小，刷新后父子时间都随它回落。
+  const smaller = new Date(2001, 0, 1, 0, 0, 1);
+  await writeFile(ticketPath, '# 01: Child\n\nType: task\nStatus: open\nUpdated: 2001-01-01 00:00:01\n\nBody.\n');
+  await utimes(ticketPath, ticketTime, ticketTime);
+  const shrunk = await (await postPanelApi(panel, '/api/refresh')).json();
+  assert.equal(shrunk.tickets[0].updatedAt, smaller.getTime());
+  assert.equal(shrunk.parents[0].updatedAt, specTime.getTime());
+
+  // 子票回到文件时间口径（没有票面时间）时，子票取文件时间，父级仍取两者最新的那个。
+  await writeFile(ticketPath, '# 01: Child\n\nType: task\nStatus: open\n\nBody.\n');
+  const latest = new Date(2022, 0, 1, 0, 0, 0);
+  await utimes(ticketPath, latest, latest);
+  const plain = await (await postPanelApi(panel, '/api/refresh')).json();
+  assert.equal(plain.tickets[0].updatedAt, latest.getTime());
+  assert.equal(plain.parents[0].updatedAt, latest.getTime());
+});
+
+test('the header time wins over a file time in the same second, down to the millisecond', async (t) => {
+  const root = await createWorkspace(t);
+  const { ticketPath } = await writeFeature(root, 'demo', {
+    ticketMarkdown: '# 01: Child\n\nType: task\nStatus: open\nUpdated: 2022-06-06 07:08:09\n\nBody.\n',
+  });
+  // 同一秒内、比票面时间晚 700ms：秒级口径会把它和票面时间判成相等，毫秒口径才不会混淆先后。
+  const fieldTime = new Date(2022, 5, 6, 7, 8, 9, 0);
+  const later = new Date(fieldTime.getTime() + 700);
+  await utimes(ticketPath, later, later);
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  assert.equal(snapshot.tickets[0].updatedAt, fieldTime.getTime());
+});
+
+test('the snapshot no longer publishes the retired directory time', async (t) => {
+  const root = await createWorkspace(t);
+  await writeFeature(root, 'demo', {
+    ticketMarkdown: '# 01: Plain\n\nType: task\nStatus: open\n\nBody.\n',
+  });
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  for (const item of [...snapshot.parents, ...snapshot.tickets, ...snapshot.unowned]) {
+    assert.equal('groupUpdatedAt' in item, false);
+    assert.equal(typeof item.updatedAt, 'number');
+  }
+  const spec = snapshot.parents.find((item) => item.kind === 'spec');
+  const ticket = snapshot.tickets[0];
+  assert.ok(spec.updatedAt >= ticket.updatedAt);
 });
