@@ -739,7 +739,8 @@ async function patchIssue(root, args, now) {
       fieldLocations = patchFieldLocations(lines);
     }
     if (Object.hasOwn(expected, 'blockedBy')) {
-      const failure = await dependencyGraphError(root, relativePath, feature, blockedByKind(kind, parsed.ticketType), number, expected.blockedBy);
+      // 依赖 owner 必须与 checkedBlockedBy 用同一个生效 Type：同一次调用里改了 type 就不能再按旧类型判。
+      const failure = await dependencyGraphError(root, relativePath, feature, blockedByKind(kind, effectiveType), number, expected.blockedBy);
       if (failure) return receipt('rejected', failure.message, failure.data);
     }
     let updatedLines = lines;

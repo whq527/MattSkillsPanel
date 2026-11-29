@@ -588,6 +588,44 @@ test('patch rejects an invalid or non-ticket Type without touching the file', as
   assert.equal((await readFile(specPath)).toString('utf8'), specBefore);
 });
 
+test('patching type and blockedBy together checks dependencies against the new Type', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'owner-type', 'spec.md', '# Owner spec\n\nStatus: open\n\nSpec body.\n');
+  await put(root, 'owner-type', 'map.md', '# Owner map\n\nStatus: open\n\nMap body.\n');
+  await put(root, 'owner-type', 'issues/01-source.md', '# 01: Source\n\nType: research\nStatus: claimed\n\nAnswered.\n');
+  const original = '# 02: Mover\n\nType: task\nStatus: ready-for-agent\n\nBody.\n';
+  const filePath = await put(root, 'owner-type', 'issues/02-mover.md', original);
+
+  // 路径依赖对 task 与决策票都合法；关键是不能因为「旧 Type 是 task」而在这两处得出不同结论。
+  const saved = await call(tools, 'patch', {
+    feature: 'owner-type',
+    kind: 'ticket',
+    number: 2,
+    expectedDigest: hash(original),
+    type: 'grilling',
+    blockedBy: ['owner-type/issues/01-source.md'],
+  }, root);
+  assert.equal(saved.status, 'saved', JSON.stringify(saved));
+  const updated = await readFile(filePath, 'utf8');
+  assert.match(updated, /^Type: grilling$/m);
+  assert.deepEqual(saved.data.fields.blockedBy, ['owner-type/issues/01-source.md']);
+
+  // 同一件事反向再做一遍：只靠旧 Type 判 owner 的实现会在这里给出另一种结论。
+  const taskFirst = '# 03: Task\n\nType: grilling\nStatus: claimed\n\nBody.\n';
+  await put(root, 'owner-type', 'issues/03-task.md', taskFirst);
+  const rejected = await call(tools, 'patch', {
+    feature: 'owner-type',
+    kind: 'ticket',
+    number: 3,
+    expectedDigest: hash(taskFirst),
+    type: 'task',
+    blockedBy: ['owner-type/issues/01-source.md'],
+  }, root);
+  assert.equal(rejected.status, 'saved', JSON.stringify(rejected));
+  assert.deepEqual(rejected.data.fields.blockedBy, ['owner-type/issues/01-source.md']);
+});
+
 test('patch refuses to write a Type over conflicting Type rows', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
