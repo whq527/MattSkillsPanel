@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { blockedValues, parseMattMarkdown, parseTicketNumber, normalized } from './markdown.mjs';
+import { blockedValues, parentKindForType, parseMattMarkdown, parseTicketNumber, normalized, resolveTicketParentKind, unownedReasonFor } from './markdown.mjs';
 import { appendComment, atomicWrite, locateLine, readDocument, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
 import { ensureDirectoryWithin, isWithin, MAX_MARKDOWN_BYTES, validateWorkspaceRoot } from './workspace.mjs';
 import { scanWorkspace } from './server.mjs';
@@ -189,23 +189,35 @@ async function parentAvailability(root, feature, kind) {
     return { parentKind: null, virtualReason: `无法读取 ${kind}.md；无法归属到${kind === 'spec' ? '实施票' : '决策票'}父对象。` };
   }
 }
-async function parseRecord(root, { feature, kind, relativePath, markdown, number = null, entries = [] }) {
+// 与扫描同一两阶段口径：归属只来自显式 Type、目录里唯一的容器，或调用方明确指定的父级；
+// 定下归属后只做一次最终解析，Type → 父对象的映射只在 markdown.mjs 里。
+async function availableParentKinds(root, feature) {
+  const present = [];
+  for (const kind of ['spec', 'map']) {
+    try { await readSafeBuffer(root, relativeFeaturePath(feature, `${kind}.md`)); present.push(kind); }
+    catch (error) { if (error.code !== 'ENOENT') present.push(kind); }
+  }
+  return present;
+}
+async function parseRecord(root, { feature, kind, relativePath, markdown, number = null, entries = [], parentKindHint = null }) {
   const base = { kind, relativePath, featureName: feature, ticketNumber: number, parentKind: null, parentConflict: false, duplicateTicketNumber: false, ticketNumbers: [] };
   if (kind !== 'ticket') return parseMattMarkdown({ ...base, markdown });
   const info = ticketNumberInfo(entries);
   base.duplicateTicketNumber = info.duplicates.has(number);
   base.ticketNumbers = info.knownNumbers;
-  const initial = parseMattMarkdown({ ...base, markdown });
-  const targetParentKind = initial.ticketType === 'task' ? 'spec'
-    : ['research', 'prototype', 'grilling'].includes(initial.ticketType) ? 'map' : null;
+  const targetParentKind = resolveTicketParentKind({
+    markdown,
+    kind: 'ticket',
+    availableParentKinds: await availableParentKinds(root, feature),
+    fallbackParentKind: parentKindHint,
+  });
   let virtualReason = null;
   if (targetParentKind) {
     const parent = await parentAvailability(root, feature, targetParentKind);
     base.parentKind = parent.parentKind;
     virtualReason = parent.virtualReason;
   } else {
-    virtualReason = initial.typeIssue === 'conflict' ? 'Type 字段互相冲突，无法确定归属父对象。'
-      : initial.typeIssue === 'missing' ? '缺少可识别的 Type，无法确定归属父对象。' : '无法识别 Type，无法确定归属父对象。';
+    virtualReason = unownedReasonFor(markdown);
   }
   const parsed = parseMattMarkdown({ ...base, markdown });
   const findings = [...parsed.findings];
@@ -549,6 +561,13 @@ async function createIssue(root, args) {
     if (blockedFailure) return receipt('rejected', blockedFailure.message, blockedFailure.data);
     const absolutePath = path.join(realDirectory, fileName);
     const markdown = createMarkdown({ kind, number, title, ticketType, status, labels, blockedBy, assignee, body: args.body });
+    // 创建时声明的 ticketType 就是这张票的父级意图：缺 Type 的票在双容器目录里也能按它归属。
+    const parsed = await parseRecord(root, {
+      feature, kind: 'ticket', relativePath, markdown, number, entries, parentKindHint: parentKindForType(ticketType),
+    });
+    if (parsed.parentKind === null && parsed.typeIssue) {
+      return receipt('rejected', '票据类型无法写入父级，未创建文件。', { typeIssue: parsed.typeIssue, findings: parsed.findings });
+    }
     try { await atomicWrite(absolutePath, writeDocument({ text: markdown })); }
     catch (error) {
       const data = { directory: { status: targetExisted ? 'unchanged' : 'created', path: realDirectory }, file: { status: 'failed', path: relativePath } };

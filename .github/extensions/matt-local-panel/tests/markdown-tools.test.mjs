@@ -75,6 +75,7 @@ test('create writes spec, map, task, and exploration tickets with minimal number
   assert.match(research.data.relativePath, /22-探索决策\.md$/);
   assert.deepEqual(await fileNames(issues), [...existingNames, '10-新建任务票.md', '22-探索决策.md'].sort());
 
+  // 两阶段口径里归属只看目录：父容器落盘后，创建出来的票能被读回同一个父级。
   const taskDoc = await call(tools, 'get', { feature: 'demo', kind: 'ticket', number: 10 }, root);
   const researchDoc = await call(tools, 'get', { feature: 'demo', kind: 'ticket', number: 22 }, root);
   assert.equal(taskDoc.data.ownershipConfirmed, true);
@@ -351,7 +352,9 @@ test('decision tickets take path dependencies while the map container refuses th
   const tools = makeTools();
   await put(root, 'decision-dep', 'spec.md', '# Source spec\n\nStatus: open\n\nSource spec.\n');
   await put(root, 'decision-dep', 'issues/01-source-question.md', '# 01: Source question\n\nType: research\nStatus: resolved\nBlocked by: —\n\nAnswered.\n');
-  await call(tools, 'create', { feature: 'explore', kind: 'map', title: 'Exploration map', body: 'Map body.' }, root);
+  // 先落盘 map.md：目录归属按两阶段规则从目录读出，不再靠「票据 Type 写出后父目录才存在」的时序。
+  await mkdir(path.join(root, '.scratch', 'explore'), { recursive: true });
+  await put(root, 'explore', 'map.md', '# Exploration map\n\nStatus: needs-triage\n\nMap body.\n');
 
   const research = await call(tools, 'create', {
     feature: 'explore',
@@ -383,7 +386,7 @@ test('decision tickets take path dependencies while the map container refuses th
   }, root);
   assert.equal(grillingPatch.status, 'saved', JSON.stringify(grillingPatch));
 
-  const mapPath = await put(root, 'explore', 'map.md', '# Exploration map\n\nStatus: needs-triage\n\nMap body.\n');
+  const mapPath = path.join(root, '.scratch', 'explore', 'map.md');
   const mapBefore = (await readFile(mapPath)).toString('utf8');
   const mapPatch = await call(tools, 'patch', {
     feature: 'explore',
@@ -748,6 +751,14 @@ test('a ticket without Type stays ambiguous when a spec and a map are both prese
   assert.equal(result.status, 'rejected');
   assert.equal(result.data.typeIssue, 'missing');
   assert.equal((await readFile(filePath)).toString('utf8'), saved);
+
+  // 与扫描同一两阶段口径：目录只剩一种容器时，同一张票按目录定归属。
+  await put(root, 'single', 'spec.md', '# Parent\n\nParent description.\n');
+  await put(root, 'single', 'issues/01-ticket.md', '# 01: Ticket\n\nStatus: ready-for-agent\n\nTicket body.\n');
+  const single = await call(tools, 'get', { feature: 'single', kind: 'ticket', number: 1 }, root);
+  assert.equal(single.data.ticketType, 'task');
+  assert.equal(single.data.ticketTypeSource, 'inferred');
+  assert.equal(single.data.ownershipConfirmed, true);
 });
 
 test('ordinary tickets can be patched to the local review Status', async (t) => {

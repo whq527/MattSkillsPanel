@@ -4,7 +4,7 @@ import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseMattMarkdown, parseTicketNumber, normalized, isCompletedStatus, isProgressCompleteStatus } from './markdown.mjs';
+import { resolveTicketParentKind, parseMattMarkdown, parseTicketNumber, normalized, isCompletedStatus, isProgressCompleteStatus, unownedReasonFor } from './markdown.mjs';
 import { MAX_MARKDOWN_BYTES, RequestError, findLatestHandoffDocument, hashMarkdown, isWithin, readSafeMarkdown, toRelativePath, unique, validateWorkspaceRoot } from './workspace.mjs';
 import {
   PROMPT_CONFIGURATION_FILENAME, listPromptTemplates, loadPromptConfiguration,
@@ -25,6 +25,14 @@ function publicObject(record) {
     'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'childrenKnown', 'progress', 'readError', 'virtual', 'virtualReason', 'contentHash',
   ];
   return Object.fromEntries(keys.filter((key) => key in record).map((key) => [key, record[key]]));
+}
+
+// 目录名不做数字前缀约束，分组顺序因此不能靠名字：扫描时记下每个目录的更新时间（秒级整数），
+// 由快照下发 groupUpdatedAt，前端用 group-order.mjs 的同一套规则排序。
+const groupUpdatedAt = new Map();
+
+export function withGroupOrder(record) {
+  return { ...record, groupUpdatedAt: groupUpdatedAt.get(record.id) ?? null };
 }
 
 function unreadableObject({ id, relativePath, kind, ticketNumber, parentKind, parentId, parentConflict, reason }) {
@@ -96,6 +104,7 @@ export async function scanWorkspace(root) {
   const internals = new Map();
   const bodies = new Map();
   const errors = result.errors;
+  const scannedGroups = new Map();
   const addError = (relativePath, reason) => errors.push({ relativePath, reason });
 
   const scratchPath = path.join(root, '.scratch');
@@ -145,12 +154,17 @@ export async function scanWorkspace(root) {
 
   let ticketCount = 0;
   let scannedBytes = 0;
-  for (const featureEntry of featureDirs.sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const featureEntry of featureDirs) {
     const featurePath = path.join(scratchRoot, featureEntry.name);
     if (featureEntry.isSymbolicLink()) {
       addError(`.scratch/${featureEntry.name}`, '对象目录是符号链接；为避免越界读取已拒绝。');
       continue;
     }
+    const groupTimes = new Map();
+    let featureSeconds = 0;
+    try { featureSeconds = Math.floor((await fs.lstat(featurePath)).mtimeMs / 1000); }
+    catch (error) { addError(hiddenErrorPath(featureEntry.name, ''), `无法读取目录时间：${error.message}`); }
+    const rememberGroup = (id) => groupTimes.set(id, featureSeconds);
 
     const candidateParents = [];
     const parentsByKind = new Map();
@@ -201,6 +215,9 @@ export async function scanWorkspace(root) {
     }
 
     result.parents.push(...candidateParents);
+    for (const parent of candidateParents) rememberGroup(parent.id);
+    // 没有 issues 目录时下面会 continue，分组时间必须在这些出口之前记账，否则排序退回按名字。
+    for (const [id, seconds] of groupTimes) scannedGroups.set(id, seconds);
     const setChildrenKnown = (known) => {
       for (const parent of candidateParents) parent.childrenKnown = known;
     };
@@ -286,11 +303,14 @@ export async function scanWorkspace(root) {
           contentHash: null,
         };
         result.parents.push(virtualParent);
+        rememberGroup(virtualParent.id);
       }
       if (!virtualReasons.includes(reason)) virtualReasons.push(reason);
       return virtualParent.id;
     };
 
+    // 两阶段：第一阶段只读正文；读完整个目录、知道有哪些容器之后再统一算归属。
+    const candidates = [];
     for (const { entry, number } of numbered.sort((a, b) => a.entry.name.localeCompare(b.entry.name))) {
       const absolutePath = path.join(issuesPath, entry.name);
       const relativePath = hiddenErrorPath(featureEntry.name, `issues/${entry.name}`);
@@ -310,69 +330,7 @@ export async function scanWorkspace(root) {
         if (!entry.isFile()) throw new Error('Markdown 路径存在，但不是普通文件。');
         const { raw, bytes } = await readCandidate(root, scratchRoot, absolutePath, MAX_TOTAL_SCAN_BYTES - scannedBytes);
         scannedBytes += bytes;
-
-        const initial = parseMattMarkdown({
-          ...ticketBaseContext,
-          parentKind: null,
-          parentId: null,
-          parentConflict: false,
-          markdown: raw,
-        });
-        // 第一遍解析只为拿到显式 Type；缺 Type 的推送由下面的靶向重解析补齐，不在这里猜。
-        const explicitKind = initial.ticketType === 'task' ? 'spec'
-          : ['research', 'prototype', 'grilling'].includes(initial.ticketType) ? 'map' : null;
-        // 归属只能来自目录（固定组合）：显式 Type 给出归属，或目录只剩一种容器。
-        // 两者都定不了就落「未知父级」，不再按状态猜——状态分不出实施票与决策票，
-        // 猜出来的归属会让首遍与二遍解析得出不同结论。
-        const kindWithoutType = !explicitKind && parentsByKind.size === 1
-          ? [...parentsByKind.keys()][0]
-          : null;
-        // 重解析一次让推断吃到 parentKind：有目录归属按目录定（PARENT_TICKET_TYPE）。
-        const trial = explicitKind || !kindWithoutType ? null
-          : parseMattMarkdown({ ...ticketBaseContext, parentKind: kindWithoutType, parentId: null, parentConflict: false, markdown: raw });
-        const targetParentKind = trial && trial.ticketType ? kindWithoutType : explicitKind;
-        let parentKind = null;
-        let parentId = null;
-        let virtualReason = null;
-
-        if (targetParentKind) {
-          const parent = parentsByKind.get(targetParentKind);
-          const fileName = `${targetParentKind}.md`;
-          const ticketCategory = targetParentKind === 'spec' ? '实施票' : '决策票';
-          if (parent && !parent.readError) {
-            parentKind = targetParentKind;
-            parentId = parent.id;
-          } else if (parentCheckErrors.has(targetParentKind)) {
-            virtualReason = `无法检查 ${fileName}；无法归属到${ticketCategory}父对象。`;
-          } else if (parent?.readError) {
-            virtualReason = `无法读取 ${fileName}；无法归属到${ticketCategory}父对象。`;
-          } else {
-            virtualReason = `目录缺少 ${fileName}；无法归属到${ticketCategory}父对象。`;
-          }
-        } else {
-          virtualReason = initial.typeIssue === 'conflict'
-            ? 'Type 字段互相冲突，无法确定归属父对象。'
-            : initial.typeIssue === 'missing'
-              ? '缺少可识别的 Type，无法确定归属父对象。'
-              : '无法识别 Type，无法确定归属父对象。';
-        }
-
-        if (virtualReason) parentId = ensureVirtualParent(virtualReason);
-        const ticketContext = {
-          ...ticketBaseContext,
-          parentKind,
-          parentId,
-          parentConflict: false,
-          parentIsVirtual: !!virtualReason,
-          virtualReason,
-          validTicketFileName: !!number,
-        };
-        const parsed = parseMattMarkdown({ ...ticketContext, markdown: raw });
-        const record = finalizeTicketRecord(parsed, ticketContext);
-        record.contentHash = hashMarkdown(raw);
-        result.tickets.push(record);
-        internals.set(id, ticketContext);
-        bodies.set(id, { contentHash: record.contentHash, markdown: raw });
+        candidates.push({ ...ticketBaseContext, raw });
       } catch (error) {
         const virtualReason = '无法读取票据正文，无法确定 Type 和归属父对象。';
         const ticketContext = {
@@ -392,6 +350,52 @@ export async function scanWorkspace(root) {
         internals.set(id, ticketContext);
         addError(relativePath, error.message);
       }
+    }
+
+    // 第二阶段：归属只来自目录（固定组合）。先看显式 Type 给出的目录，再看目录是否只剩一种容器；
+    // 都不成立就落「未知父级」。带归属做唯一一次最终解析，Type / 父级 / ownershipConfirmed 由此一次定下。
+    const availableParentKinds = [...parentsByKind.keys()];
+    for (const candidate of candidates) {
+      const { raw, ...ticketBaseContext } = candidate;
+      const targetParentKind = resolveTicketParentKind({ markdown: raw, kind: 'ticket', availableParentKinds });
+      let parentKind = null;
+      let parentId = null;
+      let virtualReason = null;
+
+      if (targetParentKind) {
+        const parent = parentsByKind.get(targetParentKind);
+        const fileName = `${targetParentKind}.md`;
+        const ticketCategory = targetParentKind === 'spec' ? '实施票' : '决策票';
+        if (parent && !parent.readError) {
+          parentKind = targetParentKind;
+          parentId = parent.id;
+        } else if (parentCheckErrors.has(targetParentKind)) {
+          virtualReason = `无法检查 ${fileName}；无法归属到${ticketCategory}父对象。`;
+        } else if (parent?.readError) {
+          virtualReason = `无法读取 ${fileName}；无法归属到${ticketCategory}父对象。`;
+        } else {
+          virtualReason = `目录缺少 ${fileName}；无法归属到${ticketCategory}父对象。`;
+        }
+      } else {
+        // 归属定不下来时不再解析一遍去读 typeIssue：原因只取决于显式 Type 这一件事。
+        virtualReason = unownedReasonFor(raw);
+      }
+      if (virtualReason) parentId = ensureVirtualParent(virtualReason);
+      const ticketContext = {
+        ...ticketBaseContext,
+        parentKind,
+        parentId,
+        parentConflict: false,
+        parentIsVirtual: !!virtualReason,
+        virtualReason,
+        validTicketFileName: !!ticketBaseContext.ticketNumber,
+      };
+      const parsed = parseMattMarkdown({ ...ticketContext, markdown: raw });
+      const record = finalizeTicketRecord(parsed, ticketContext);
+      record.contentHash = hashMarkdown(raw);
+      result.tickets.push(record);
+      internals.set(ticketContext.id, ticketContext);
+      bodies.set(ticketContext.id, { contentHash: record.contentHash, markdown: raw });
     }
     if (virtualParent) virtualParent.virtualReason = virtualReasons.join('；');
   }
@@ -445,6 +449,7 @@ export async function scanWorkspace(root) {
     parent.progress = { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
   }
 
+  for (const [id, seconds] of scannedGroups) groupUpdatedAt.set(id, seconds);
   return { result, internals, bodies };
 }
 
@@ -582,6 +587,7 @@ export async function createPanelServer({
   const markdown = await fs.readFile(path.join(extensionDirectory, 'markdown.mjs'));
   const refreshChange = await fs.readFile(path.join(extensionDirectory, 'refresh-change.mjs'));
   const cardFilter = await fs.readFile(path.join(extensionDirectory, 'card-filter.mjs'));
+  const groupOrder = await fs.readFile(path.join(extensionDirectory, 'group-order.mjs'));
   // 浏览器端唯一一份检索规范化；漏挂它会令 card-filter.mjs 的依赖解析失败、整个 client.js 不执行。
   const cardSearch = await fs.readFile(path.join(extensionDirectory, 'card-search.mjs'));
   const cardSearchState = await fs.readFile(path.join(extensionDirectory, 'card-search-state.mjs'));
@@ -595,6 +601,8 @@ export async function createPanelServer({
   const scrollbarMetrics = await fs.readFile(path.join(extensionDirectory, 'scrollbar-metrics.mjs'));
   // 轨道宽度只在这一处共享（#09 量、#10 画刻度），同样是 client.js 的静态依赖。
   const tickRailState = await fs.readFile(path.join(extensionDirectory, 'tick-rail-state.mjs'));
+  // 诊断期模块自检；与 index.html 的引用同时移除。
+  const modulePreflight = await fs.readFile(path.join(extensionDirectory, 'module-preflight.mjs'));
 
   let server;
   let origin;
@@ -610,7 +618,7 @@ export async function createPanelServer({
     workspaceSource: state.workspaceSource,
     workspaceMessage: state.workspaceMessage,
     scratchPresent: state.snapshot?.scratchPresent ?? false,
-    parents: (state.snapshot?.parents ?? []).map(publicObject),
+    parents: (state.snapshot?.parents ?? []).map((record) => withGroupOrder(publicObject(record))),
     tickets: (state.snapshot?.tickets ?? []).map(publicObject),
     unowned: (state.snapshot?.unowned ?? []).map(publicObject),
     errors: state.snapshot?.errors ?? (state.snapshotError ? [state.snapshotError] : []),
@@ -715,13 +723,17 @@ export async function createPanelServer({
       if (url.pathname === '/markdown.mjs') return sendFile(response, markdown, 'text/javascript; charset=utf-8');
       if (url.pathname === '/refresh-change.mjs') return sendFile(response, refreshChange, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-filter.mjs') return sendFile(response, cardFilter, 'text/javascript; charset=utf-8');
+      // card-filter 的静态依赖；漏挂会让整份模块图不执行，卡片区一片空白。
+      if (url.pathname === '/group-order.mjs') return sendFile(response, groupOrder, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-search.mjs') return sendFile(response, cardSearch, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-search-state.mjs') return sendFile(response, cardSearchState, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-search-debounce.mjs') return sendFile(response, cardSearchDebounce, 'text/javascript; charset=utf-8');
       if (url.pathname === '/markdown-highlight.mjs') return sendFile(response, markdownHighlight, 'text/javascript; charset=utf-8');
       if (url.pathname === '/card-search-keyboard.mjs') return sendFile(response, cardSearchKeyboard, 'text/javascript; charset=utf-8');
       if (url.pathname === '/scrollbar-metrics.mjs') return sendFile(response, scrollbarMetrics, 'text/javascript; charset=utf-8');
-    if (url.pathname === '/tick-rail-state.mjs') return sendFile(response, tickRailState, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/tick-rail-state.mjs') return sendFile(response, tickRailState, 'text/javascript; charset=utf-8');
+      // 诊断期模块自检：定位完成后连同 index.html 的引用一起删除。
+      if (url.pathname === '/module-preflight.mjs') return sendFile(response, modulePreflight, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/skills') {
         try {
           return jsonResponse(response, 200, { skills: await loadSkillCatalog(skillDirectory) }, origin);

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createPanelServer } from '../server.mjs';
+import { deriveCardFilterView } from '../card-filter.mjs';
 import { parseMattMarkdown } from '../markdown.mjs';
 import { buildCopyPrompt } from '../prompts.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
@@ -80,8 +81,9 @@ test('scan assigns tickets by Type when spec and map coexist and keeps both pare
   const response = await selectRoot(panel, root);
   assert.equal(response.status, 200);
   const snapshot = await response.json();
-  assert.equal(snapshot.parents.length, 2);
-  for (const parent of snapshot.parents) {
+  const normalParents = snapshot.parents.filter((item) => !item.virtual);
+  assert.equal(normalParents.length, 2);
+  for (const parent of normalParents) {
     assert.notEqual(parent.recognition, '格式冲突');
     assert.doesNotMatch(parent.findings.join(' '), /同时存在 spec\.md 与 map\.md/);
   }
@@ -142,7 +144,7 @@ test('parent without an explicit title uses its feature name without a warning',
 });
 
 // to-tickets 模板不写 Type。状态本身分不出实施票还是决策票，归属要靠目录：
-// 目录只剩 spec.md 一种容器时按目录定归属，这条用例守住这段靶向重解析。
+// 目录只剩 spec.md 一种容器时按目录定归属。
 test('tickets from the current to-tickets template infer task Type and preserve Category', async (t) => {
   const root = await createWorkspace(t);
   const feature = path.join(root, '.scratch', 'skill-format');
@@ -177,6 +179,81 @@ test('tickets from the current to-tickets template infer task Type and preserve 
   const preview = await (await readObject(panel, ticket.id)).json();
   assert.equal(preview.object.category, 'enhancement');
   assert.equal(preview.object.ticketTypeSource, 'inferred');
+});
+
+// 两阶段扫描：先收集显式 Type 与状态线索，再按已知目录归属统一重算 Type / 父级。
+// 缺 Type 的票据在目录只剩一种容器时按目录定，双容器时没有目录可依；扫描与 /api/read 必须一致。
+test('missing Type tickets resolve the same way in scan and read, with or without a sibling container', async (t) => {
+  const root = await createWorkspace(t);
+  const containers = {
+    both: ['spec.md', 'map.md'],
+    'spec-only': ['spec.md'],
+    'map-only': ['map.md'],
+  };
+  const statuses = ['open', 'ready-for-agent', 'claimed'];
+  for (const [name, files] of Object.entries(containers)) {
+    const feature = path.join(root, '.scratch', name);
+    const issues = path.join(feature, 'issues');
+    await mkdir(issues, { recursive: true });
+    for (const file of files) await writeFile(path.join(feature, file), `# ${name} ${file}\n`);
+    await Promise.all(statuses.map((status, index) => writeFile(
+      path.join(issues, `0${index + 1}-no-type.md`),
+      `# 0${index + 1}: No Type\n\nStatus: ${status}\n\nBody.\n`,
+    )));
+  }
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const byPath = (suffix) => snapshot.tickets.find((item) => item.relativePath.endsWith(suffix));
+  // 跨特性比较去掉特性名，只比归属结论形状。
+  const scanShape = (ticket) => ({
+    ticketType: ticket.ticketType,
+    ticketTypeSource: ticket.ticketTypeSource,
+    parentKind: ticket.parentKind,
+    parentFile: ticket.parentId ? path.posix.basename(ticket.parentId.split(':').at(-1)) : ticket.parentId,
+    ownershipConfirmed: ticket.ownershipConfirmed,
+  });
+
+  // 目录里只剩一种容器时，缺 Type 的票据按该容器定归属，与状态无关。
+  // 推断规则本身不改（25 的口径）：Status: open 仍会给出 task 线索，因此 map-only 目录里
+  // 这张票按显式 Type 归 spec 并报「Type 与所在目录不一致」——这是留待推断规则调整的已知结果，
+  // 不在本票扩大范围。
+  for (const [index, status] of [['02-no-type.md', 'ready-for-agent'], ['03-no-type.md', 'claimed']]) {
+    const ticket = byPath(`spec-only/issues/${index}`);
+    assert.equal(ticket.status, status);
+    assert.equal(ticket.parentKind, 'spec', `spec-only ${status}`);
+    assert.equal(ticket.parentId, 'parent:.scratch/spec-only/spec.md');
+    assert.equal(ticket.ownershipConfirmed, true, `spec-only ${status}`);
+    assert.equal(ticket.ticketType, 'task', `spec-only ${status}`);
+  }
+  assert.equal(byPath('map-only/issues/02-no-type.md').parentKind, 'map');
+  assert.equal(byPath('map-only/issues/02-no-type.md').ticketType, 'grilling');
+
+  // spec.md 与 map.md 并存时首遍没有 parentKind：状态不能替目录猜归属。
+  // 除 Status: open 这条推断线索外，结论与「目录只剩 spec」完全一致。
+  for (const [index, status] of statuses.entries()) {
+    const both = byPath(`both/issues/0${index + 1}-no-type.md`);
+    const single = byPath(`spec-only/issues/0${index + 1}-no-type.md`);
+    assert.equal(both.status, status);
+    // 双容器下归属只能来自显式 Type；缺 Type 就落「未知父级」，状态不再参与归属。
+    assert.equal(both.parentKind, null, `both ${status}`);
+    assert.equal(both.ownershipConfirmed, false, `both ${status}`);
+    assert.match(both.virtualReason, /缺少可识别的 Type，无法确定归属父对象。/);
+    assert.equal(scanShape(single).parentKind, 'spec', `spec-only ${status}`);
+    if (status !== 'open') {
+      // 没有状态线索时 Type 也定不下来，两处都停在「未分类」。
+      assert.equal(both.ticketType, null, `both ${status}`);
+    }
+  }
+
+  // 读接口拿到的上下文与扫描一致，不能因为重新解析回退到另一种结论。
+  for (const suffix of ['both/issues/01-no-type.md', 'both/issues/03-no-type.md', 'spec-only/issues/03-no-type.md', 'map-only/issues/02-no-type.md']) {
+    const scanned = byPath(suffix);
+    const preview = await (await readObject(panel, scanned.id)).json();
+    assert.deepEqual(scanShape(preview.object), scanShape(scanned), suffix);
+    assert.equal(preview.object.parentId, scanned.parentId, suffix);
+    assert.equal(preview.object.ownershipConfirmed, scanned.ownershipConfirmed, suffix);
+  }
 });
 
 test('Blocked by accepts safe .scratch-relative paths and resolves cross-feature state', async (t) => {
@@ -236,6 +313,12 @@ test('ticket with a missing Type-specific parent is grouped under one synthetic 
   const ticketPreviewResponse = await readObject(panel, ticket.id);
   assert.equal(ticketPreviewResponse.status, 200);
   const ticketPreview = await ticketPreviewResponse.json();
+  // 读接口用同一两阶段口径：带进解析的归属与扫描一次定下的完全一致。
+  for (const object of [ticket, ticketPreview.object]) {
+    assert.equal(object.parentKind, null);
+    assert.equal(object.ownershipConfirmed, false);
+    assert.match(object.findings.join(' '), /目录缺少 map\.md；无法归属到决策票父对象/);
+  }
   assert.deepEqual(ticketPreview.object.findings, ticket.findings);
   assert.equal(ticketPreview.object.recognition, ticket.recognition);
 
@@ -911,6 +994,8 @@ test('serves the action modules the panel imports, and only same-origin', async 
     ['/prompt-overrides.mjs', /export function promptTemplateText/],
     ['/markdown.mjs', /export function isCompletedStatus/],
     ['/card-filter.mjs', /export function deriveCardFilterView/],
+    // 排序模块是 card-filter 的静态依赖：漏挂整份模块图不执行，卡片区会一片空白。
+    ['/group-order.mjs', /export function orderGroups/],
     ['/card-search.mjs', /export function countBodyHits/],
     ['/card-search-state.mjs', /export function beginBodySearch/],
     ['/card-search-debounce.mjs', /export function createDebounce/],
@@ -1449,4 +1534,23 @@ test('entry cards use the dark panel layout with the diagram above the copy and 
   for (const tag of artText) {
     assert.match(tag, /fill="var\(--entry-[a-z-]+\)"/, `示意图文字要显式取色：${tag}`);
   }
+});
+
+test('feature directories need no number prefix and card groups follow newest directory update time', async (t) => {
+  const root = await createWorkspace(t);
+  const older = path.join(root, '.scratch', '2-older-work');
+  const newer = path.join(root, '.scratch', 'zeta-recent');
+  await mkdir(older, { recursive: true });
+  await mkdir(newer, { recursive: true });
+  await writeFile(path.join(older, 'spec.md'), '# Older work\n');
+  await writeFile(path.join(newer, 'spec.md'), '# Recent work\n');
+  const past = new Date(Date.now() - 86400000);
+  await utimes(older, past, past);
+  await utimes(newer, new Date(), new Date());
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const groups = deriveCardFilterView(snapshot, {}).groups.map(({ parent: item }) => item.featureName);
+  // 名字顺序与时间顺序相反：按名字会把 2- 排前，结果应当按目录更新时间倒序。
+  assert.deepEqual(groups, ['zeta-recent', '2-older-work']);
 });

@@ -38,6 +38,43 @@ function inferTaskFromStatus(status) {
 // 返回值与 inferTaskFromStatus 完全同源，不另写状态集合。
 export const inferredTaskType = inferTaskFromStatus;
 
+// Type → 应属目录是固定组合的反向表，只从 PARENT_TICKET_TYPE 派生，不另写一份映射。
+const TYPE_PARENT_KIND = new Map([...PARENT_TICKET_TYPE].map(([parentKind, ticketType]) => [ticketType, parentKind]));
+
+// 不在固定组合里的 Type 没有「应属目录」，但仍然归属决策票容器；
+// 只按固定组合查表会把 research / prototype 这类合法决策票丢掉。
+export function parentKindForType(ticketType) {
+  const type = normalized(ticketType);
+  if (!TICKET_TYPES.has(type)) return null;
+  return TYPE_PARENT_KIND.get(type) ?? 'map';
+}
+
+// 归属定不下来时的原因只取决于显式 Type 有没有解析出问题，这里一次给出，调用方不必再解析一遍。
+export function unownedReasonFor(raw) {
+  const markdown = typeof raw === 'string' ? raw : '';
+  const typeValues = visibleValues(withoutFencedCode(markdown), '(?:Type|类型)');
+  const dshKind = markerValues(markdown)[0] || '';
+  // 与解析层同一顺序：冲突 → 缺失 → 无法识别（值不在固定组合里的就是「无法识别」）。
+  if (unique(typeValues.map(normalized)).length > 1) return 'Type 字段互相冲突，无法确定归属父对象。';
+  if (!normalized(typeValues[0] || '') && !TICKET_TYPES.has(dshKind)) return '缺少可识别的 Type，无法确定归属父对象。';
+  return '无法识别 Type，无法确定归属父对象。';
+}
+
+// 两阶段解析的共用阶段：只有显式 Type / DSH-ISSUE-KIND / 「父级明确」能给出父对象，状态不参与。
+// 第一阶段只调这个（parentKind 为空），第二阶段才带着已知归属做完整解析。
+// 显式 Type 优先；缺 Type 时只能靠父级：目录里只剩一种容器，或调用方已确认的归属目录。
+export function resolveTicketParentKind({ markdown, kind, availableParentKinds = [], fallbackParentKind = null }) {
+  if (kind !== 'ticket') return null;
+  const raw = typeof markdown === 'string' ? markdown : '';
+  const typeValues = visibleValues(withoutFencedCode(raw), '(?:Type|类型)');
+  const fieldType = unique(typeValues.map(normalized)).length > 1 ? '' : normalized(typeValues[0] || '');
+  const markedType = markerValues(raw)[0] || '';
+  const explicitKind = parentKindForType(fieldType || (TICKET_TYPES.has(markedType) ? markedType : ''));
+  if (explicitKind) return explicitKind;
+  if (availableParentKinds.length === 1) return availableParentKinds[0];
+  return fallbackParentKind;
+}
+
 export function isCompletedStatus(status) {
   return COMPLETION_STATUSES.has(normalized(status));
 }
@@ -305,7 +342,7 @@ export function parseMattMarkdown({
   let explicitParentTypeMismatch = false;
   if (kind === 'ticket') {
     // 反向查固定组合：Type → 应属目录，用于发现「票放错了容器」。
-    const expectedParentKind = [...PARENT_TICKET_TYPE].find(([, type]) => type === ticketType)?.[0] ?? null;
+    const expectedParentKind = parentKindForType(ticketType);
     if (conflictingTypeValues) {
       typeIssue = 'conflict';
     } else if (!ticketType) {
