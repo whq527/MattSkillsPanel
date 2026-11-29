@@ -207,6 +207,61 @@ test('every terminal status ends the ticket and leaves no action', () => {
   }
 });
 
+test('every ticket action reports the skill command its prompt starts with', () => {
+  const cases = [
+    [ticket({ status: 'needs-triage' }), '/triage'],
+    [ticket({ status: 'needs-info' }), '/triage'],
+    [ticket({ status: 'ready-for-human' }), '/triage'],
+    [ticket({ status: 'open', category: 'bug' }), '/implement'],
+    [ticket({ status: 'ready-for-agent' }), '/implement'],
+    [ticket({ status: 'open', ticketType: 'grilling', labels: [] }), '/wayfinder'],
+    [ticket({ status: 'open', ticketType: 'research', labels: [] }), '/wayfinder'],
+    [ticket({ status: 'open', ticketType: 'prototype', labels: [] }), '/wayfinder'],
+    [ticket({ status: 'open', labels: ['wayfinder:task'] }), '/wayfinder'],
+  ];
+  for (const [item, command] of cases) {
+    const result = buildActionPrompt(item);
+    assert.equal(result.command, command, `${result.actionKind} 的命令`);
+    assert.equal(result.text.split('\n', 1)[0].trim(), command, '命令就是提示词首行');
+  }
+});
+
+test('container actions report their command', () => {
+  assert.equal(buildActionPrompt(parent()).command, '/implement-spec');
+  assert.equal(buildActionPrompt(parent({ kind: 'map', progress: { done: 1, total: 2, percent: 50 } })).command, '/wayfinder');
+});
+
+test('a prompt whose first line is not a command never becomes an executable card action', () => {
+  const configuration = {
+    ...defaultPromptConfiguration,
+    overrides: {
+      ...defaultPromptConfiguration.overrides,
+      checkup: '告一段落。没有任何命令开头。',
+    },
+  };
+  const result = buildShortcutPrompt('checkup', {}, configuration);
+  assert.equal(result.actionKind, null);
+  assert.equal(result.command, null);
+  assert.equal(result.text, undefined);
+  assert.match(result.unavailableReason, /命令/);
+});
+
+test('every built-in prompt starts with the command its card shows', () => {
+  const statuses = [
+    ['needs-triage', ['bug']], ['ready-for-human', []], ['needs-info', []], ['open', ['bug']],
+    ['open', ['wayfinder:task']], ['ready-for-agent', []],
+  ];
+  for (const [status, labels] of statuses) {
+    const result = buildActionPrompt(ticket({ status, labels }));
+    assert.equal(result.command, result.text.split('\n', 1)[0].trim(), `${result.actionKind}`);
+  }
+  for (const kind of ['handoff1', 'handoff2', 'fixate', 'checkup']) {
+    const result = buildShortcutPrompt(kind, { timestamp: '20260101-000000-000', path: '.scratch/handoff/x.md' });
+    // 交接提示词首行带时间戳等参数，卡片上只显示命令本身。
+    assert.ok(result.command.startsWith('/') && result.text.startsWith(result.command.split(' ')[0]), kind);
+  }
+});
+
 test('a ticket whose type cannot be confirmed has no action', () => {
   const result = buildActionPrompt(ticket({ ticketType: null, recognition: '部分识别' }));
   assert.equal(result.actionKind, null);
@@ -238,15 +293,91 @@ test('a partially recognised ticket whose Status is merely missing still gets an
   assert.equal(result.actionKind, 'diagnose');
 });
 
-test('a partially recognised ticket with unconfirmed ownership has no action', () => {
-  const result = buildActionPrompt(ticket({
-    recognition: '部分识别',
+// 归属未确认的票不能按状态分流：状态是 ready-for-agent 也不该直接 /implement，
+// 而是先分诊，把 Type 与归属补齐。
+test('a ticket whose ownership is unconfirmed is triaged instead of following its status', () => {
+  const cases = [
+    { status: 'ready-for-agent', ticketType: 'task' },
+    { status: 'open', ticketType: 'task' },
+    { status: 'ready-for-agent', ticketType: null },
+    { status: 'needs-info', ticketType: 'research' },
+    { status: '未记录', ticketType: null },
+  ];
+  for (const overrides of cases) {
+    const item = ticket({
+      ...overrides,
+      ownershipConfirmed: false,
+      parentKind: null,
+      parentId: 'virtual:demo',
+      recognition: '部分识别',
+    });
+    const result = buildActionPrompt(item);
+    assert.equal(result.actionKind, 'triage', JSON.stringify(overrides));
+    assert.equal(result.command, '/triage');
+    assertFullyExpanded(result.text);
+  }
+});
+
+test('the unconfirmed-ownership triage prompt asks for the Type and the spec or map home', () => {
+  const item = ticket({
+    status: 'ready-for-agent',
     ownershipConfirmed: false,
     parentKind: null,
-    parentId: null,
+    parentId: 'virtual:demo',
+    recognition: '部分识别',
+    findings: ['缺少可识别的 Type，无法确定归属父对象。'],
+  });
+  const result = buildActionPrompt(item);
+  assert.equal(result.actionKind, 'triage');
+  assert.equal(result.text.split('\n')[1], '.scratch/demo/issues/20-example.md');
+  assert.match(result.text, /Type/);
+  for (const type of ['task', 'research', 'prototype', 'grilling']) {
+    assert.ok(result.text.includes(type), `missing Type option ${type}`);
+  }
+  assert.match(result.text, /spec\.md/);
+  assert.match(result.text, /map\.md/);
+  // 已确认的线索要写进提示词，免得代理从头再查一遍。
+  assert.match(result.text, /缺少可识别的 Type，无法确定归属父对象。/);
+  // 工具契约里没有写 Type 的参数，不能要求代理手写票文件。
+  assert.match(result.text, /matt-issue_patch.*没有写 `Type` 的参数/);
+  assert.doesNotMatch(result.text, /（解析器没有给出额外线索）/);
+});
+
+test('a triaged ticket without parser findings says so instead of leaving a blank', () => {
+  const result = buildActionPrompt(ticket({
+    ownershipConfirmed: false,
+    parentKind: null,
+    parentId: 'virtual:demo',
+    findings: [],
   }));
+  assert.equal(result.actionKind, 'triage');
+  assert.match(result.text, /（解析器没有给出额外线索）/);
+});
+
+test('triage stays actionable when only the ownership is missing but the Type is known', () => {
+  const result = buildActionPrompt(ticket({
+    status: 'ready-for-agent',
+    ticketType: 'grilling',
+    ownershipConfirmed: false,
+    parentKind: null,
+    parentId: 'virtual:demo',
+    recognition: '部分识别',
+  }));
+  assert.equal(result.actionKind, 'triage');
+  assert.equal(result.label, '分诊');
+});
+
+test('a confirmed-ownership ticket keeps its status ladder', () => {
+  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-agent' })).actionKind, 'implement');
+  assert.equal(buildActionPrompt(ticket({ status: 'needs-triage' })).actionKind, 'diagnose');
+  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human' })).actionKind, 'takeover');
+  assert.equal(buildActionPrompt(ticket({ status: 'needs-info' })).actionKind, 'supplement');
+});
+
+test('a format-conflict ticket still refuses an action rather than offering triage', () => {
+  const result = buildActionPrompt(ticket({ recognition: '格式冲突', ownershipConfirmed: false, parentKind: null }));
   assert.equal(result.actionKind, null);
-  assert.match(result.unavailableReason, /归属/);
+  assert.match(result.unavailableReason, /格式冲突/);
 });
 
 test('spec containers pick split, execute or complete from their own child progress', () => {
@@ -476,6 +607,8 @@ test('every object in a real scan resolves to an action or an explained reason',
   await writeFile(path.join(issues, '02-done.md'), '# Done\n\nType: task\nStatus: done\n');
   await writeFile(path.join(issues, '03-grill.md'), '# Grill\n\nType: grilling\nStatus: open\n');
   await writeFile(path.join(issues, '04-typed.md'), '# No type\n\nStatus: claimed\n');
+  // 04 缺 Type 也没有可用的状态线索，按归属兜底：目录里 spec/map 都在，只能落进未知父级。
+  await writeFile(path.join(issues, '05-needs-triage.md'), '# Needs triage\n\nStatus: needs-triage\n');
 
   const panel = await createPanelServer({});
   t.after(() => panel.close());
@@ -491,7 +624,10 @@ test('every object in a real scan resolves to an action or an explained reason',
   assert.equal(buildActionPrompt(byPath('01-todo.md')).actionKind, 'implement');
   assert.equal(buildActionPrompt(byPath('02-done.md')).actionKind, null);
   assert.equal(buildActionPrompt(byPath('03-grill.md')).actionKind, 'discuss');
-  assert.equal(buildActionPrompt(byPath('04-typed.md')).actionKind, null);
+  // 04 缺 Type、状态也不给线索：目录里有 spec 也有 map，归属只能是未知父级。
+  // 这种票不能按状态分流，先分诊补齐 Type 与归属。
+  assert.equal(byPath('04-typed.md').parentKind, null);
+  assert.equal(buildActionPrompt(byPath('04-typed.md')).actionKind, 'triage');
 
   const spec = snapshot.parents.find((item) => item.kind === 'spec');
   const map = snapshot.parents.find((item) => item.kind === 'map');

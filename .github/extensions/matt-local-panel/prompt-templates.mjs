@@ -12,7 +12,7 @@ export const PROMPT_CONFIGURATION_FILENAME = 'prompt-templates.json';
 export const PROMPT_DEFAULTS_FILENAME = 'prompt-templates.defaults.json';
 
 const ALLOWED_PLACEHOLDERS = new Set([
-  'repo', 'url', 'total', 'closed', 'n', 'title', 'subIssue', 'ts', 'path',
+  'repo', 'url', 'total', 'closed', 'n', 'title', 'subIssue', 'ts', 'path', 'findings',
 ]);
 const COPY_LABELS = Object.freeze({
   newWayfinder: '新增需求 · 探索地图',
@@ -21,6 +21,7 @@ const COPY_LABELS = Object.freeze({
   setupRun: '初始化项目',
 });
 const ACTION_LABELS = Object.freeze({
+  triage: '分诊',
   diagnose: '诊断',
   takeover: '接手',
   supplement: '补充',
@@ -62,7 +63,7 @@ const BASE_DEFINITIONS = [
     id: template.template,
     label: ACTION_LABELS[kind],
     group: '卡片动作',
-    runtimeParameters: ['url'],
+    runtimeParameters: kind === 'triage' ? ['url', 'findings'] : ['url'],
   })),
   ...Object.entries(CONTAINER_TEMPLATES).map(([kind, template]) => ({
     id: template.template,
@@ -385,6 +386,7 @@ export function previewPromptTemplate(id, text, configuration) {
     subIssue: 'Type: task',
     ts: '20261124-100000-000',
     path: '.scratch/handoff/20261124-100000-000-example.md',
+    findings: '- 缺少可识别的 Type，无法确定归属父对象。',
   };
   return expanded.replace(/\{([A-Za-z][A-Za-z0-9]*)\}/g, (marker, name) => {
     if (!Object.hasOwn(sampleValues, name)) throw new Error(`预览遇到未知占位符：{${name}}`);

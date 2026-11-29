@@ -1,6 +1,7 @@
 // Stable template keys for card actions; default bodies live in prompt-templates.defaults.json.
 
 export const TICKET_TEMPLATES = Object.freeze({
+  triage: Object.freeze({ template: 'tpl.triage' }),
   diagnose: Object.freeze({ template: 'tpl.diagnose' }),
   takeover: Object.freeze({ template: 'tpl.takeover' }),
   supplement: Object.freeze({ template: 'tpl.supplement' }),
