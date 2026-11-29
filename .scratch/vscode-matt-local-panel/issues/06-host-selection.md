@@ -1,6 +1,8 @@
 # 06: 选择首版画布或扩展方案及支持环境
 
 Type: grilling
+Status: wontfix
+Resolved: 2026-11-29T00:04:50+08:00
 Blocked by: 01, 04
 Label: wayfinder:grilling
 
@@ -15,3 +17,9 @@ Label: wayfinder:grilling
 与用户确认本地桌面环境、是否支持多根工作区或远程工作区、最低宿主版本、安装方式及是否接受实验性接口。优先能满足要求且维护成本最低的方案，不为了未来兼容原生 Copilot Chat 增加抽象。
 
 如果所有已验证候选方案都缺少必须能力，明确记录阻塞与需要用户重新选择的目标，不假装已经选型成功。解决本票只形成技术选择与前提，不生成脚手架或安装扩展。
+
+## Answer
+
+本票不单独补写答案，以 `wontfix` 收口：选型结论已在首版交付前生效并固化到 [首版规格](../spec.md)。对应内容见 Implementation Decisions 中的首版宿主条目（VS Code Canvas、`.github/extensions/<name>/`、纳入 Git 管理、仅当前本地根工作区、VS Code 1.146.0 仅作验证基线）与工作区识别、刷新规则条目；面板已按此交付。
+
+原 Question 中的未证实部分（目标会话安全追加、原位快捷按钮）已由[提示词接入边界讨论](04-prompt-actions.md)与规格的会话操作不可用/独立复制边界覆盖，不再单独立票跟踪。

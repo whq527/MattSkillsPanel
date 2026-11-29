@@ -1,7 +1,7 @@
 import { buildActionPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
-import { deriveCardFilterView, viewVisibleIds } from './card-filter.mjs';
+import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
 import {
   applyBodySearchResult, applySnapshotStale, beginBodySearch, bodyHitHits, bodySearchBusy,
   bodySearchSummary, createBodySearchState, searchControlsUsable, switchToAllResults,
@@ -250,8 +250,15 @@ function placeTickLayer(rail) {
   layer.style.height = `${scroller.clientHeight}px`;
 }
 
+// 刻度浮层只有在「有容器、有 scroller、有可写 layer」时才可用。
+// tickRail 在 canPaintTicks 为假或 host/scroller 缺失时返回 null，但缓存里也可能留下不完整的记录。
+function usableRail(rail) {
+  return rail && rail.layer && typeof rail.layer.replaceChildren === 'function' ? rail : null;
+}
+
 // 刻度只描述位置：每块是一个带 data-tick-ratio 的 span，点击后由 pickTick 换算回滚动位置。
 function paintTicks(rail, samples, railHeight) {
+  if (!usableRail(rail)) return;
   const marks = samples.map((sample) => {
     const { top, size } = tickPlacement({ ratio: sample.ratio, railHeight, more: sample.more });
     const mark = makeElement('span', 'tick-mark');
@@ -286,7 +293,7 @@ function tickRatios(offsets, contentHeight) {
 
 // 宽版面：预览刻度贴在预览内部滚动条的左侧，纵向覆盖可视区。
 function paintPreviewRail(scroller) {
-  const rail = tickRail(previewPanel, scroller);
+  const rail = usableRail(tickRail(previewPanel, scroller));
   const marks = activeHitMarks();
   if (!rail || !marks.length) {
     clearTicks(rail);
@@ -309,7 +316,7 @@ function paintPreviewRail(scroller) {
 // 窄版面：预览随整页滚动，沿窗口右侧给出同一组刻度，位置按整页文档比例换算。
 // 只有窄版面的预览视图才显示：列表视图里预览已不可见，刻度跟着收起。
 function paintWindowRail() {
-  const rail = tickRail(document.body, window, { fixed: true });
+  const rail = usableRail(tickRail(document.body, window, { fixed: true }));
   const marks = narrowPreviewOpen && rail ? activeHitMarks() : [];
   if (!rail || !marks.length) {
     clearTicks(rail);
@@ -337,7 +344,7 @@ function toSamples(ratios) {
 
 // 列表面板刻度：只给带命中标记的卡片画，位置取卡片相对滚动内容的偏移，列表重排后重算。
 function paintListRail() {
-  const rail = listScroll ? tickRail(listPanel, listScroll) : null;
+  const rail = usableRail(listScroll ? tickRail(listPanel, listScroll) : null);
   const cards = [...objectList.querySelectorAll('.object-card--hit[data-object-id]')];
   if (!rail || !cards.length) {
     clearTicks(rail);
@@ -368,8 +375,9 @@ function refreshTickRails() {
       clearTicks(tickRails.get(window));
       paintPreviewRail(scroller);
     }
-  } catch {
+  } catch (error) {
     // 刻度只是指示层：量位置失败就当作没有刻度，正文与卡片照常可用。
+    if (window.__mlpDiag) console.debug('[mlp-diag] tick rails failed', error);
     clearAllTickRails();
   }
 }
@@ -981,13 +989,9 @@ function createCardAction(item) {
   const actionButton = makeElement('button', 'card-action-button');
   actionButton.type = 'button';
   actionButton.appendChild(makeIcon('play'));
-  actionButton.appendChild(makeElement('span', 'card-action-label', '执行'));
+  actionButton.appendChild(makeElement('span', 'card-action-label', prepared.command));
   actionButton.setAttribute('aria-label', `执行「${prepared.label}」：复制提示词`);
   actionButton.title = `复制${prepared.label}动作的固定提示词；只写入剪贴板，不会创建、切换、预填或发送会话。`;
-  const command = prepared.text.split('\n', 1)[0];
-  if (item.kind === 'ticket' && command.startsWith('/')) {
-    actionButton.appendChild(makeElement('span', 'card-action-command', command));
-  }
   actionButton.addEventListener('click', () => void copyObjectAction(item));
   row.appendChild(actionButton);
   return row;
@@ -1194,19 +1198,26 @@ function dropExcludedPreview() {
   preview.replaceChildren(makeElement('p', 'empty-note', '选择一张卡片以只读读取并预览对应文件。'));
   // 预览退出时预览刻度一起消失，列表面板刻度仍按命中卡片保留。
   clearTicks(tickRails.get(preview));
-  clearTicks(pageTickRail);
   refreshTickRails();
 }
 
-// 每次重算列表后调用：可见集合与刷新后的存在性共同决定预览是否还能留着。
-// 放在重画之前，窄版面的列表视图才不会先闪一下再跳回来。
-function syncPreviewVisibility() {
+// 渲染前核对：可见集合按「本次渲染实际画出的卡片」（含折叠状态）判定，与结果行统计用的
+// viewVisibleIds 分开。核对本身不碰 DOM；被筛掉时只清选中，卡片照常在随后的渲染里画完。
+function syncPreviewVisibility(view) {
   if (!snapshot || selectedId === null) return;
-  if (previewRetained({ selectedId, visibleIds: viewVisibleIds(listView()), exists: (id) => !!findObject(id) })) return;
+  const visibleIds = renderedCardIds(view, { isCollapsed: (id) => collapsedParents.has(id) });
+  const retained = previewRetained({ selectedId, visibleIds, exists: (id) => !!findObject(id) });
+  if (window.__mlpDiag) console.debug('[mlp-diag] preview check', { selectedId, retained, visibleCount: visibleIds.length });
+  if (retained) return;
   dropExcludedPreview();
 }
 
+// 诊断开关：控制台执行 window.__mlpDiag = true 后重载面板，可见渲染与刻度链路的逐轮日志。
+// 定位完成后与 module-preflight.mjs 一起删除。
+window.__mlpDiag = false;
+
 function renderList() {
+  if (window.__mlpDiag) console.debug('[mlp-diag] renderList', { selectedId, status: cardFilters.status, parents: snapshot?.parents?.length, tickets: snapshot?.tickets?.length });
   const scrollTop = listScrollTop();
   const pageScrollTop = window.scrollY;
   objectList.replaceChildren();
@@ -1220,8 +1231,10 @@ function renderList() {
     return;
   }
 
-  syncPreviewVisibility();
   const view = listView();
+  if (window.__mlpDiag) console.debug('[mlp-diag] renderList view', { status: cardFilters.status, groups: view.groups.map((g) => `${g.parent.id}:${g.showParent}[${g.children.length}]`), unowned: view.unowned.length, visibleCount: view.visibleCount });
+  // 预览核对必须在同一轮渲染内、且先于画卡片：清掉选中后画的卡片才不带旧高亮。
+  syncPreviewVisibility(view);
   // 搜索模式只在命中的卡片上做标记，不改变可见集合：未命中的卡片与改动前逐像素一致。
   const hitCounts = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
   const createMarkedCard = (item, child = false) => createCard(item, child, hitCounts[item.id] || 0);
@@ -1323,8 +1336,9 @@ function renderSnapshot(nextSnapshot) {
 
   if (selectedId && !findObject(selectedId)) {
     showUnavailable(selectedPreviewRecord, '所选对象已不在最新扫描结果中；没有显示缓存正文。可再次刷新检查它是否已移回。');
-  } else if (selectedId && !viewVisibleIds(listView()).includes(selectedId)) {
+  } else if (selectedId && !renderedCardIds(listView(), { isCollapsed: (id) => collapsedParents.has(id) }).includes(selectedId)) {
     // 刷新后卡片还在、只是被当前筛选排除：同样退出预览，不留一块指向不可见对象的正文。
+    // renderList() 已完整画完新视图，这里清选中不会留下空白列表。
     dropExcludedPreview();
   } else if (selectedId) {
     const buttons = objectList.querySelectorAll('[data-object-id]');

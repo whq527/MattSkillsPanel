@@ -1,5 +1,6 @@
 import { countHeaderHits, hasSearchTerms, splitSearchTerms } from './card-search.mjs';
 import { isCompletedStatus, normalized } from './markdown.mjs';
+import { orderGroups } from './group-order.mjs';
 
 const FILTER_STATUSES = new Set(['unfinished', 'ended', 'all', 'blocked']);
 
@@ -44,6 +45,21 @@ export function viewVisibleIds(view) {
   const ids = [];
   for (const { parent, showParent, children } of view?.groups || []) {
     if (showParent) ids.push(parent.id);
+    for (const child of children) ids.push(child.id);
+  }
+  for (const item of view?.unowned || []) ids.push(item.id);
+  return ids;
+}
+
+/**
+ * 本次渲染真正画出来的卡片 id：在 viewVisibleIds 的基础上再去掉被折叠分组里的子票。
+ * 只服务「预览是否还该留着」的判定，不参与结果行统计与首个命中。
+ */
+export function renderedCardIds(view, { isCollapsed = () => false } = {}) {
+  const ids = [];
+  for (const { parent, showParent, children } of view?.groups || []) {
+    if (showParent) ids.push(parent.id);
+    if (isCollapsed(parent.id)) continue;
     for (const child of children) ids.push(child.id);
   }
   for (const item of view?.unowned || []) ids.push(item.id);
@@ -138,7 +154,7 @@ export function deriveCardFilterView(snapshot, filters = {}) {
 
   const ticketsById = new Map(tickets.map((ticket) => [ticket.id, ticket]));
   const groups = [];
-  for (const parent of parents) {
+  for (const parent of orderGroups(parents)) {
     const children = (parent.childIds || [])
       .map((id) => ticketsById.get(id))
       .filter((ticket) => ticket && visibleIds.has(ticket.id));

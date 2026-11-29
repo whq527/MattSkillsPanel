@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveCardFilterView, deriveCardSearchView, viewVisibleIds } from '../card-filter.mjs';
+import { deriveCardFilterView, deriveCardSearchView, renderedCardIds, viewVisibleIds } from '../card-filter.mjs';
+import { previewRetained } from '../card-search-keyboard.mjs';
 import { countHeaderHits, splitSearchTerms } from '../card-search.mjs';
 
 function spec(id, status, childIds, overrides = {}) {
@@ -190,4 +191,45 @@ test('visible ids are the exact cards the list shows, in render order', () => {
   assert.deepEqual(viewVisibleIds(searched.view), ['spec', 't1', 't2', 't3']);
   // 父级被筛掉、子票还在时，父级不出现在可见 id 里。
   assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all', text: '1' })), ['t1']);
+});
+
+test('switching status with a selected card keeps every card and exits the preview cleanly', () => {
+  const parent = spec('spec', 'done', ['t1', 't2']);
+  const tickets = [
+    ticket('t1', 'done', parent.id, { ticketNumber: 1 }),
+    ticket('t2', 'open', parent.id, { ticketNumber: 2 }),
+    ticket('t3', 'open', null, { ticketNumber: 3 }),
+  ];
+  const snapshot = snapshotOf([parent], tickets);
+  const idsFor = (status, isCollapsed) => renderedCardIds(
+    deriveCardFilterView(snapshot, { status }),
+    { isCollapsed },
+  );
+  const never = () => false;
+
+  // 先选中一张已结束卡片，再切到「未完成」：它不再被渲染，预览应退出。
+  for (const selectedId of ['spec', 't1']) {
+    const before = idsFor('all', never);
+    assert.ok(before.includes(selectedId));
+    const after = idsFor('unfinished', never);
+    assert.equal(previewRetained({ selectedId, visibleIds: after }), false, `${selectedId} 切到未完成后预览退出`);
+    // 渲染集合非空，且与「未选中任何卡片时」的同一视图逐项一致：卡片数不变。
+    assert.ok(after.length > 0);
+    assert.deepEqual(after, ids(deriveCardFilterView(snapshot, { status: 'unfinished' })));
+    assert.ok(after.includes('t2') && after.includes('t3'));
+  }
+
+  // 仍被渲染的卡片切回来后预览保留。
+  assert.equal(previewRetained({ selectedId: 't2', visibleIds: idsFor('unfinished', never) }), true);
+  assert.equal(previewRetained({ selectedId: 't3', visibleIds: idsFor('all', never) }), true);
+});
+
+test('rendered card ids drop children hidden by a collapsed group but not the parent card', () => {
+  const parent = spec('spec', 'open', ['t1']);
+  const snapshot = snapshotOf([parent], [ticket('t1', 'open', parent.id, { ticketNumber: 1 })]);
+  const view = deriveCardFilterView(snapshot, { status: 'all' });
+  assert.deepEqual(renderedCardIds(view, { isCollapsed: () => false }), ['spec', 't1']);
+  assert.deepEqual(renderedCardIds(view, { isCollapsed: (id) => id === 'spec' }), ['spec']);
+  // 结果行统计用的集合不受折叠影响：两套语义互不串用。
+  assert.deepEqual(viewVisibleIds(view), ['spec', 't1']);
 });

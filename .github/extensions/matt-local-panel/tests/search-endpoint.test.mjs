@@ -229,3 +229,116 @@ test('the result row offers switching to all only while other views hold more ma
   assert.doesNotMatch(switchAllBody, /cardSearch\.text = ''/, '检索词本身不被清掉');
   assert.doesNotMatch(switchAllBody, /mode:/, '检索模式不被隐式改写');
 });
+
+test('switching filters with a card selected re-renders the list instead of blanking it', async (t) => {
+  const panel = await createPanel(t);
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+
+  const renderListBody = client.slice(
+    client.indexOf('function renderList()'),
+    client.indexOf('function renderSnapshot('),
+  );
+  // 预览核对先在本地算出本次视图，再交给同一次渲染：核对与出卡片不读两套集合。
+  assert.match(renderListBody, /const view = listView\(\);[\s\S]*?syncPreviewVisibility\(view\);[\s\S]*?renderCardFilterControls\(view\);/);
+  const syncBody = client.slice(
+    client.indexOf('function syncPreviewVisibility('),
+    client.indexOf('function renderList('),
+  );
+  assert.match(syncBody, /renderedCardIds\(view,/);
+  assert.match(syncBody, /previewRetained\(\{ selectedId, visibleIds,/);
+  // 预览保留判定不得复用结果行统计用的 viewVisibleIds。
+  assert.doesNotMatch(syncBody, /viewVisibleIds/, '预览判定复用 viewVisibleIds 会回退到旧顺序');
+  // viewVisibleIds 只留在结果行统计与首个命中两处。
+  const viewVisibleUsage = client.match(/viewVisibleIds\(/g) || [];
+  assert.equal(viewVisibleUsage.length, 2);
+  // dropExcludedPreview 只清选中与预览区，不重画列表。
+  const dropBody = client.slice(
+    client.indexOf('function dropExcludedPreview('),
+    client.indexOf('function syncPreviewVisibility('),
+  );
+  assert.doesNotMatch(dropBody, /renderList\(\)|objectList\.replaceChildren/);
+});
+
+test('every browser module the panel serves is importable and exports what client.js asks for', async (t) => {
+  const panel = await createPanel(t);
+  const origin = new URL(panel.url).origin;
+  const modules = [
+    'client.js', 'actions.mjs', 'action-templates.mjs', 'prompts.mjs', 'prompt-overrides.mjs',
+    'refresh-change.mjs', 'card-filter.mjs', 'group-order.mjs', 'card-search.mjs',
+    'card-search-state.mjs', 'card-search-debounce.mjs', 'card-search-keyboard.mjs',
+    'markdown.mjs', 'markdown-highlight.mjs', 'scrollbar-metrics.mjs', 'tick-rail-state.mjs',
+  ];
+  const sources = new Map();
+  for (const name of modules) {
+    const response = await fetch(`${origin}/${name}`);
+    assert.equal(response.status, 200, `${name} 应可加载`);
+    assert.match(response.headers.get('content-type') || '', /javascript/, `${name} 应以 JS 提供`);
+    sources.set(name, await response.text());
+  }
+  const exportedNames = (source) => {
+    const names = new Set();
+    for (const m of source.matchAll(/export\s+(?:async\s+)?(?:function|const|let|class|var)\s+([A-Za-z_$][\w$]*)/g)) {
+      names.add(m[1]);
+    }
+    for (const m of source.matchAll(/export\s*\{([^}]+)\}/g)) {
+      for (const part of m[1].split(',')) {
+        const name = part.trim().split(/\s+as\s+/).pop()?.trim();
+        if (name) names.add(name);
+      }
+    }
+    return names;
+  };
+  // 服务端漏挂模块时浏览器会在求值前抛错，界面只剩清空后的列表；这里逐个核对具名导入。
+  for (const [name, source] of sources) {
+    for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]\.\/([\w.-]+)['"]/g)) {
+      const target = sources.get(match[2]);
+      assert.ok(target, `${name} 依赖的 ${match[2]} 应被服务端挂载`);
+      const available = exportedNames(target);
+      for (const part of match[1].split(',')) {
+        const imported = part.trim().split(/\s+as\s+/)[0]?.trim();
+        if (imported) assert.ok(available.has(imported), `${name} 从 ${match[2]} 引入的 ${imported} 应有对应导出`);
+      }
+    }
+  }
+});
+test('client.js only calls functions and variables it declares or receives', async (t) => {
+  const panel = await createPanel(t);
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const declared = new Set();
+  for (const m of client.matchAll(/\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g)) declared.add(m[1]);
+  for (const m of client.matchAll(/import\s*\{([^}]+)\}/g)) {
+    for (const part of m[1].split(',')) {
+      const name = part.trim().split(/\s+as\s+/).pop()?.trim();
+      if (name) declared.add(name);
+    }
+  }
+  // 宿主全局不在此列（window、document、fetch 等）；函数参数与解构由语法自身保证已声明。
+  const globals = new Set([
+    'window', 'document', 'console', 'fetch', 'Math', 'JSON', 'String', 'Number', 'Boolean', 'Object',
+    'Array', 'Map', 'Set', 'Date', 'Promise', 'Error', 'TypeError', 'RangeError', 'URL', 'URLSearchParams',
+    'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'Intl', 'RegExp',
+    'isNaN', 'parseInt', 'parseFloat', 'undefined', 'NaN', 'Infinity', 'globalThis', 'structuredClone',
+    'AbortController', 'TextEncoder', 'TextDecoder', 'WeakMap', 'localStorage', 'matchMedia', 'navigator',
+    'location', 'encodeURIComponent', 'decodeURIComponent', 'setInterval', 'clearInterval',
+  ]);
+  const keywords = new Set([
+    'if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'new', 'await', 'async',
+    'else', 'do', 'try', 'throw', 'delete', 'void', 'yield', 'of', 'in', 'instanceof', 'case', 'with',
+  ]);
+  // 函数形参（async (a, b) => ... / function f(a, b)）同样算已声明。
+  for (const m of client.matchAll(/(?:function\s*[A-Za-z_$]?[\w$]*\s*\(|=>?\s*\()([^)]*)\)/g)) {
+    for (const part of m[1].split(",")) {
+      const name = part.trim().split(/[\s=:]/)[0];
+      if (name) declared.add(name);
+    }
+  }
+  const undeclared = [];
+  for (const m of client.matchAll(/(?<![\w.$'"`])([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const name = m[1];
+    if (keywords.has(name) || declared.has(name) || globals.has(name)) continue;
+    // 方法调用与成员访问已由 lookbehind 排除；剩下的可能是参数名，用行内声明再做一次豁免。
+    const line = client.slice(0, m.index).split('\n').length;
+    undeclared.push(`${name} @ line ${line}`);
+  }
+  assert.deepEqual(undeclared, [], 'client.js 不应调用既未声明也非宿主全局的标识符');
+});

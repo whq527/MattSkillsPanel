@@ -190,3 +190,28 @@ Preserve the selected mode during refresh. Reset to `未完成` when the panel i
 
 **遗留处置：** 用户已确认故事 16 的范围缩减并写回规格；#16/#17 的过期 `ready-for-agent` 标签已移除，状态为 `done`。`git branch -vv` 仅有 `master`，`git worktree list` 仅有 `E:\ai\MattSkills`，无未提交产品改动、临时工作树或未合并分支独有提交；无 remote，故未推送。已用 `matt-issue_list` 回读 10 张实施票 #10、#16–#24 均为 `done`。本会话未注册 `deck_issue_report`，故在此列明已核对票号。
 
+
+### Copilot — 2026-11-29T03:40:00.000Z
+
+### 2026-11-29 二次收尾核验（票 25–31）
+
+**为什么再核一次：** 2026-11-26 的上一轮核验只覆盖 #10、#16–#24；之后又落了一批「模板兼容 / 解析收敛 / 归属分诊」的实施票，最终行为与原核验记录不同，原结论不能直接沿用。
+
+**核对口径：** 仍按每张实施票的验收判据、所属用户故事与端到端记录核对，不把关闭状态当实现证据。规格没有新增用户故事，也没有新增/删减能力；本轮改动的都是既有故事（解析事实、异常原因、提示词不适用原因）的内部口径。
+
+**逐票证据：**
+- #25（bug）：缺 Type 时按目录固定组合定归属（`spec` 归 `task`，`map` 归决策票），状态推断收口到 `markdown.mjs` 一处；`markdown-server.test.mjs` 的状态矩阵与恢复的模板用例。对应故事 10–11、15。
+- #26（enhancement）：扫描与 `tools.mjs` 收敛为两阶段（显式 Type → 目录唯一容器 → 调用方归属），删除靶向重解析与重复映射；新增用例断言扫描与 `/api/read` 在双容器/单容器 × 三种状态下完全一致。对应故事 10、15、18、22。
+- #27（bug）：状态字段同时接受 `Status` / `状态`（含加粗与全角冒号），写入侧就地改写同一行；新增两份模板端到端用例。对应故事 2、7、18、20。
+- #28（bug）：切换状态胶囊不再清空卡片列表（客户端渲染修正，`card-filter` 相关用例）。对应故事 34。
+- #29（research → wontfix）：`isTaskStatus` 在仓内不存在，现象归为 #25 口径的必然表现，按重复项关闭，无独立交付。
+- #30（enhancement）：归属未确认的票一律改走 `/triage`（新模板 `tpl.triage`），提示词要求补齐 Type 与 spec/map 归属并带入解析线索；归属已确认的票阶梯不变。对应故事 21–22（动作选择与不适用原因）。
+- #31（enhancement）：`matt-issue_patch` 新增 `type`（仅票据、四选一），就地改写并保留原样式，返回 `ownership` 以便确认归属已补齐。对应故事 16、18–19。
+
+**规格一致性检查：** 规格里「结构化工具提供……字段与状态修改」，而归属按「只派生、只读查询」处理。现在 `patch` 能写 `Type`，归属仍只由目录派生、不提供父子归属写入参数——`Type` 是票据自身字段（故事 15 的解析事实），不是归属写入，因此没有与「归属只派生」的边界冲突。此处保留判断依据，供后续复核。
+
+**交付与检查：** 后端仍为本地 `markdown` 跟踪器；无 PR/MR。当前分支 `master`，最新提交 `63ed67f`，`git branch -vv` 显示 `[origin/master: ahead 7]`，`git worktree list` 只有 `D:/git/ai/MattSkills` 一个工作树。全量测试 `node --test "tests/*.test.mjs"` 得到 **253 tests，252 pass、1 skip、0 fail**；唯一跳过仍为 Windows ACL 行为不由 POSIX mode bits 表示。
+
+**开放项：** 同目录 #25–#31 全部为终态（#29 为 `wontfix`），没有遗留的 `ready-for-agent` / `in-progress` 实施票。规格状态保持 `closed`。
+
+**未处理（不阻塞收口，建议另开票）：** 多轮重复跑全量测试时偶发 `server.mjs` 的 `listen` / `archive-root` 类用例失败；单文件复跑与连续多轮多数为全绿，多次尝试未能稳定复现，与本批改动无直接关联。

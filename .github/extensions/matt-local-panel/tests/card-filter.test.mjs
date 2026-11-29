@@ -3,7 +3,7 @@ import test from 'node:test';
 import { deriveCardFilterView } from '../card-filter.mjs';
 
 function parent(id, kind, status, childIds, labels = [], overrides = {}) {
-  return { id, kind, status, title: `${id} title`, typeLabel: kind, childIds, labels, ...overrides };
+  return { id, kind, status, title: `${id} title`, typeLabel: kind, childIds, labels, groupUpdatedAt: 1, ...overrides };
 }
 
 function ticket(id, ticketType, status, parentId = null, labels = [], overrides = {}) {
@@ -33,8 +33,8 @@ test('unfinished view filters terminal cards by type and keeps unknown states an
     showParent,
     childIds: children.map(({ id }) => id),
   })), [
-    { id: 'spec', showParent: true, childIds: ['task-open'] },
     { id: 'map', showParent: false, childIds: ['decision-open'] },
+    { id: 'spec', showParent: true, childIds: ['task-open'] },
   ]);
   assert.deepEqual(view.unowned.map(({ id }) => id), ['unknown']);
   assert.equal(view.visibleCount, 4);
@@ -66,10 +66,10 @@ test('ended view keeps every terminal status and leaves non-terminal tickets unf
     showParent,
     childIds: children.map(({ id }) => id),
   })), [
-    { id: 'spec', showParent: false, childIds: ['task-done'] },
     { id: 'map', showParent: true, childIds: ['decision-resolved', 'decision-wontfix'] },
-    { id: 'spec-closed', showParent: true, childIds: [] },
     { id: 'map-done', showParent: true, childIds: [] },
+    { id: 'spec', showParent: false, childIds: ['task-done'] },
+    { id: 'spec-closed', showParent: true, childIds: [] },
   ]);
   assert.deepEqual(ended.unowned, []);
   assert.equal(ended.visibleCount, 6);

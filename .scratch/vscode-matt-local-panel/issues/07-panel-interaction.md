@@ -1,6 +1,8 @@
 # 07: 确认列表、规格下钻、预览与快捷按钮的粗略交互
 
 Type: prototype
+Status: wontfix
+Resolved: 2026-11-29T00:04:50+08:00
 Blocked by: 03, 04, 06
 Label: wayfinder:grilling
 
@@ -13,3 +15,9 @@ Label: wayfinder:grilling
 原型应覆盖返回上级、预览与下钻的点击区分、独立快捷按钮的位置，以及空项目、文件格式错误、内容变更和会话不可用的代表性状态。卡片内编辑与拖拽改状态不在首版范围。
 
 资产放在本规划目录中并从本票链接，不修改参考子模块。解决时记录用户确认的交互与仍需后续澄清的问题，不把一次展示当成所有细节已经决定。
+
+## Answer
+
+本票不单独补写答案，以 `wontfix` 收口：交互结论已在首版交付前生效并固化到 [首版规格](../spec.md)、由[离线交互原型](../prototype/panel-interaction-prototype.html)与已交付面板体现。对应内容见 Solution 与 User Stories（卡片类型/标题/状态、父子下钻与返回、Markdown 预览、独立快捷动作、结果如实报告）以及 Implementation Decisions 的面板与刷新条目。
+
+用户当时确认离线原型足以结束本轮讨论；标签颜色等遗留细节随产品迭代处理，作为地图 Not yet specified 保留，不再由本票跟踪。
