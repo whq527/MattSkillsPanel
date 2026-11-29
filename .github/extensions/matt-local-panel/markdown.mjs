@@ -22,6 +22,9 @@ export const STATUS_FIELD_PATTERN = '(?:Status|状态)';
 export const TYPE_FIELD_PATTERN = '(?:Type|类型)';
 // 更新时间键同样两种写法；写回固定用 `Updated`，`更新时间` 只是读取兼容。
 export const UPDATED_FIELD_PATTERN = '(?:Updated|更新时间)';
+export const BLOCKED_BY_FIELD_PATTERN = 'Blocked[ \\t]+by';
+// 全部头部可见字段键表只从上面的字段常量派生，解析与写入共用这一张表。
+export const HEADER_FIELD_PATTERN = `(?:${TYPE_FIELD_PATTERN}|Category|${STATUS_FIELD_PATTERN}|Labels?|Assignees?|${BLOCKED_BY_FIELD_PATTERN}|${UPDATED_FIELD_PATTERN}|Resolved|Close[ \\t]+reason)`;
 export const TICKET_TYPE_VALUES = Object.freeze([...TICKET_TYPES]);
 
 const SPACE_TIME = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/;
@@ -88,7 +91,7 @@ export function parentKindForType(ticketType) {
 // 归属定不下来时的原因只取决于显式 Type 有没有解析出问题，这里一次给出，调用方不必再解析一遍。
 export function unownedReasonFor(raw) {
   const markdown = typeof raw === 'string' ? raw : '';
-  const typeValues = visibleValues(withoutFencedCode(markdown), '(?:Type|类型)');
+  const typeValues = visibleValues(withoutFencedCode(markdown), TYPE_FIELD_PATTERN);
   const dshKind = markerValues(markdown)[0] || '';
   // 与解析层同一顺序：冲突 → 缺失 → 无法识别（值不在固定组合里的就是「无法识别」）。
   if (unique(typeValues.map(normalized)).length > 1) return 'Type 字段互相冲突，无法确定归属父对象。';
@@ -102,7 +105,7 @@ export function unownedReasonFor(raw) {
 export function resolveTicketParentKind({ markdown, kind, availableParentKinds = [], fallbackParentKind = null }) {
   if (kind !== 'ticket') return null;
   const raw = typeof markdown === 'string' ? markdown : '';
-  const typeValues = visibleValues(withoutFencedCode(raw), '(?:Type|类型)');
+  const typeValues = visibleValues(withoutFencedCode(raw), TYPE_FIELD_PATTERN);
   const fieldType = unique(typeValues.map(normalized)).length > 1 ? '' : normalized(typeValues[0] || '');
   const markedType = markerValues(raw)[0] || '';
   const explicitKind = parentKindForType(fieldType || (TICKET_TYPES.has(markedType) ? markedType : ''));
@@ -164,12 +167,86 @@ export function markerValues(markdown) {
   });
 }
 
+const LIST_ITEM_PATTERN = /^[ \t]*[-*+][ \t]+(.+?)[ \t]*$/;
+const HTML_COMMENT_PATTERN = /^[ \t]*<!--.*-->[ \t]*$/;
+
+// 共用字段行解析：识别派生键表（或指定的键模式），返回前缀、去掉样式尾标后的字段值与行尾空白；不是字段行返回 null。
+export function parseFieldLine(line, namePattern = HEADER_FIELD_PATTERN) {
+  const text = String(line ?? '').replace(/(?:\r\n|\n|\r)$/, '');
+  if (/[\r\n]/.test(text) || /^[ \t]*<!--/.test(text)) return null;
+  const pattern = new RegExp(
+    String.raw`^([ \t]*(?:\*\*)?(?:${namePattern})(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?[ \t]*)(.*?)(\s*)$`,
+    'i',
+  );
+  const match = pattern.exec(text);
+  if (!match) return null;
+  const prefix = match[1];
+  const rawValue = match[2];
+  const trailing = match[3];
+  const hasClosingBold = /[:：][ \t]*\*\*[ \t]*$/.test(prefix) && rawValue.endsWith('**');
+  const value = rawValue.replace(/[ \t]*\*\*[ \t]*$/, '').trim();
+  return {
+    prefix,
+    labelPrefix: prefix.replace(/[ \t]+$/, ''),
+    value,
+    rawValue,
+    closingBold: hasClosingBold ? '**' : '',
+    trailing,
+  };
+}
+
+export function valueOfFieldLine(line, namePattern = HEADER_FIELD_PATTERN) {
+  const parsed = parseFieldLine(line, namePattern);
+  return parsed ? parsed.value : null;
+}
+
+// 某字段后面跟着的列表段判定：只有空值或占位符 `—` / `–` / `-` 才可能接续列表项；
+// 行内写法（如 `Blocked by: 02`）后的列表属于正文；`Blocked by` 与列表首项之间夹着其它字段或注释时照常跨过，围栏代码块先剥离。
+export function fieldListBlock(lines, startIndex, namePattern = HEADER_FIELD_PATTERN) {
+  if (!Array.isArray(lines) || startIndex < 0 || startIndex >= lines.length) return null;
+  const visible = withoutFencedCode(
+    lines.map((line) => String(line ?? '').replace(/(?:\r\n|\n|\r)$/, '')).join('\n'),
+  );
+  const startLine = visible[startIndex] ?? '';
+  const value = valueOfFieldLine(startLine, namePattern);
+  if (value === null) return null;
+  const inline = value !== '' && !/^(?:—|–|-)$/.test(value);
+  const items = [];
+  const gapIndices = [];
+  let endIndex = startIndex;
+  if (inline) return { value, inline, startIndex, endIndex, items, gapIndices };
+
+  const canBridgeGap = valueOfFieldLine(startLine, BLOCKED_BY_FIELD_PATTERN) !== null;
+  const pendingGapIndices = [];
+  for (let cursor = startIndex + 1; cursor < visible.length; cursor += 1) {
+    const line = visible[cursor] ?? '';
+    const item = LIST_ITEM_PATTERN.exec(line);
+    if (item) {
+      if (pendingGapIndices.length) {
+        gapIndices.push(...pendingGapIndices);
+        pendingGapIndices.length = 0;
+      }
+      items.push(item[1].replace(/^`([^`]+)`$/, '$1').trim());
+      endIndex = cursor;
+      continue;
+    }
+    if (!items.length && canBridgeGap) {
+      const isGapField = valueOfFieldLine(line) !== null
+        && valueOfFieldLine(line, BLOCKED_BY_FIELD_PATTERN) === null;
+      if (isGapField || HTML_COMMENT_PATTERN.test(line)) {
+        pendingGapIndices.push(cursor);
+        continue;
+      }
+    }
+    break;
+  }
+  return { value, inline, startIndex, endIndex, items, gapIndices };
+}
+
 export function visibleValues(lines, namePattern) {
-  const pattern = new RegExp(`^[ \\t]*(?:\\*\\*)?${namePattern}(?:\\*\\*)?[ \\t]*[:：][ \\t]*(?:\\*\\*)?[ \\t]*(.*?)\\s*$`, 'i');
   return lines.flatMap((line) => {
-    const match = pattern.exec(line);
-    if (!match) return [];
-    return [match[1].replace(/[ \t]*\*\*[ \t]*$/, '').trim()];
+    const value = valueOfFieldLine(line, namePattern);
+    return value === null ? [] : [value];
   });
 }
 
@@ -218,27 +295,14 @@ export function descriptionFrom(outsideFence) {
       if (paragraph.length) done = true;
       return;
     }
-    // 字段行只有「整行就是键：值」才算；`**要构建什么：** 说明文字` 是正文段落，取它的值当描述。
-    const fieldValue = valueOfFieldLine(text);
-    if (fieldValue !== null) {
-      if (paragraph.length) {
-        done = true;
-      } else if (fieldValue && /[\u3400-\u9fff]/.test(fieldValue)) {
-        paragraph.push(fieldValue);
-      }
+    // 字段行只有命中头部字段键表的行才算；`**要构建什么：** 说明文字` 不在键表里，直接按正文段落取。
+    if (valueOfFieldLine(text) !== null) {
+      if (paragraph.length) done = true;
       return;
     }
     paragraph.push(text);
   });
   return flush();
-}
-
-// 字段行＝整行就是「键：值」，或值是短且不含样式标记的单行文本（`None (can start immediately)`）。
-function valueOfFieldLine(line) {
-  if (/^[ \t]*(?:\*\*)?[^#\s:：*][^:：]*[:：][ \t]*(?:\*\*)?[ \t]*$/.test(line)) return '';
-  const match = /^[ \t]*(\*\*)?[^#\s:：*][^:：]*[:：][ \t]*(?:\*\*)?[ \t]*(.+?)[ \t]*$/.exec(line);
-  if (!match || match[2].length > 40 || /[*_`]/.test(match[2])) return null;
-  return match[2];
 }
 
 export function blockedValues(rawValue) {
@@ -283,36 +347,12 @@ export function blockedFieldValues(rawValues) {
 
 function visibleBlockedFieldValues(lines) {
   const values = [];
-  const fieldPattern = /^[ \t]*(?:\*\*)?Blocked[ \t]+by(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?[ \t]*(.*?)(?:\*\*)?\s*$/i;
-  const listPattern = /^[ \t]*[-*+][ \t]+(.+?)[ \t]*$/;
   for (let index = 0; index < lines.length; index += 1) {
-    const match = fieldPattern.exec(lines[index]);
-    if (!match) continue;
-    // 只有「冒号后没有内容」的字段才接着收列表项：`Blocked by: 02` 之后的列表是正文，`Blocked by:` 之后的列表才是依赖。
-    const inlineField = !/[:：][ \t]*(?:\*\*)?[ \t]*$/.test(lines[index]);
-    const items = match[1] ? [match[1]] : [];
-    // 字段行与列表之间可能夹着别的可见字段（`Blocked by:` 之后写入的 `Status` / `Updated`）。
-    // 原文要求列表「紧跟」字段行；这些字段行读回时不改变依赖语义，因此跳过它们继续收列表项。
-    const listGapField = /^[ \t]*(?:\*\*)?(?:Status|状态|Updated|更新时间|Labels?|Assignees?|Category|Type|类型|Resolved|Close[ \t]+reason)(?:\*\*)?[ \t]*[:：]/i;
-    const listGapComment = /^[ \t]*<!--.*-->[ \t]*$/;
-    let cursor = index + 1;
-    while (cursor < lines.length) {
-      const item = listPattern.exec(lines[cursor]);
-      // 行内写法（`Blocked by: 02`）后面紧跟的列表是正文，不是依赖；只有空值才继续收列表项。
-      if (inlineField) break;
-      if (item) {
-        items.push(item[1].replace(/^`([^`]+)`$/, '$1').trim());
-        index = cursor;
-        cursor += 1;
-        continue;
-      }
-      if (!items.length && (listGapField.test(lines[cursor]) || listGapComment.test(lines[cursor]))) {
-        cursor += 1;
-        continue;
-      }
-      break;
-    }
+    const block = fieldListBlock(lines, index, BLOCKED_BY_FIELD_PATTERN);
+    if (!block) continue;
+    const items = block.items.length ? block.items : (block.value ? [block.value] : []);
     values.push(items.join(', '));
+    index = block.endIndex;
   }
   return values;
 }
@@ -393,7 +433,7 @@ export function parseMattMarkdown({
       normalized(`${featureName}/${candidateKind}.md`),
     ].includes(candidate)) || null;
   };
-  const typeValues = visibleValues(outside, '(?:Type|类型)');
+  const typeValues = visibleValues(outside, TYPE_FIELD_PATTERN);
   if (typeValues.length > 1) addFinding('票据含有重复的 Type 字段。', true);
   const conflictingTypeValues = unique(typeValues.map(normalized)).length > 1;
   const fieldType = conflictingTypeValues ? '' : normalized(typeValues[0] || '');

@@ -1,9 +1,11 @@
 # 37: 收敛字段行与列表块判定到 markdown.mjs 一处共用
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: done
+Label: enhancement
 Blocked by: —
+Assignees: Copilot
+Updated: 2026-11-29 19:37:42
 ## 要构建什么
 
 「什么算字段行」「空值字段后面跟着的列表算不算字段的附录」这两条规则，现在在三个文件的四个地方各写一份近似实现。三处只要有一处漂移，就会出现「工具这样写、解析层那样读」的静默不一致：票 35 实施时就正好踩到 `Blocked by:` 列表被字段行拆开、写完读不回来的问题，靠临时补丁修好，规则本身仍是散的。
@@ -26,10 +28,10 @@ Blocked by: —
 
 ## 验收判据
 
-- [ ] `document.mjs` / `tools.mjs` 中不再存在自己写的字段行正则与列表块判定，只调用 `markdown.mjs` 的共用实现。
-- [ ] 现有 `node --test "tests/*.test.mjs"` 一处断言不改就能全绿（若确有断言需要改，说明重构改变了行为，需回退重做）。
-- [ ] 新增用例覆盖共用判定本身：加粗/半角/全角冒号、空值字段、`Blocked by: 02` 行内写法、字段与列表之间夹着别的字段、围栏代码块内的伪字段行。
-- [ ] `skipped` 不增加。
+- [x] `document.mjs` / `tools.mjs` 中不再存在自己写的字段行正则与列表块判定，只调用 `markdown.mjs` 的共用实现。
+- [x] 现有 `node --test "tests/*.test.mjs"` 一处断言不改就能全绿（若确有断言需要改，说明重构改变了行为，需回退重做）。
+- [x] 新增用例覆盖共用判定本身：加粗/半角/全角冒号、空值字段、`Blocked by: 02` 行内写法、字段与列表之间夹着别的字段、围栏代码块内的伪字段行。
+- [x] `skipped` 不增加。
 
 ## 不在本票范围
 
@@ -42,3 +44,22 @@ Blocked by: —
 - 规则现状：`markdown.mjs` 的 `valueOfFieldLine` / `visibleBlockedFieldValues`；`document.mjs` 的 `replaceHeaderField`；`tools.mjs` 的 `insertVisibleFields` / `listBlockAt` / `replaceBlockedField`。
 - 键表常量：`markdown.mjs` 顶部的 `STATUS_FIELD_PATTERN`、`TYPE_FIELD_PATTERN`、`UPDATED_FIELD_PATTERN`，以及 `tools.mjs` 从 `markdown.mjs` 导入的同一组常量。
 - 回归防线：`tests/markdown-tools.test.mjs` 的字节保真用例与 `Blocked by` 相关用例已覆盖主要行为，重构期间应保持不改断言跑通。
+
+## Comments
+
+### Copilot — 2026-11-29T11:37:42.344Z
+
+## 实施结果
+
+已完成并验证，状态转为 `done`。
+
+- `markdown.mjs`：新增 `HEADER_FIELD_PATTERN` / `BLOCKED_BY_FIELD_PATTERN`（键表由既有 `*_FIELD_PATTERN` 派生）、`parseFieldLine`、`valueOfFieldLine`、`fieldListBlock`（返回 `value` / `inline` / `startIndex` / `endIndex` / `items` / `gapIndices`）；`visibleValues` 与 `visibleBlockedFieldValues` 改为调用它们，删掉 `listGapField` 等近似正则。
+- `document.mjs`：`replaceVisibleField`、`replaceHeaderField`、`splitHeaderAndBody` 改用共用判定；`replaceHeaderField` 与 `replaceVisibleField` 一样保留结尾 `**`。
+- `tools.mjs`：`visibleFieldExists`、`insertVisibleFields`、`replaceBlockedField`、`Updated` 兜底检测改用共用判定；`replaceBlockedField` 把夹在 `Blocked by:` 与列表之间的字段/注释行（`gapIndices`）原样保留到新列表之后，不再只保留 `Updated`。
+- 双轴评审修正：① 间隙字段只在列表首项之前、且只对 `Blocked by` 跨越，列表之后的 `Updated` 不再把正文列表并入依赖；② `replaceBlockedField` 不丢夹层字段；③ `replaceHeaderField` 不丢结尾 `**`。
+- 新增用例：共用判定（加粗/半角/全角冒号、空值、行内写法、夹层字段、围栏代码块）+ 夹层字段下 `blockedBy` 改写不丢 `**状态：**` 行。既有断言一处未改。
+
+验证：`node --test "tests/*.test.mjs"` → 286 tests / 285 pass / 0 fail / 1 skipped（skipped 与基线一致）。
+
+遗留（评审的判断类意见，未处理）：`document.mjs` / `tools.mjs` 里三处头部扫描循环形状相近；`fieldListBlock` 每次调用都重新剥离围栏代码块，调用方已有 `visible` 时有重复计算。均不影响行为，如需处理另开票。
+

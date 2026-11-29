@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
-import { headerLines, withoutFencedCode } from './markdown.mjs';
-import { UPDATED_FIELD_PATTERN } from './markdown.mjs';
+import { fieldListBlock, headerLines, parseFieldLine, valueOfFieldLine, withoutFencedCode } from './markdown.mjs';
 
 const splitLines = (text) => String(text).split(/(?<=\n)/);
 const lineText = (line) => line.endsWith('\n')
@@ -38,15 +37,11 @@ export function locateLine(lines, predicate, { withinHeaderOnly = false } = {}) 
 }
 
 export function replaceVisibleField(lines, namePattern, value) {
-  const pattern = new RegExp(String.raw`^([ \t]*(?:\*\*)?${namePattern}(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?[ \t]*)(.*?)(\s*)$`, 'i');
-  const found = locateLine(lines, (line) => pattern.exec(line));
+  const found = locateLine(lines, (line) => parseFieldLine(line, namePattern));
   if (!found) return null;
-  const line = lineText(lines[found.index]);
-  const match = pattern.exec(line);
-  const prefix = match[1];
-  const suffix = /[:：][ \t]*\*\*[ \t]*$/.test(prefix) && match[2].endsWith('**') ? '**' : '';
+  const parsed = parseFieldLine(lineText(lines[found.index]), namePattern);
   const ending = lineEnding(lines[found.index]);
-  lines[found.index] = `${prefix}${String(value)}${suffix}${match[3]}${ending}`;
+  lines[found.index] = `${parsed.prefix}${String(value)}${parsed.closingBold}${parsed.trailing}${ending}`;
   return found.index;
 }
 
@@ -122,16 +117,14 @@ export function replaceHeaderField(lines, namePattern, value, eol = '\n') {
     for (let index = lines.length - 1; index >= 0; index -= 1) if (predicate(visible[index] ?? '')) return index;
     return -1;
   };
-  const style = new RegExp(String.raw`^([ \t]*(?:\*\*)?${namePattern}(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?[ \t]*)(.*?)(\s*)$`, 'i');
-  const existing = locateLast((line) => style.test(line));
+  const existing = locateLast((line) => valueOfFieldLine(line, namePattern) !== null);
   if (existing >= 0) {
-    const match = style.exec(lineText(lines[existing]));
-    lines[existing] = `${match[1]}${value}${match[3]}${lineEnding(lines[existing]) || eol}`;
+    const parsed = parseFieldLine(lineText(lines[existing]), namePattern);
+    lines[existing] = `${parsed.prefix}${value}${parsed.closingBold}${parsed.trailing}${lineEnding(lines[existing]) || eol}`;
     return existing;
   }
   let heading = -1;
   let last = -1;
-  let inListBlock = false;
   let blankAfterField = 0;
   for (let index = 0; index < lines.length; index += 1) {
     const line = visible[index] ?? '';
@@ -139,7 +132,6 @@ export function replaceHeaderField(lines, namePattern, value, eol = '\n') {
     if (/^#[ \t]+.+$/.test(line)) {
       if (heading >= 0) break;
       heading = index;
-      inListBlock = false;
       continue;
     }
     if (heading < 0) continue;
@@ -149,17 +141,10 @@ export function replaceHeaderField(lines, namePattern, value, eol = '\n') {
       continue;
     }
     if (/^[ \t]*<!--.*-->[ \t]*$/.test(line)) continue;
-    if (/^[ \t]*(?:[-*+][ \t]|\d+[.)][ \t])/.test(line)) {
-      // 列表只有紧跟在空值字段后面才算字段的一部分；其余列表是正文。
-      if (inListBlock) continue;
-      break;
-    }
-    // 字段行只能有一层样式标记：`**Blocked by:**` 算字段，`**注意：** 说明` 是段落，不能当锚点。
-    const fieldValue = /^[ \t]*(?:\*\*)?[^#\s:：*][^:：]*[:：][ \t]*(\*\*)?[ \t]*(.*?)\s*$/.exec(line);
-    if (fieldValue && !(fieldValue[1] && fieldValue[2])) {
-      last = index;
-        // 空值字段后面跟的列表属于字段本身，时间要插在整块之后；`—` 只是占位符，等于空值。
-        inListBlock = fieldValue[2] === '' || /^(?:—|–|-)$/.test(fieldValue[2]);
+    const block = fieldListBlock(visible, index);
+    if (block) {
+      last = block.endIndex;
+      index = block.endIndex;
       blankAfterField = 0;
       continue;
     }
@@ -185,7 +170,11 @@ export function splitHeaderAndBody(text) {
       headingCount += 1;
       continue;
     }
-    if (/^[ \t]*[^#\s:：][^:：]*[:：][ \t]*.*$/.test(line)) continue;
+    const block = fieldListBlock(visible, index);
+    if (block) {
+      index = block.endIndex;
+      continue;
+    }
     break;
   }
   const headerText = lines.slice(0, index).join('');

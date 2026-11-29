@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, UPDATED_FIELD_PATTERN, blockedValues, formatUpdatedValue, parentKindForType, parseMattMarkdown, parseTicketNumber, normalized, resolveTicketParentKind, parseUpdatedValue, unownedReasonFor } from './markdown.mjs';
+import { BLOCKED_BY_FIELD_PATTERN, STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, UPDATED_FIELD_PATTERN, blockedValues, fieldListBlock, formatUpdatedValue, normalized, parentKindForType, parseFieldLine, parseMattMarkdown, parseTicketNumber, parseUpdatedValue, resolveTicketParentKind, unownedReasonFor, valueOfFieldLine, withoutFencedCode } from './markdown.mjs';
 import { appendComment, atomicWrite, locateLine, readDocument, replaceHeaderField, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
 import { ensureDirectoryWithin, isWithin, MAX_MARKDOWN_BYTES, validateWorkspaceRoot } from './workspace.mjs';
 import { scanWorkspace } from './server.mjs';
@@ -294,8 +294,7 @@ function fieldFindings(field, parsed) {
 }
 // 注释也不能算字段：`<!-- DSH-STATUS: open -->` 里的冒号不是可见字段。
 function visibleFieldExists(lines, namePattern) {
-  const pattern = new RegExp(`^[ \\t]*(?:\\*\\*)?${namePattern}(?:\\*\\*)?[ \\t]*[:：]`, 'i');
-  return !!locateLine(lines, (line) => !/^[ \\t]*<!--/.test(line) && pattern.test(line));
+  return !!locateLine(lines, (line) => valueOfFieldLine(line, namePattern) !== null);
 }
 function metadataFieldExists(lines, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -308,55 +307,31 @@ function patchFieldLocations(lines) {
     status: { visible: visibleFieldExists(lines, STATUS_FIELD_PATTERN), metadata: metadataFieldExists(lines, 'DSH-STATUS') },
     assignee: { visible: visibleFieldExists(lines, 'Assignees?'), metadata: metadataFieldExists(lines, 'DSH-ASSIGNEES') },
     labels: { visible: visibleFieldExists(lines, 'Labels?'), metadata: metadataFieldExists(lines, 'DSH-LABELS') },
-    blockedBy: { visible: visibleFieldExists(lines, 'Blocked\\s+by'), metadata: metadataFieldExists(lines, 'DSH-BLOCKED-BY') },
+    blockedBy: { visible: visibleFieldExists(lines, BLOCKED_BY_FIELD_PATTERN), metadata: metadataFieldExists(lines, 'DSH-BLOCKED-BY') },
   };
 }
 function insertVisibleFields(lines, headerText, fields, eol, hadFinalNewline) {
   if (!fields.length) return;
   const headerLines = headerText ? headerText.split(/(?<=\n)/) : [];
-  const fieldAnchor = new RegExp(`^[ \\t]*(?:\\*\\*)?(?:${TYPE_FIELD_PATTERN}|Category|${STATUS_FIELD_PATTERN}|Labels?|Assignees?|Blocked[ \\t]+by|${UPDATED_FIELD_PATTERN}|Resolved|Close[ \\t]+reason)(?:\\*\\*)?[ \\t]*[:：]`, 'i');
+  const visible = withoutFencedCode(lines.join('')).slice(0, lines.length);
   let lastAnchor = -1;
   let heading = -1;
-  // `Blocked by:` 后面跟的列表属于这个字段，插入点要越过整块，否则时间行会把列表拆开。
-  let listBlock = false;
-  // 列表块只认 headerText 里的字段：正文里的字段行后面跟的列表不是文件头的一部分。
-  const headerLineCount = headerLines.length;
-  const isListLine = (line) => /^[ \t]*[-*+][ \t]/.test(line);
-  const emptyValueField = /^[ \t]*(?:\*\*)?[^#\s:：*][^:：]*[:：][ \t]*(\*\*)?[ \t]*$/;
-  const listBlockAt = (index) => {
-    // 只有「值为空的字段行」才可能带后续列表；行内写法的列表属于正文。
-    for (let back = index - 1; back >= 0; back -= 1) {
-      const line = lines[back].replace(/(?:\r?\n)$/, '');
-      if (isListLine(line)) continue;
-      return emptyValueField.test(line);
-    }
-    return false;
-  };
-  // 独立的列表块只认 headerText 里的行：正文里的列表不能被当成文件头的一部分。
-  // 列表块前面出现过别的字段行时（`Blocked by:` 之后先写了 `Updated`），新字段仍要插在列表块之前，
-  // 否则字段行会夹在列表项之间，读回时整段依赖都认不出来。
   const limit = Math.min(lines.length, headerLines.length);
-  let fieldListStart = -1;
   for (let index = 0; index < limit; index += 1) {
-    const line = lines[index].replace(/(?:\r?\n)$/, '');
-    if (isListLine(line)) {
-      if (listBlock) {
-        lastAnchor = index;
-      } else if (fieldListStart >= 0) {
-        lastAnchor = Math.max(lastAnchor, index);
-      }
+    const line = visible[index] ?? '';
+    if (valueOfFieldLine(line, UPDATED_FIELD_PATTERN) !== null) continue;
+    const block = fieldListBlock(visible, index);
+    if (block) {
+      lastAnchor = block.endIndex;
+      index = block.endIndex;
       continue;
     }
-    listBlock = false;
-    if (fieldAnchor.test(line) || /^[ \t]*<!--.*-->[ \t]*$/.test(line)) {
+    if (/^[ \t]*<!--.*-->[ \t]*$/.test(line)) {
       lastAnchor = index;
-      // 字段在 headerText 之外出现时它后面跟的列表属于正文，不能越过。
-      listBlock = index < headerLineCount && listBlockAt(index);
-      if (listBlock) fieldListStart = index;
+      continue;
     }
     if (heading < 0 && /^#[ \t]+.+$/.test(line)) heading = index;
   }
-  if (fieldListStart >= 0 && lastAnchor > fieldListStart) lastAnchor = fieldListStart;
   const insertionIndex = lastAnchor >= 0 ? lastAnchor + 1 : (heading >= 0 ? heading + 1 : 0);
   if (insertionIndex > 0 && !lines[insertionIndex - 1].endsWith('\n')) {
     lines[insertionIndex - 1] += eol;
@@ -369,51 +344,33 @@ function insertVisibleFields(lines, headerText, fields, eol, hadFinalNewline) {
   lines.splice(insertionIndex, 0, ...inserted);
 }
 function replaceBlockedField(lines, values, eol, hadFinalNewline) {
-  const fieldPattern = /^([ \t]*(?:\*\*)?Blocked[ \t]+by(?:\*\*)?[ \t]*[:：](?:\*\*)?)[ \t]*(.*?)(?:\r\n|\n|\r)?$/i;
-  const listPattern = /^[ \t]*[-*+][ \t]+/;
-  const index = lines.findIndex((line) => fieldPattern.test(line));
-  if (index < 0) return;
-  const original = lines[index];
-  const match = fieldPattern.exec(original);
-  const lineEnding = /\r\n$/.test(original) ? '\r\n' : (/\n$/.test(original) ? '\n' : eol);
-  // `Blocked by: 02` 这类行内写法（值非空且不是占位符）后面跟的列表属于正文，不能整体替换。
-  const replacementValue = match[2].replace(/\r\n|\n|\r$/, '');
-  const inlineField = replacementValue !== '' && !/^(?:—|–|-)$/.test(replacementValue);
-  // 空值字段的列表段里可能夹着更新日期时间行，它不属于 Blocked by，跳过时不能把列表截断。
-  const timestampPattern = new RegExp(`^[ \\t]*(?:\\*\\*)?(?:Updated|更新时间)(?:\\*\\*)?[ \\t]*[:：]`, 'i');
-  let end = index;
-  let lastList = index;
-  while (!inlineField && end + 1 < lines.length) {
-    const next = lines[end + 1];
-    if (listPattern.test(next)) {
-      lastList = end + 1;
-      end += 1;
-      continue;
-    }
-    if (timestampPattern.test(next)) {
-      end += 1;
-      continue;
-    }
-    break;
+  let block = null;
+  for (let cursor = 0; cursor < lines.length; cursor += 1) {
+    block = fieldListBlock(lines, cursor, BLOCKED_BY_FIELD_PATTERN);
+    if (block) break;
   }
-  end = lastList;
-  // 字段行本身的值跟着替换，原有的 `Updated` 行原样留在新列表之后。
-  const removed = lines.slice(index + 1, end + 1);
-  const keptTimestamp = removed.filter((line) => new RegExp(`^[ \\t]*(?:\\*\\*)?(?:Updated|更新时间)(?:\\*\\*)?[ \\t]*[:：]`, 'i').test(line));
+  if (!block) return;
+  const index = block.startIndex;
+  const original = lines[index];
+  const parsed = parseFieldLine(original, BLOCKED_BY_FIELD_PATTERN);
+  const lineEnding = /\r\n$/.test(original) ? '\r\n' : (/\n$/.test(original) ? '\n' : eol);
+  const end = block.endIndex;
+  // 字段行本身的值跟着替换，原本夹在字段与列表之间的其它字段或注释行原样留在新列表之后。
+  const keptGapLines = block.gapIndices.map((gapIndex) => lines[gapIndex]);
   const hadFinal = lines[end].endsWith('\n');
   const rows = blockedRows(values);
   if (rows.length > 1) {
-    const listEnding = hadFinal || keptTimestamp.length ? lineEnding : '';
+    const listEnding = hadFinal || keptGapLines.length ? lineEnding : '';
     lines.splice(
       index, end - index + 1,
-      `${match[1]}${lineEnding}`,
+      `${parsed.labelPrefix}${lineEnding}`,
       ...rows.slice(1, -1).map((row) => `${row}${lineEnding}`),
       `${rows[rows.length - 1]}${listEnding}`,
-      ...keptTimestamp,
+      ...keptGapLines,
     );
   } else {
-    const ending = hadFinal || keptTimestamp.length ? lineEnding : '';
-    lines.splice(index, end - index + 1, `${match[1]}${rows[0].slice('Blocked by:'.length)}${ending}`, ...keptTimestamp);
+    const ending = hadFinal || keptGapLines.length ? lineEnding : '';
+    lines.splice(index, end - index + 1, `${parsed.labelPrefix}${rows[0].slice('Blocked by:'.length)}${ending}`, ...keptGapLines);
   }
 }
 function checkedFieldString(value, field) {
@@ -810,8 +767,7 @@ async function patchIssue(root, args, now = () => new Date()) {
     // 时间行一律在字段替换前写入：已有就改写，没有就按锚点插到字段区末尾。
     const stamp = formatUpdatedValue(now());
     replaceHeaderField(lines, UPDATED_FIELD_PATTERN, stamp, before.eol);
-    // 插入位置按「不含时间行」的字段区算：列表型字段（`Blocked by:` 后跟列表）要整块越过，时间行不参与锚点判定。
-    const headerText = splitHeaderAndBody(lines.join('')).headerText.replace(new RegExp(`^[ \\t]*(?:\\*\\*)?${UPDATED_FIELD_PATTERN}(?:\\*\\*)?[ \\t]*[:：].*(?:\\r\\n|\\n|\\r)?`, 'gim'), '');
+    const { headerText } = splitHeaderAndBody(lines.join(''));
     if (explicitLabels) {
       const triageLabels = requestedLabels.filter((label) => TRIAGE.includes(normalized(label)));
       if (triageLabels.length > 1) {
@@ -892,7 +848,7 @@ async function patchIssue(root, args, now = () => new Date()) {
       updated = updatedLines.join('');
     }
     // 兜底：字段替换与评论追加都可能带走那一行（例如清空 Label 行时整行消失），结尾再确认一次。
-    const hasStamp = () => locateLine(updated.split(/(?<=\n)/), (line) => new RegExp(`^[ \\t]*(?:\\*\\*)?${UPDATED_FIELD_PATTERN}(?:\\*\\*)?[ \\t]*[:：]`, 'i').exec(line));
+    const hasStamp = () => locateLine(updated.split(/(?<=\n)/), (line) => valueOfFieldLine(line, UPDATED_FIELD_PATTERN) !== null);
     if (!hasStamp()) {
       updatedLines = updated.split(/(?<=\n)/);
       replaceHeaderField(updatedLines, UPDATED_FIELD_PATTERN, stamp, before.eol);

@@ -7,7 +7,7 @@ import test from 'node:test';
 import { PassThrough } from 'node:stream';
 import { createIssueTools } from '../tools.mjs';
 import { dispatchMessage, handleMessage, startStdioServer } from '../mcp-server.mjs';
-import { parseMattMarkdown } from '../markdown.mjs';
+import { fieldListBlock, parseMattMarkdown, valueOfFieldLine } from '../markdown.mjs';
 
 async function createWorkspace(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'matt-markdown-tools-'));
@@ -282,6 +282,91 @@ test('issue_patch keeps the Updated line outside a Blocked by list', async (t) =
   assert.match(text, /^Updated: 2026-11-22 12:00:00$/m);
   const after = await call(tools, 'get', { feature: 'blocked', kind: 'spec' }, root);
   assert.deepEqual(after.data.blockedBy, ['dep-a/spec.md', 'dep-b/spec.md'], text);
+});
+
+test('shared field-line and list-block judgements handle bold, colons, empty or inline values, sandwiched fields, and fenced code', async (t) => {
+  assert.equal(valueOfFieldLine('Status: open'), 'open');
+  assert.equal(valueOfFieldLine('**Status:** ready-for-agent'), 'ready-for-agent');
+  assert.equal(valueOfFieldLine('**Status**: ready-for-agent'), 'ready-for-agent');
+  assert.equal(valueOfFieldLine('状态：open'), 'open');
+  assert.equal(valueOfFieldLine('**状态：** ready-for-agent'), 'ready-for-agent');
+  assert.equal(valueOfFieldLine('更新时间：2026-11-29 12:05:00'), '2026-11-29 12:05:00');
+  assert.equal(valueOfFieldLine('Blocked by:'), '');
+  assert.equal(valueOfFieldLine('**Blocked by:**   '), '');
+  assert.equal(valueOfFieldLine('Status: '), '');
+  assert.equal(valueOfFieldLine('**要构建什么：** 这是正文段落，不是字段行'), null);
+  assert.equal(valueOfFieldLine('<!-- DSH-STATUS: open -->'), null);
+
+  const inlineLines = ['Blocked by: 02', '- `dep-a/spec.md`'];
+  assert.deepEqual(fieldListBlock(inlineLines, 0), {
+    value: '02',
+    inline: true,
+    startIndex: 0,
+    endIndex: 0,
+    items: [],
+    gapIndices: [],
+  });
+
+  const placeholderLines = ['Blocked by: —', '- `dep-a/spec.md`'];
+  assert.deepEqual(fieldListBlock(placeholderLines, 0), {
+    value: '—',
+    inline: false,
+    startIndex: 0,
+    endIndex: 1,
+    items: ['dep-a/spec.md'],
+    gapIndices: [],
+  });
+
+  const sandwichedLines = [
+    '**Blocked by:**',
+    'Updated: 2026-11-29 12:05:00',
+    '**状态：** ready-for-agent',
+    '- `dep-a/spec.md`',
+    '- `dep-b/spec.md`',
+    'Updated: 2026-11-30 00:00:00',
+    '- Body list item that must not be annexed',
+  ];
+  assert.deepEqual(fieldListBlock(sandwichedLines, 0), {
+    value: '',
+    inline: false,
+    startIndex: 0,
+    endIndex: 4,
+    items: ['dep-a/spec.md', 'dep-b/spec.md'],
+    gapIndices: [1, 2],
+  });
+
+  const fencedLines = [
+    '# 01: Ticket',
+    '```markdown',
+    'Status: open',
+    'Blocked by:',
+    '- `fake/spec.md`',
+    '```',
+  ];
+  assert.equal(fieldListBlock(fencedLines, 2), null);
+  assert.equal(fieldListBlock(fencedLines, 3), null);
+
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'dep-a', 'spec.md', '# Dep A\n\nStatus: open\n\nBody.\n');
+  await put(root, 'dep-b', 'spec.md', '# Dep B\n\nStatus: open\n\nBody.\n');
+  const specPath = await put(
+    root,
+    'sandwiched-patch',
+    'spec.md',
+    '# Sandwiched spec\n\n**Blocked by:**\n**状态：** open\n- `dep-a/spec.md`\n\nDescription.\n',
+  );
+  const before = await call(tools, 'get', { feature: 'sandwiched-patch', kind: 'spec' }, root);
+  const patched = await call(tools, 'patch', {
+    feature: 'sandwiched-patch',
+    kind: 'spec',
+    expectedDigest: before.data.digest,
+    blockedBy: ['dep-b/spec.md'],
+  }, root);
+  assert.equal(patched.status, 'saved', JSON.stringify(patched));
+  const afterText = await readFile(specPath, 'utf8');
+  assert.match(afterText, /^\*\*状态：\*\* open$/m);
+  assert.match(afterText, /- `dep-b\/spec\.md`/);
 });
 
 test('patch preserves every unspecified byte for CRLF, LF, BOM, and missing-final-newline documents', async (t) => {
