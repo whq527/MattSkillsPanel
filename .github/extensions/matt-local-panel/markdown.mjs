@@ -15,6 +15,9 @@ const KNOWN_STATUSES = new Set([
   ...TRIAGE_LABELS, 'claimed', 'resolved', 'open', 'closed', 'done', 'in-progress', 'review',
 ]);
 const CATEGORIES = new Set(['bug', 'enhancement']);
+// Matt 本地 Markdown 的模板状态键有两种写法：`/to-spec` 与 `/to-tickets` 用中文 `状态`，
+// 手写票多用 `Status`；加粗、半角或全角冒号都算同一个字段。解析与写入都从这里取，避免两处各写一份。
+export const STATUS_FIELD_PATTERN = '(?:Status|状态)';
 
 export function normalized(value) {
   return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
@@ -325,7 +328,7 @@ export function parseMattMarkdown({
     addFinding('Type 字段与 DSH-ISSUE-KIND 标记冲突。', true);
   }
   // 缺 Type 时只看可见 Status 行取状态线索（ADR 0003：可见 Status 行是状态的唯一权威来源）。
-  const visibleStatusForType = visibleValues(outside, 'Status')[0] || '';
+  const visibleStatusForType = visibleValues(outside, STATUS_FIELD_PATTERN)[0] || '';
   // 显式 Type 永远最高优先；缺 Type 时按归属定：spec → task，map → 决策票（PARENT_TICKET_TYPE）。
   // 状态只在这两者都缺时兜底，口径统一在 inferTaskFromStatus 里。
   const explicitType = conflictingTypeValues ? '' : (fieldType || markedTicketType);
@@ -368,7 +371,7 @@ export function parseMattMarkdown({
     addFinding('规格或探索地图文件中出现票据 Type 字段。', true);
   }
 
-  const visibleStatusValues = visibleValues(outside, 'Status');
+  const visibleStatusValues = visibleValues(outside, STATUS_FIELD_PATTERN);
   const metadataStatusValues = metadataValues(raw, 'DSH-STATUS');
   if (visibleStatusValues.length > 1) addFinding('文件含有重复的 Status 字段。', true);
   if (metadataStatusValues.length > 1) addFinding('文件头含有重复的 DSH-STATUS 元数据。', true);

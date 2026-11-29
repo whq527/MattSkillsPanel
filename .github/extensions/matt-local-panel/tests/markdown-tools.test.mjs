@@ -506,6 +506,25 @@ test('create is idempotent by ticket type and normalized title; list returns sum
   assert.equal(Object.hasOwn(listed.data.items[0], 'markdown'), false);
 });
 
+test('patching a Chinese-keyed status rewrites that same row instead of inserting a second Status', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'zh-status', 'spec.md', '# Chinese status spec\n\nStatus: open\n\nSpec body.\n');
+  const original = '# 01: Chinese status ticket\n\nType: task\n\n**状态：** ready-for-agent\n\nBody.\n';
+  const filePath = await put(root, 'zh-status', 'issues/01-chinese-status.md', original);
+  const read = await call(tools, 'get', { feature: 'zh-status', kind: 'ticket', number: 1 }, root);
+  assert.equal(read.data.status, 'ready-for-agent');
+  assert.equal(read.data.statusSource, 'Status 字段');
+
+  const result = await call(tools, 'patch', {
+    feature: 'zh-status', kind: 'ticket', number: 1, expectedDigest: hash(original), status: 'review',
+  }, root);
+  assert.equal(result.status, 'saved', JSON.stringify(result));
+  const updated = await readFile(filePath, 'utf8');
+  assert.match(updated, /^\*\*状态：\*\* review$/m);
+  assert.equal((updated.match(/Status/i) || []).length, 1, updated);
+});
+
 test('comments append under Comments without changing existing discussion and use the exact heading format', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();

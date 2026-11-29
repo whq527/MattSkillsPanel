@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { blockedValues, parentKindForType, parseMattMarkdown, parseTicketNumber, normalized, resolveTicketParentKind, unownedReasonFor } from './markdown.mjs';
+import { STATUS_FIELD_PATTERN, blockedValues, parentKindForType, parseMattMarkdown, parseTicketNumber, normalized, resolveTicketParentKind, unownedReasonFor } from './markdown.mjs';
 import { appendComment, atomicWrite, locateLine, readDocument, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
 import { ensureDirectoryWithin, isWithin, MAX_MARKDOWN_BYTES, validateWorkspaceRoot } from './workspace.mjs';
 import { scanWorkspace } from './server.mjs';
@@ -293,7 +293,7 @@ function metadataFieldExists(lines, name) {
 function patchFieldLocations(lines) {
   return {
     title: { visible: !!locateLine(lines, (line) => /^#[ \t]+.+$/.exec(line)), metadata: metadataFieldExists(lines, 'DSH-TITLE') },
-    status: { visible: visibleFieldExists(lines, 'Status'), metadata: metadataFieldExists(lines, 'DSH-STATUS') },
+    status: { visible: visibleFieldExists(lines, STATUS_FIELD_PATTERN), metadata: metadataFieldExists(lines, 'DSH-STATUS') },
     assignee: { visible: visibleFieldExists(lines, 'Assignees?'), metadata: metadataFieldExists(lines, 'DSH-ASSIGNEES') },
     labels: { visible: visibleFieldExists(lines, 'Labels?'), metadata: metadataFieldExists(lines, 'DSH-LABELS') },
     blockedBy: { visible: visibleFieldExists(lines, 'Blocked\\s+by'), metadata: metadataFieldExists(lines, 'DSH-BLOCKED-BY') },
@@ -302,7 +302,7 @@ function patchFieldLocations(lines) {
 function insertVisibleFields(lines, headerText, fields, eol, hadFinalNewline) {
   if (!fields.length) return;
   const headerLines = headerText ? headerText.split(/(?<=\n)/) : [];
-  const fieldAnchor = /^[ \t]*(?:\*\*)?(?:Type|Category|Status|Labels?|Assignees?|Blocked[ \t]+by|Resolved|Close[ \t]+reason)(?:\*\*)?[ \t]*[:：]/i;
+  const fieldAnchor = new RegExp(`^[ \\t]*(?:\\*\\*)?(?:Type|Category|${STATUS_FIELD_PATTERN}|Labels?|Assignees?|Blocked[ \\t]+by|Resolved|Close[ \\t]+reason)(?:\\*\\*)?[ \\t]*[:：]`, 'i');
   let lastAnchor = -1;
   let heading = -1;
   const limit = Math.min(lines.length, headerLines.length);
@@ -599,7 +599,7 @@ async function getIssue(root, args) {
   const parsed = await parseRecord(root, { feature, kind, relativePath, markdown: doc.text, number, entries });
   return receipt('saved', '已读取 Markdown 对象。', {
     relativePath, kind: parsed.kind, ticketType: parsed.ticketType ?? null, ticketTypeSource: parsed.ticketTypeSource, category: parsed.category, title: parsed.title,
-    status: parsed.status, assignee: parsed.assignee, labels: parsed.labels, blockedBy: parsed.blockedBy,
+    status: parsed.status, statusSource: parsed.statusSource, assignee: parsed.assignee, labels: parsed.labels, blockedBy: parsed.blockedBy,
     recognition: parsed.recognition, ownershipConfirmed: parsed.ownershipConfirmed, findings: parsed.findings,
     markdown: doc.text, body: splitHeaderAndBody(doc.text).bodyText, digest: digest(doc.text),
   });
@@ -733,7 +733,7 @@ async function patchIssue(root, args, now) {
       if (fieldLocations.title.metadata) replaceMetadataField(updatedLines, 'DSH-TITLE', expected.title);
     }
     if (Object.hasOwn(expected, 'status')) {
-      if (fieldLocations.status.visible) replaceVisibleField(updatedLines, 'Status', expected.status);
+      if (fieldLocations.status.visible) replaceVisibleField(updatedLines, STATUS_FIELD_PATTERN, expected.status);
       if (fieldLocations.status.metadata) replaceMetadataField(updatedLines, 'DSH-STATUS', expected.status);
     }
     if (Object.hasOwn(expected, 'assignee')) {

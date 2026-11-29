@@ -256,6 +256,57 @@ test('missing Type tickets resolve the same way in scan and read, with or withou
   }
 });
 
+// `/to-spec` 的票据模板写 `**状态：**`（中文键 + 加粗，中文全角冒号），`/to-tickets` 的本地票据模板
+// 同样用中文状态键且不写 Type。解析器的字段名必须覆盖这些写法，否则状态退化成 triage 标签、识别降级。
+// 缺 Type 时的归属与推断走 25/26 的口径：目录只剩 spec.md 一种容器时按目录定。
+test('templates from to-spec and to-tickets parse status from the field and infer the Type', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'skill-format');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Skill format spec\n');
+
+  const toSpecTicket = '# 01: Spec ticket\n\n'
+    + '**状态：** ready-for-agent\n\n'
+    + '**Category：** enhancement\n\n'
+    + 'Implement the change.\n';
+  const toTicketsTicket = '# 02: Tickets ticket\n\n'
+    + '**要构建什么：** A ticket from the to-tickets template.\n\n'
+    + '**被谁阻塞：** 无（可以立刻开始）。\n\n'
+    + '**状态：** ready-for-agent\n\n'
+    + '- [ ] The ticket is recognized.\n';
+  await writeFile(path.join(issues, '01-spec-ticket.md'), toSpecTicket);
+  await writeFile(path.join(issues, '02-tickets-ticket.md'), toTicketsTicket);
+
+  const panel = await createPanel(t);
+  const snapshot = await (await selectRoot(panel, root)).json();
+  const specTicket = snapshot.tickets.find((item) => item.relativePath.endsWith('01-spec-ticket.md'));
+  const ticketsTicket = snapshot.tickets.find((item) => item.relativePath.endsWith('02-tickets-ticket.md'));
+
+  for (const [label, ticket] of [['to-spec', specTicket], ['to-tickets', ticketsTicket]]) {
+    assert.equal(ticket.status, 'ready-for-agent', label);
+    assert.equal(ticket.statusSource, 'Status 字段', label);
+    assert.equal(ticket.recognition, '已识别', label);
+    assert.equal(ticket.ticketType, 'task', label);
+    assert.equal(ticket.ticketTypeSource, 'inferred', label);
+    assert.equal(ticket.parentKind, 'spec', label);
+  }
+
+  for (const ticket of [specTicket, ticketsTicket]) {
+    const preview = await (await readObject(panel, ticket.id)).json();
+    assert.equal(preview.object.status, 'ready-for-agent');
+    assert.equal(preview.object.statusSource, 'Status 字段');
+    assert.deepEqual(preview.object.findings, ticket.findings);
+  }
+});
+
+test('Chinese and ASCII status keys share one duplicate-field rule', () => {
+  const markdown = '# 18: Example task\n\nType: task\n\nStatus: ready-for-agent\n状态: open\n';
+  const parsed = parseTicket(markdown);
+  assert.match(parsed.findings.join(' '), /文件含有重复的 Status 字段。/);
+  assert.equal(parsed.recognition, '格式冲突');
+});
+
 test('Blocked by accepts safe .scratch-relative paths and resolves cross-feature state', async (t) => {
   const root = await createWorkspace(t);
   const makeFeature = async (name, tickets) => {
