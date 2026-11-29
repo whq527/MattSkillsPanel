@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { STATUS_FIELD_PATTERN, blockedValues, parentKindForType, parseMattMarkdown, parseTicketNumber, normalized, resolveTicketParentKind, unownedReasonFor } from './markdown.mjs';
+import { STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, blockedValues, parentKindForType, parseMattMarkdown, parseTicketNumber, normalized, resolveTicketParentKind, unownedReasonFor } from './markdown.mjs';
 import { appendComment, atomicWrite, locateLine, readDocument, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
 import { ensureDirectoryWithin, isWithin, MAX_MARKDOWN_BYTES, validateWorkspaceRoot } from './workspace.mjs';
 import { scanWorkspace } from './server.mjs';
@@ -10,7 +10,7 @@ const KINDS = new Set(['spec', 'map', 'ticket']);
 const TICKET_TYPES = new Set(['research', 'prototype', 'grilling', 'task']);
 const TRIAGE = ['needs-triage', 'needs-info', 'ready-for-agent', 'ready-for-human', 'wontfix'];
 const FEATURE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const WRITE_FIELDS = ['title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'comment'];
+const WRITE_FIELDS = ['type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'comment'];
 const BLOCKED_BY_SCHEMA = {
   type: 'array',
   description: '票据可用同目录正整数票号；规格和实施任务票可用指向 .scratch 内 spec.md 或具体任务票的相对路径。',
@@ -71,6 +71,14 @@ function checkedStatus(value, kind, ticketType, defaultValue = null) {
   const allowed = statusChoices(kind, ticketType);
   if (!allowed.includes(candidate)) throw new Error(`该对象不允许状态 ${value}；允许值为 ${allowed.join('、')}。`);
   return candidate;
+}
+// Type 只有四个值，且只属于票据：写错的 Type 会把票推进「未知父级」，所以在这里一次挡住。
+function checkedTicketType(value, kind) {
+  if (kind !== 'ticket') throw new Error('只有票据可以写 type；规格与探索地图没有 Type 字段。');
+  if (typeof value !== 'string' || !TICKET_TYPE_VALUES.includes(value)) {
+    throw new Error(`type 必须是 ${TICKET_TYPE_VALUES.join(' / ')} 之一。`);
+  }
+  return value;
 }
 function checkedLabels(value) {
   if (value === undefined) return [];
@@ -293,6 +301,7 @@ function metadataFieldExists(lines, name) {
 function patchFieldLocations(lines) {
   return {
     title: { visible: !!locateLine(lines, (line) => /^#[ \t]+.+$/.exec(line)), metadata: metadataFieldExists(lines, 'DSH-TITLE') },
+    type: { visible: visibleFieldExists(lines, TYPE_FIELD_PATTERN), metadata: metadataFieldExists(lines, 'DSH-ISSUE-KIND') },
     status: { visible: visibleFieldExists(lines, STATUS_FIELD_PATTERN), metadata: metadataFieldExists(lines, 'DSH-STATUS') },
     assignee: { visible: visibleFieldExists(lines, 'Assignees?'), metadata: metadataFieldExists(lines, 'DSH-ASSIGNEES') },
     labels: { visible: visibleFieldExists(lines, 'Labels?'), metadata: metadataFieldExists(lines, 'DSH-LABELS') },
@@ -302,7 +311,7 @@ function patchFieldLocations(lines) {
 function insertVisibleFields(lines, headerText, fields, eol, hadFinalNewline) {
   if (!fields.length) return;
   const headerLines = headerText ? headerText.split(/(?<=\n)/) : [];
-  const fieldAnchor = new RegExp(`^[ \\t]*(?:\\*\\*)?(?:Type|Category|${STATUS_FIELD_PATTERN}|Labels?|Assignees?|Blocked[ \\t]+by|Resolved|Close[ \\t]+reason)(?:\\*\\*)?[ \\t]*[:：]`, 'i');
+  const fieldAnchor = new RegExp(`^[ \\t]*(?:\\*\\*)?(?:${TYPE_FIELD_PATTERN}|Category|${STATUS_FIELD_PATTERN}|Labels?|Assignees?|Blocked[ \\t]+by|Resolved|Close[ \\t]+reason)(?:\\*\\*)?[ \\t]*[:：]`, 'i');
   let lastAnchor = -1;
   let heading = -1;
   const limit = Math.min(lines.length, headerLines.length);
@@ -631,7 +640,7 @@ async function listIssues(root, args) {
 }
 
 async function patchIssue(root, args, now) {
-  assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'bodyDigest', 'comment']);
+  assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'bodyDigest', 'comment']);
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
   const changedFields = WRITE_FIELDS.filter((field) => Object.hasOwn(args, field));
@@ -668,12 +677,17 @@ async function patchIssue(root, args, now) {
     if (Object.hasOwn(args, 'status') && kind === 'ticket' && parsed.typeIssue) {
       return receipt('rejected', '票据 Type 无法确定，不能安全写入 Status。', { typeIssue: parsed.typeIssue, findings: parsed.findings });
     }
+    if (Object.hasOwn(args, 'type') && parsed.typeIssue === 'conflict') {
+      return receipt('rejected', '文件含有互相冲突的 Type 字段，无法确认该改写哪一行。', { typeIssue: parsed.typeIssue, findings: parsed.findings });
+    }
     const expected = {};
+    const effectiveType = Object.hasOwn(args, 'type') ? args.type : parsed.ticketType;
+    if (Object.hasOwn(args, 'type')) expected.type = checkedTicketType(args.type, kind);
     if (Object.hasOwn(args, 'title')) expected.title = checkedFieldString(args.title, 'title');
-    if (Object.hasOwn(args, 'status')) expected.status = checkedStatus(args.status, kind, parsed.ticketType);
+    if (Object.hasOwn(args, 'status')) expected.status = checkedStatus(args.status, kind, effectiveType);
     if (Object.hasOwn(args, 'assignee')) expected.assignee = checkedFieldString(args.assignee, 'assignee');
     if (Object.hasOwn(args, 'labels')) expected.labels = checkedLabels(args.labels);
-    if (Object.hasOwn(args, 'blockedBy')) expected.blockedBy = checkedBlockedBy(args.blockedBy, kind, parsed.ticketType);
+    if (Object.hasOwn(args, 'blockedBy')) expected.blockedBy = checkedBlockedBy(args.blockedBy, kind, effectiveType);
     if (Object.hasOwn(args, 'body')) expected.body = args.body;
     if (Object.hasOwn(args, 'comment')) expected.comment = safeComment(args.comment);
     const explicitLabels = Object.hasOwn(expected, 'labels');
@@ -708,12 +722,14 @@ async function patchIssue(root, args, now) {
     }
     const insertionRows = [];
     const rowFormat = {
+      type: () => `Type: ${expected.type}`,
       status: () => `Status: ${expected.status}`,
       labels: () => `Label: ${expected.labels.join(', ')}`,
       blockedBy: () => 'Blocked by: —',
       assignee: () => `Assignees: ${expected.assignee}`,
     };
-    for (const field of ['status', 'labels', 'blockedBy', 'assignee']) {
+    // Type 排在最前：插入位置按锚点顺序走，它因此紧跟在标题之后、其它字段之前。
+    for (const field of ['type', 'status', 'labels', 'blockedBy', 'assignee']) {
       if (Object.hasOwn(expected, field) && !fieldLocations[field].visible && !fieldLocations[field].metadata) {
         insertionRows.push(rowFormat[field]());
       }
@@ -727,6 +743,11 @@ async function patchIssue(root, args, now) {
       if (failure) return receipt('rejected', failure.message, failure.data);
     }
     let updatedLines = lines;
+    if (Object.hasOwn(expected, 'type')) {
+      if (fieldLocations.type.visible) replaceVisibleField(updatedLines, TYPE_FIELD_PATTERN, expected.type);
+      // DSH-ISSUE-KIND 也承载票据 Type；显式 Type 赢，但标记留着会继续报冲突，所以两处都改写。
+      if (fieldLocations.type.metadata) replaceMetadataField(updatedLines, 'DSH-ISSUE-KIND', expected.type);
+    }
     if (Object.hasOwn(expected, 'title')) {
       if (fieldLocations.title.visible) replaceHeading(updatedLines, expected.title);
       else if (!fieldLocations.title.metadata) updatedLines.splice(0, 0, `# ${expected.title}${before.eol}`, before.eol);
@@ -776,7 +797,12 @@ async function patchIssue(root, args, now) {
     const reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: after.text, number, entries });
     const mismatches = [];
     if (after.text !== updated || after.bom !== before.bom) mismatches.push('markdown');
+    // Type 改了就必须重新看归属：父文件可能缺、也可能与新 Type 对不上，这属于真实的写入后果，不算读回不符。
+    const ownershipAfterType = Object.hasOwn(expected, 'type')
+      ? { parentKind: reparsed.parentKind, ownershipConfirmed: reparsed.ownershipConfirmed, findings: reparsed.findings }
+      : null;
     if (Object.hasOwn(expected, 'title') && reparsed.title !== expected.title) mismatches.push('title');
+    if (Object.hasOwn(expected, 'type') && reparsed.ticketType !== expected.type) mismatches.push('type');
     if (Object.hasOwn(expected, 'status') && normalized(reparsed.status) !== normalized(expected.status)) mismatches.push('status');
     if (Object.hasOwn(expected, 'assignee') && normalized(reparsed.assignee) !== normalized(expected.assignee || '未记录')) mismatches.push('assignee');
     if (Object.hasOwn(expected, 'labels') && reparsed.labels.map(normalized).sort().join('|') !== expected.labels.map(normalized).sort().join('|')) mismatches.push('labels');
@@ -786,7 +812,9 @@ async function patchIssue(root, args, now) {
     const data = {
       relativePath, digest: afterDigest,
       ...(statusLabelChanges ? { labelChanges: statusLabelChanges } : {}),
+      ...(ownershipAfterType ? { ownership: ownershipAfterType } : {}),
       fields: {
+        ...(Object.hasOwn(expected, 'type') ? { type: reparsed.ticketType } : {}),
         ...(Object.hasOwn(expected, 'title') ? { title: reparsed.title } : {}),
         ...(Object.hasOwn(expected, 'status') ? { status: reparsed.status } : {}),
         ...(Object.hasOwn(expected, 'assignee') ? { assignee: reparsed.assignee } : {}),
@@ -838,6 +866,7 @@ const schemas = {
       root: { type: 'string', description: '工作区根的本地绝对路径；省略时使用 MCP server 进程的当前目录。' },
       feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] },
       number: { type: 'integer', minimum: 1 }, expectedDigest: { type: 'string', minLength: 1 },
+      type: { type: 'string', enum: [...TICKET_TYPE_VALUES] },
       title: { type: 'string' }, status: { type: 'string' }, assignee: { type: 'string' },
       labels: { type: 'array', items: { type: 'string' } },
       blockedBy: BLOCKED_BY_SCHEMA,

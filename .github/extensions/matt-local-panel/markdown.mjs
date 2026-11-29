@@ -18,6 +18,9 @@ const CATEGORIES = new Set(['bug', 'enhancement']);
 // Matt 本地 Markdown 的模板状态键有两种写法：`/to-spec` 与 `/to-tickets` 用中文 `状态`，
 // 手写票多用 `Status`；加粗、半角或全角冒号都算同一个字段。解析与写入都从这里取，避免两处各写一份。
 export const STATUS_FIELD_PATTERN = '(?:Status|状态)';
+// Type 键同样有两种写法，写入侧用它找行、改写或插入，与读取侧的 `(?:Type|类型)` 保持同一张表。
+export const TYPE_FIELD_PATTERN = '(?:Type|类型)';
+export const TICKET_TYPE_VALUES = Object.freeze([...TICKET_TYPES]);
 
 export function normalized(value) {
   return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');

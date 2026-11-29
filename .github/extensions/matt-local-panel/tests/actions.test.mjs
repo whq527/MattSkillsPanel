@@ -338,8 +338,9 @@ test('the unconfirmed-ownership triage prompt asks for the Type and the spec or 
   assert.match(result.text, /map\.md/);
   // 已确认的线索要写进提示词，免得代理从头再查一遍。
   assert.match(result.text, /缺少可识别的 Type，无法确定归属父对象。/);
-  // 工具契约里没有写 Type 的参数，不能要求代理手写票文件。
-  assert.match(result.text, /matt-issue_patch.*没有写 `Type` 的参数/);
+  // 分诊结论要靠工具写回：带上 type 参数，并核对写回后的归属。
+  assert.match(result.text, /matt-issue_patch[^\n]*`type`/);
+  assert.match(result.text, /ownership/);
   assert.doesNotMatch(result.text, /（解析器没有给出额外线索）/);
 });
 

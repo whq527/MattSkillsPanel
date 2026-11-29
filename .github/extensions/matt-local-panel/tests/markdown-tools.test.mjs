@@ -525,6 +525,82 @@ test('patching a Chinese-keyed status rewrites that same row instead of insertin
   assert.equal((updated.match(/Status/i) || []).length, 1, updated);
 });
 
+test('patch can write the ticket Type and the ownership follows the new Type', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'retype', 'spec.md', '# Re-type spec\n\nStatus: open\n\nSpec body.\n');
+  await put(root, 'retype', 'map.md', '# Re-type map\n\nStatus: open\n\nMap body.\n');
+  const original = '# 01: Re-type me\n\nStatus: ready-for-agent\n\nBody.\n';
+  const filePath = await put(root, 'retype', 'issues/01-retype.md', original);
+
+  const before = await call(tools, 'get', { feature: 'retype', kind: 'ticket', number: 1 }, root);
+  assert.equal(before.data.ticketType, null);
+  assert.equal(before.data.ownershipConfirmed, false);
+
+  const saved = await call(tools, 'patch', {
+    feature: 'retype', kind: 'ticket', number: 1, expectedDigest: hash(original), type: 'research',
+  }, root);
+  assert.equal(saved.status, 'saved', JSON.stringify(saved));
+  const updated = await readFile(filePath, 'utf8');
+  assert.match(updated, /^Type: research$/m);
+  assert.equal((updated.match(/^Type[:：]/gm) || []).length, 1, updated);
+
+  const after = await call(tools, 'get', { feature: 'retype', kind: 'ticket', number: 1 }, root);
+  assert.equal(after.data.ticketType, 'research');
+  assert.equal(after.data.ticketTypeSource, 'visible');
+  assert.equal(after.data.ownershipConfirmed, true);
+  assert.deepEqual(after.data.findings, []);
+});
+
+test('patch rewrites an existing Type row, keeping its bold and full-width colon style', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'retype-style', 'spec.md', '# Style spec\n\nStatus: open\n\nSpec body.\n');
+  const original = '# 01: Style\n\n**类型：** task\n\nBody.\n';
+  const filePath = await put(root, 'retype-style', 'issues/01-style.md', original);
+  const saved = await call(tools, 'patch', {
+    feature: 'retype-style', kind: 'ticket', number: 1, expectedDigest: hash(original), type: 'grilling',
+  }, root);
+  assert.equal(saved.status, 'saved', JSON.stringify(saved));
+  const updated = await readFile(filePath, 'utf8');
+  assert.match(updated, /^\*\*类型：\*\* grilling$/m);
+  assert.equal((updated.match(/Type|类型/gi) || []).length, 1, updated);
+});
+
+test('patch rejects an invalid or non-ticket Type without touching the file', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'retype-bad', 'spec.md', '# Bad spec\n\nStatus: open\n\nSpec body.\n');
+  const original = '# 01: Bad\n\nType: task\n\nBody.\n';
+  const filePath = await put(root, 'retype-bad', 'issues/01-bad.md', original);
+  for (const type of ['incident', 'Task', '', 3]) {
+    const rejected = await call(tools, 'patch', { feature: 'retype-bad', kind: 'ticket', number: 1, expectedDigest: hash(original), type }, root);
+    assert.equal(rejected.status, 'rejected', JSON.stringify(type));
+    assert.match(rejected.message, /type/);
+    assert.equal((await readFile(filePath)).toString('utf8'), original);
+  }
+  const specBefore = '# Bad spec\n\nStatus: open\n\nSpec body.\n';
+  const specPath = path.join(root, '.scratch', 'retype-bad', 'spec.md');
+  assert.equal((await readFile(specPath)).toString('utf8'), specBefore);
+  const specRejected = await call(tools, 'patch', { feature: 'retype-bad', kind: 'spec', expectedDigest: hash(specBefore), type: 'task' }, root);
+  assert.equal(specRejected.status, 'rejected');
+  assert.match(specRejected.message, /type/);
+  assert.equal((await readFile(specPath)).toString('utf8'), specBefore);
+});
+
+test('patch refuses to write a Type over conflicting Type rows', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'retype-conflict', 'spec.md', '# Conflict spec\n\nStatus: open\n\nSpec body.\n');
+  const original = '# 01: Conflict\n\nType: task\nType: research\n\nBody.\n';
+  const filePath = await put(root, 'retype-conflict', 'issues/01-conflict.md', original);
+  const result = await call(tools, 'patch', {
+    feature: 'retype-conflict', kind: 'ticket', number: 1, expectedDigest: hash(original), type: 'task',
+  }, root);
+  assert.equal(result.status, 'rejected');
+  assert.equal((await readFile(filePath)).toString('utf8'), original);
+});
+
 test('comments append under Comments without changing existing discussion and use the exact heading format', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
