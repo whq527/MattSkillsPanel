@@ -1063,6 +1063,43 @@ test('serves the action modules the panel imports, and only same-origin', async 
   }
 });
 
+test('the sort chips live on their own row under the Label group and use the filter chip contract', async (t) => {
+  const panel = await createPanel(t);
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  // 排序渲染必须排在 Label 分组之后，才可能落在「Label 那一组的下一行」。
+  const filterStart = client.indexOf('function renderCardFilterControls(view)');
+  const filterBlock = client.slice(filterStart, client.indexOf('\nfunction syncSearchResetButton', filterStart));
+  assert.ok(filterBlock.indexOf("appendGroup('labels'") < filterBlock.indexOf('renderCardSortControls()'),
+    '排序胶囊渲染在 Label 分组之后');
+
+  const sortStart = client.indexOf('function renderCardSortControls()');
+  const sortBlock = client.slice(sortStart, client.indexOf('\nfunction renderCardFilterControls(view)', sortStart));
+  // 复用筛选胶囊的类与 aria-pressed 语义，键盘可达（原生 button）。
+  assert.match(client, /const cardChip = \(keyPrefix, key, value, label, selected\) => \{/);
+  assert.match(client, /makeElement\('button', `filter-chip\$\{keyPrefix === 'sort' \? ' sort-chip' : ''\}`, label\)/);
+  assert.match(client, /button\.setAttribute\('aria-pressed', String\(selected\)\)/);
+  assert.match(sortBlock, /CARD_SORT_BY_OPTIONS/);
+  assert.match(sortBlock, /CARD_SORT_DIRECTION_OPTIONS/);
+  const sortModule = await (await fetch(new URL('/group-order.mjs', panel.url))).text();
+  assert.match(sortModule, /\{ value: 'updated', label: '按更新' \}/);
+  assert.match(sortModule, /\{ value: 'number', label: '按编号' \}/);
+  assert.match(sortModule, /\{ value: 'desc', label: '倒序' \}/);
+  assert.match(sortModule, /\{ value: 'asc', label: '正序' \}/);
+  // 前端只按选项表画胶囊，不再自己维护一份取值字面量。
+  assert.doesNotMatch(client, /label: '按更新'/);
+  assert.doesNotMatch(client, /label: '倒序'/);
+
+  // 排序单独一行：分组带独立类名，样式上给它自己的行距。
+  assert.match(sortBlock, /rowClass: 'card-sort-group'/);
+  assert.match(styles, /\.card-sort-group \{[^}]*margin-top/);
+
+  // 点击与重置：切换走 cardSortOf，重新确认目录回到默认排序。
+  assert.match(client, /cardSort = cardSortOf\(\{ \.\.\.cardSort, \[sortGroup\]: sortValue \}\)/);
+  assert.match(client, /cardSort = \{ \.\.\.DEFAULT_CARD_SORT \};/);
+});
+
 test('the prompt-template editor exposes explicit save, cancel and preview controls', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();

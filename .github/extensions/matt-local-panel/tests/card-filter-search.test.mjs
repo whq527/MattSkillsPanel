@@ -13,7 +13,15 @@ function map(id, status, childIds, overrides = {}) {
 }
 
 function ticket(id, status, parentId, overrides = {}) {
-  return { id, kind: 'ticket', ticketType: 'task', status, parentId, labels: [], ...overrides };
+  const number = /(\d+)$/.exec(id)?.[1];
+  return {
+    id, kind: 'ticket', ticketType: 'task', status, parentId, labels: [],
+    ticketNumber: number ? number.padStart(2, '0') : undefined,
+    featureName: 'demo',
+    relativePath: `.scratch/demo/issues/-.md`,
+    updatedAt: 0,
+    ...overrides,
+  };
 }
 
 function snapshotOf(parents, tickets, unowned) {
@@ -124,7 +132,8 @@ test('blocked view still searches only inside its own visible set', () => {
   const snapshot = snapshotOf([parent], [target, blocker]);
 
   // 被阻塞视图的可见集合就是它的候选集合：文本筛选在该集合内再收窄一层。
-  assert.deepEqual(ids(deriveCardFilterView(snapshot, { status: 'blocked', text: '检索' })), ['target', 'blocker']);
+  // 默认排序是「更新 · 倒序」，这里两端 updatedAt 相同，于是按子票兜底顺序（票号 01 在 07 之前）。
+  assert.deepEqual(ids(deriveCardFilterView(snapshot, { status: 'blocked', text: '检索' })), ['blocker', 'target']);
   assert.deepEqual(ids(deriveCardFilterView(snapshot, { status: 'blocked', text: '7' })), ['target']);
 });
 

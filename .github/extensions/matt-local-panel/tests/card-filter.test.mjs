@@ -3,12 +3,85 @@ import test from 'node:test';
 import { deriveCardFilterView } from '../card-filter.mjs';
 
 function parent(id, kind, status, childIds, labels = [], overrides = {}) {
-  return { id, kind, status, title: `${id} title`, typeLabel: kind, childIds, labels, updatedAt: 1, ...overrides };
+  const featureName = id;
+  return {
+    id,
+    kind,
+    status,
+    title: `${id} title`,
+    typeLabel: kind,
+    childIds,
+    labels,
+    featureName,
+    relativePath: `.scratch/${featureName}/spec.md`,
+    updatedAt: 1,
+    ...overrides,
+  };
 }
 
 function ticket(id, ticketType, status, parentId = null, labels = [], overrides = {}) {
-  return { id, kind: 'ticket', ticketType, status, parentId, labels, ...overrides };
+  const number = /(\d+)$/.exec(id)?.[1];
+  return {
+    id,
+    kind: 'ticket',
+    ticketType,
+    status,
+    parentId,
+    labels,
+    ticketNumber: number ? number.padStart(2, '0') : undefined,
+    relativePath: `.scratch/${parentId || 'demo'}/issues/${number || id}-${id}.md`,
+    updatedAt: 1,
+    ...overrides,
+  };
 }
+
+test('groups and children follow the requested sort inside a filtered view', () => {
+  // 父级时间由票 34 取自身与子票最大值，因此这里按「父级 = 其子票最新」构造，与真实快照一致。
+  const older = parent('zeta', 'spec', 'open', ['t1', 't2'], [], { updatedAt: 500 });
+  const newer = parent('alpha', 'spec', 'open', ['t3'], [], { updatedAt: 900 });
+  const tickets = [
+    ticket('t1', 'task', 'open', 'zeta', [], { updatedAt: 300 }),
+    ticket('t2', 'task', 'open', 'zeta', [], { updatedAt: 500 }),
+    ticket('t3', 'task', 'open', 'alpha', [], { updatedAt: 900 }),
+    ticket('u1', 'task', 'open', null, [], { updatedAt: 700 }),
+    ticket('u2', 'task', 'open', null, [], { updatedAt: 200 }),
+  ];
+  const snapshot = { parents: [older, newer], tickets, unowned: tickets.slice(3) };
+
+  const byUpdate = deriveCardFilterView(snapshot, { status: 'all', sort: { by: 'updated', direction: 'desc' } });
+  assert.deepEqual(byUpdate.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
+    ['alpha', ['t3']],
+    ['zeta', ['t2', 't1']],
+  ]);
+  assert.deepEqual(byUpdate.unowned.map(({ id }) => id), ['u1', 'u2']);
+
+  const byNumber = deriveCardFilterView(snapshot, { status: 'all', sort: { by: 'number', direction: 'asc' } });
+  assert.deepEqual(byNumber.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
+    ['alpha', ['t3']],
+    ['zeta', ['t1', 't2']],
+  ]);
+  assert.deepEqual(byNumber.unowned.map(({ id }) => id), ['u1', 'u2']);
+
+  // 按编号时父级按目录名（featureName）文本排：alpha 在 zeta 之前，与更新时间无关。
+  const byNumberDesc = deriveCardFilterView(snapshot, { status: 'all', sort: { by: 'number', direction: 'desc' } });
+  assert.deepEqual(byNumberDesc.groups.map(({ parent: item }) => item.id), ['zeta', 'alpha']);
+  // 排序只改渲染顺序：可见集合与计数与默认口径逐项相同。
+  const plain = deriveCardFilterView(snapshot, { status: 'all' });
+  assert.equal(byNumber.visibleCount, plain.visibleCount);
+  assert.equal(byNumber.totalCount, plain.totalCount);
+  assert.deepEqual([...byNumber.typeOptions].map(({ value }) => value), [...plain.typeOptions].map(({ value }) => value));
+});
+
+test('an unrecognized sort falls back to newest update first', () => {
+  const a = parent('alpha', 'spec', 'open', ['t1'], [], { updatedAt: 100 });
+  const b = parent('beta', 'spec', 'open', ['t2'], [], { updatedAt: 500 });
+  const tickets = [
+    ticket('t1', 'task', 'open', 'alpha', [], { updatedAt: 100 }),
+    ticket('t2', 'task', 'open', 'beta', [], { updatedAt: 500 }),
+  ];
+  const view = deriveCardFilterView({ parents: [a, b], tickets, unowned: [] }, { status: 'all', sort: { by: 'nope' } });
+  assert.deepEqual(view.groups.map(({ parent: item }) => item.id), ['beta', 'alpha']);
+});
 
 test('unfinished view filters terminal cards by type and keeps unknown states and matching child groups', () => {
   const spec = parent('spec', 'spec', 'open', ['task-done', 'task-open']);
@@ -172,12 +245,13 @@ test('blocked view includes only matching blocked tickets and their direct unfin
     labels: ['bug'],
   });
 
+  // 默认「更新 · 倒序」；这几张票的 updatedAt 相同，于是按子票兜底顺序：先比数值票号再比路径。
   assert.deepEqual(view.groups.map(({ parent: item, showParent, children }) => ({
     id: item.id,
     showParent,
     childIds: children.map(({ id }) => id),
   })), [
-    { id: 'spec', showParent: false, childIds: ['target', 'blocker'] },
+    { id: 'spec', showParent: false, childIds: ['blocker', 'target'] },
   ]);
   assert.deepEqual(view.unowned, []);
   assert.equal(view.visibleCount, 2);

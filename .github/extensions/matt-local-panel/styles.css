@@ -642,6 +642,9 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
 .body-search-switch { min-height: 22px; padding: 0 8px; font-size: .7rem; }
 .list-scroll > .object-list { padding-top: 10px; }
 .card-filter-group { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+/* 排序胶囊单独占一行（Label 那一组之后），与筛选胶囊同一套视觉与交互。 */
+.card-sort-group { margin-top: 2px; }
+.card-sort-group .filter-chip { min-width: 46px; }
 .filter-group-label { flex: none; min-width: 46px; color: var(--muted); font-size: .75rem; }
 .filter-chip {
   min-height: 32px;

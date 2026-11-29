@@ -8,6 +8,9 @@ import {
 } from './card-search-state.mjs';
 import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.mjs';
 import { splitSearchTerms } from './card-search.mjs';
+import {
+  CARD_SORT_BY_OPTIONS, CARD_SORT_DIRECTION_OPTIONS, DEFAULT_CARD_SORT, cardSortOf, sortNote,
+} from './group-order.mjs';
 import { previewRetained, primarySearchHitId } from './card-search-keyboard.mjs';
 import { splitTextByTerms } from './markdown-highlight.mjs';
 import {
@@ -133,6 +136,8 @@ const FONT_SIZE_PREFERENCES = [
 ];
 let snapshot = null;
 let cardFilters = { status: 'unfinished', types: [], labels: [] };
+// 排序选择随刷新保留；重新打开面板、手动确认目录、切换工作区时回到默认（更新 · 倒序）。
+let cardSort = { ...DEFAULT_CARD_SORT };
 // 检索词与模式随刷新保留，寿命与折叠状态一致；重新打开面板、手动确认目录、切换工作区时清空回到筛选。
 let cardSearch = { text: '', mode: 'filter' };
 // 正文检索的命中与在途请求序号；命中标记由 bodyHitHits 决定是否展示。
@@ -1009,55 +1014,85 @@ function renderErrors() {
   }
 }
 
-function filterChip(group, value, label, selected, clear = false) {
-  const button = makeElement('button', 'filter-chip', label);
+// 筛选与排序胶囊只差 dataset 前缀：一处生成，两处共用外观、aria-pressed 与键盘可达性。
+const cardChip = (keyPrefix, key, value, label, selected) => {
+  const button = makeElement('button', `filter-chip${keyPrefix === 'sort' ? ' sort-chip' : ''}`, label);
   button.type = 'button';
-  button.dataset.filterGroup = group;
-  button.dataset.filterValue = value;
-  if (clear) button.dataset.filterClear = 'true';
+  button.dataset[`${keyPrefix}Group`] = key;
+  button.dataset[`${keyPrefix}Value`] = value;
   button.setAttribute('aria-pressed', String(selected));
   return button;
+};
+
+// 在容器里追加一组胶囊，并把焦点还给用户原来停在的那颗（面板会重建节点）。
+// label 只给视觉标签，roleLabel 才是读屏念出的组名；两者分开避免「排序筛选」这种混搭命名。
+function appendChipGroup(container, { keyPrefix, key, label, roleLabel, rowClass = '' }, options, isSelected, focus) {
+  const group = makeElement('div', rowClass ? `card-filter-group ${rowClass}` : 'card-filter-group');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', roleLabel || `${label}筛选`);
+  group.appendChild(makeElement('span', 'filter-group-label', label));
+  for (const option of options) {
+    group.appendChild(cardChip(keyPrefix, key, option.value, option.label, isSelected(option.value)));
+  }
+  container.appendChild(group);
+  if (focus.key !== key) return;
+  const nextFocus = [...group.querySelectorAll('button')]
+    .find((button) => button.dataset[`${keyPrefix}Value`] === focus.value);
+  nextFocus?.focus({ preventScroll: true });
+}
+
+// 排序胶囊复用筛选胶囊的外观与 aria-pressed 语义，单独占一行；渲染顺序固定为 Label → 排序。
+function renderCardSortControls() {
+  const focused = document.activeElement?.closest?.('button[data-sort-group]');
+  const focus = { key: focused?.dataset.sortGroup, value: focused?.dataset.sortValue };
+  appendChipGroup(cardFilterControls, {
+    keyPrefix: 'sort', key: 'by', label: '排序', roleLabel: '排序依据', rowClass: 'card-sort-group',
+  }, CARD_SORT_BY_OPTIONS, (value) => value === cardSort.by, focus);
+  appendChipGroup(cardFilterControls, {
+    keyPrefix: 'sort', key: 'direction', label: '方向', roleLabel: '排序方向', rowClass: 'card-sort-group',
+  }, CARD_SORT_DIRECTION_OPTIONS, (value) => value === cardSort.direction, focus);
+  cardFilterControls.setAttribute('data-sort-note', sortNote(cardSort));
+}
+// 多选胶囊组的「全部」是清空项：值留空、带 filterClear，选中态看的是「一项都没选」。
+function appendMultiChipGroup(container, key, label, options, selectedValues, focus) {
+  const group = makeElement('div', 'card-filter-group');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', `${label}筛选`);
+  group.appendChild(makeElement('span', 'filter-group-label', label));
+  const clearChip = cardChip('filter', key, '', '全部', selectedValues.length === 0);
+  clearChip.dataset.filterClear = 'true';
+  group.appendChild(clearChip);
+  for (const option of options) {
+    group.appendChild(cardChip('filter', key, option.value, option.label, selectedValues.includes(option.value)));
+  }
+  container.appendChild(group);
+  if (focus.key !== key) return;
+  const nextFocus = [...group.querySelectorAll('button')]
+    .find((button) => (focus.clear ? button.dataset.filterClear === 'true' : button.dataset.filterValue === focus.value));
+  nextFocus?.focus({ preventScroll: true });
 }
 
 function renderCardFilterControls(view) {
   const focused = document.activeElement?.closest?.('button[data-filter-group]');
-  const focusGroup = focused?.dataset.filterGroup;
-  const focusValue = focused?.dataset.filterValue;
-  const wasClear = focused?.dataset.filterClear === 'true';
+  const focus = {
+    key: focused?.dataset.filterGroup,
+    value: focused?.dataset.filterValue,
+    clear: focused?.dataset.filterClear === 'true',
+  };
   cardFilterControls.replaceChildren();
 
-  const appendGroup = (key, label, options, selectedValues, multi = false) => {
-    const group = makeElement('div', 'card-filter-group');
-    group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', `${label}筛选`);
-    group.appendChild(makeElement('span', 'filter-group-label', label));
-    if (multi) {
-      group.appendChild(filterChip(key, '', '全部', selectedValues.length === 0, true));
-    }
-    for (const option of options) {
-      const selected = multi ? selectedValues.includes(option.value) : selectedValues === option.value;
-      group.appendChild(filterChip(key, option.value, option.label, selected));
-    }
-    cardFilterControls.appendChild(group);
-  };
-
-  appendGroup('status', '状态', [
-    { value: 'unfinished', label: '未完成' },
-    { value: 'ended', label: '已结束' },
-    { value: 'all', label: '全部' },
-    { value: 'blocked', label: '被阻塞' },
-  ], cardFilters.status);
-  appendGroup('types', 'Type', view.typeOptions, cardFilters.types, true);
-  appendGroup('labels', 'Label', view.labelOptions.map((label) => ({ value: label, label })), cardFilters.labels, true);
-
-  if (focusGroup) {
-    const nextFocus = [...cardFilterControls.querySelectorAll('[data-filter-group]')]
-      .find((button) => button.dataset.filterGroup === focusGroup
-        && (wasClear ? button.dataset.filterClear === 'true' : button.dataset.filterValue === focusValue));
-    nextFocus?.focus({ preventScroll: true });
-  }
+  appendChipGroup(cardFilterControls, { keyPrefix: 'filter', key: 'status', label: '状态' },
+    [
+      { value: 'unfinished', label: '未完成' },
+      { value: 'ended', label: '已结束' },
+      { value: 'all', label: '全部' },
+      { value: 'blocked', label: '被阻塞' },
+    ], (value) => value === cardFilters.status, focus);
+  appendMultiChipGroup(cardFilterControls, 'types', 'Type', view.typeOptions, cardFilters.types, focus);
+  appendMultiChipGroup(cardFilterControls, 'labels', 'Label',
+    view.labelOptions.map((label) => ({ value: label, label })), cardFilters.labels, focus);
+  renderCardSortControls();
 }
-
 function syncSearchResetButton() {
   cardSearchClear.hidden = cardSearch.text === '';
 }
@@ -1180,10 +1215,11 @@ function resetCardSearch() {
 }
 
 function listView() {
-  const base = cardSearch.mode === 'filter'
-    ? { ...cardFilters, text: cardSearch.text }
-    : cardFilters;
-  return deriveCardFilterView(snapshot, base);
+  return deriveCardFilterView(snapshot, {
+    ...cardFilters,
+    text: cardSearch.mode === 'filter' ? cardSearch.text : undefined,
+    sort: cardSort,
+  });
 }
 
 // 预览里的卡片一旦被筛掉就整段退出：预览、选中与在途读取一起作废，不留缓存正文冒充可见对象。
@@ -2232,6 +2268,7 @@ rootForm.addEventListener('submit', (event) => {
   selectedPreviewMarkdown = null;
   narrowPreviewOpen = false;
   cardFilters = { status: 'unfinished', types: [], labels: [] };
+  cardSort = { ...DEFAULT_CARD_SORT };
   cardSearch = { text: '', mode: 'filter' };
   bodySearchDebounce.cancel();
   bodySearch = createBodySearchState();
@@ -2549,6 +2586,14 @@ cardSearchModes.addEventListener('click', (event) => {
 });
 
 cardFilterControls.addEventListener('click', (event) => {
+  const sortButton = event.target.closest('button[data-sort-group]');
+  if (sortButton && cardFilterControls.contains(sortButton)) {
+    const { sortGroup, sortValue } = sortButton.dataset;
+    cardSort = cardSortOf({ ...cardSort, [sortGroup]: sortValue });
+    renderList();
+    return;
+  }
+
   const button = event.target.closest('button[data-filter-group]');
   if (!button || !cardFilterControls.contains(button)) return;
 

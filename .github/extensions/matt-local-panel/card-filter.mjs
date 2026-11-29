@@ -1,6 +1,6 @@
 import { countHeaderHits, hasSearchTerms, splitSearchTerms } from './card-search.mjs';
 import { isCompletedStatus, normalized } from './markdown.mjs';
-import { orderGroups } from './group-order.mjs';
+import { DEFAULT_CARD_SORT, orderChildren, orderGroups } from './group-order.mjs';
 
 const FILTER_STATUSES = new Set(['unfinished', 'ended', 'all', 'blocked']);
 
@@ -153,17 +153,18 @@ export function deriveCardFilterView(snapshot, filters = {}) {
   }
 
   const ticketsById = new Map(tickets.map((ticket) => [ticket.id, ticket]));
+  const sort = filters.sort || DEFAULT_CARD_SORT;
   const groups = [];
-  for (const parent of orderGroups(parents)) {
-    const children = (parent.childIds || [])
+  for (const parent of orderGroups(parents, sort)) {
+    const children = orderChildren((parent.childIds || [])
       .map((id) => ticketsById.get(id))
-      .filter((ticket) => ticket && visibleIds.has(ticket.id));
+      .filter((ticket) => ticket && visibleIds.has(ticket.id)), sort);
     const showParent = visibleIds.has(parent.id);
     if (!showParent && !children.length) continue;
     groups.push({ parent, showParent, children });
   }
 
-  const visibleUnowned = unowned.filter((ticket) => visibleIds.has(ticket.id));
+  const visibleUnowned = orderChildren(unowned.filter((ticket) => visibleIds.has(ticket.id)), sort);
   const typeOptions = new Map();
   for (const item of cards) {
     const value = typeValue(item);
