@@ -76,6 +76,8 @@ Do NOT close or modify any parent issue.
 
 **Status:** ready-for-agent
 
+**Updated:** <written by the structured tools as 2026-11-29 12:05:00; use that format when writing by hand>
+
 - [ ] Acceptance criterion 1
 - [ ] Acceptance criterion 2
 

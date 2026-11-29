@@ -46,6 +46,12 @@ export function parseUpdatedValue(value) {
   return null;
 }
 
+// 写回只用本地空格格式：秒级、不补时区，读回时按运行环境时区还原。
+export function formatUpdatedValue(date) {
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 export function normalized(value) {
   return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
 }
@@ -188,29 +194,51 @@ export function fallbackTitle(kind, featureName, ticketNumber, relativePath) {
   return ticketNumber ? `#${ticketNumber}` : (relativePath.split('/').at(-1) || '未知 Markdown 文件');
 }
 
-// 头部字段区里那些「不是描述」的键；键表与读取侧同源，避免两处各写一份写法。
-const HEADER_FIELD_PATTERN = `(?:${TYPE_FIELD_PATTERN}|Category|${STATUS_FIELD_PATTERN}|Assignees?|Blocked[ \\t]+by|Labels?|${UPDATED_FIELD_PATTERN})`;
-
+// 描述只从第一段正文取：跳过标题与字段行，遇到空行/列表/代码块就结束；续行并入同一段。
 export function descriptionFrom(outsideFence) {
   const withoutComments = outsideFence.join('\n').replace(/<!--[\s\S]*?-->/g, '');
-  const ignoredField = new RegExp(`^[ \\t]*(?:\\*\\*)?${HEADER_FIELD_PATTERN}(?:\\*\\*)?[ \\t]*[:：][ \\t]*(?:\\*\\*)?`, 'i');
+  const allLines = withoutComments.split(/\r?\n/);
+  // 标题之前的内容（比如 metadata 注释）不算正文；描述从标题之后的段落里取。
+  const headingIndex = allLines.findIndex((line) => /^#{1,6}[ \t]+/.test(line.trim()));
   let paragraph = [];
-  const flush = () => paragraph.join(' ').replace(/\s+/g, ' ').trim();
-
-  for (const line of withoutComments.split(/\r?\n/)) {
+  const flush = () => {
+    const text = paragraph.join(' ').replace(/\s+/g, ' ').trim();
+    paragraph = [];
+    return text;
+  };
+  let done = false;
+  allLines.forEach((line, index) => {
+    if (index <= headingIndex || done) return;
     const text = line.trim();
-    if (!text || /^#{1,6}[ \t]+/.test(text) || ignoredField.test(text)
-      || /^<!--[ \t]*DSH-[A-Z-]+[ \t]*:/.test(text) || /^(```|~~~)/.test(text)) {
-      if (paragraph.length) return flush();
-      continue;
+    if (!text || /^#{1,6}[ \t]+/.test(text) || /^<!--[ \t]*DSH-[A-Z-]+[ \t]*:/.test(text) || /^(```|~~~)/.test(text)) {
+      if (paragraph.length) done = true;
+      return;
     }
     if (/^(?:[-*+]|\d+[.)])[ \t]+/.test(text)) {
-      if (paragraph.length) return flush();
-      continue;
+      if (paragraph.length) done = true;
+      return;
+    }
+    // 字段行只有「整行就是键：值」才算；`**要构建什么：** 说明文字` 是正文段落，取它的值当描述。
+    const fieldValue = valueOfFieldLine(text);
+    if (fieldValue !== null) {
+      if (paragraph.length) {
+        done = true;
+      } else if (fieldValue && /[\u3400-\u9fff]/.test(fieldValue)) {
+        paragraph.push(fieldValue);
+      }
+      return;
     }
     paragraph.push(text);
-  }
+  });
   return flush();
+}
+
+// 字段行＝整行就是「键：值」，或值是短且不含样式标记的单行文本（`None (can start immediately)`）。
+function valueOfFieldLine(line) {
+  if (/^[ \t]*(?:\*\*)?[^#\s:：*][^:：]*[:：][ \t]*(?:\*\*)?[ \t]*$/.test(line)) return '';
+  const match = /^[ \t]*(\*\*)?[^#\s:：*][^:：]*[:：][ \t]*(?:\*\*)?[ \t]*(.+?)[ \t]*$/.exec(line);
+  if (!match || match[2].length > 40 || /[*_`]/.test(match[2])) return null;
+  return match[2];
 }
 
 export function blockedValues(rawValue) {
@@ -255,17 +283,34 @@ export function blockedFieldValues(rawValues) {
 
 function visibleBlockedFieldValues(lines) {
   const values = [];
-  const fieldPattern = /^[ \t]*(?:\*\*)?Blocked[ \t]+by(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?[ \t]*(.*?)\s*$/i;
+  const fieldPattern = /^[ \t]*(?:\*\*)?Blocked[ \t]+by(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?[ \t]*(.*?)(?:\*\*)?\s*$/i;
   const listPattern = /^[ \t]*[-*+][ \t]+(.+?)[ \t]*$/;
   for (let index = 0; index < lines.length; index += 1) {
     const match = fieldPattern.exec(lines[index]);
     if (!match) continue;
+    // 只有「冒号后没有内容」的字段才接着收列表项：`Blocked by: 02` 之后的列表是正文，`Blocked by:` 之后的列表才是依赖。
+    const inlineField = !/[:：][ \t]*(?:\*\*)?[ \t]*$/.test(lines[index]);
     const items = match[1] ? [match[1]] : [];
-    while (index + 1 < lines.length) {
-      const item = listPattern.exec(lines[index + 1]);
-      if (!item) break;
-      items.push(item[1].replace(/^`([^`]+)`$/, '$1').trim());
-      index += 1;
+    // 字段行与列表之间可能夹着别的可见字段（`Blocked by:` 之后写入的 `Status` / `Updated`）。
+    // 原文要求列表「紧跟」字段行；这些字段行读回时不改变依赖语义，因此跳过它们继续收列表项。
+    const listGapField = /^[ \t]*(?:\*\*)?(?:Status|状态|Updated|更新时间|Labels?|Assignees?|Category|Type|类型|Resolved|Close[ \t]+reason)(?:\*\*)?[ \t]*[:：]/i;
+    const listGapComment = /^[ \t]*<!--.*-->[ \t]*$/;
+    let cursor = index + 1;
+    while (cursor < lines.length) {
+      const item = listPattern.exec(lines[cursor]);
+      // 行内写法（`Blocked by: 02`）后面紧跟的列表是正文，不是依赖；只有空值才继续收列表项。
+      if (inlineField) break;
+      if (item) {
+        items.push(item[1].replace(/^`([^`]+)`$/, '$1').trim());
+        index = cursor;
+        cursor += 1;
+        continue;
+      }
+      if (!items.length && (listGapField.test(lines[cursor]) || listGapComment.test(lines[cursor]))) {
+        cursor += 1;
+        continue;
+      }
+      break;
     }
     values.push(items.join(', '));
   }

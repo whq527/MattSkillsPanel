@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, blockedValues, parentKindForType, parseMattMarkdown, parseTicketNumber, normalized, resolveTicketParentKind, unownedReasonFor } from './markdown.mjs';
-import { appendComment, atomicWrite, locateLine, readDocument, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
+import { STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, UPDATED_FIELD_PATTERN, blockedValues, formatUpdatedValue, parentKindForType, parseMattMarkdown, parseTicketNumber, normalized, resolveTicketParentKind, parseUpdatedValue, unownedReasonFor } from './markdown.mjs';
+import { appendComment, atomicWrite, locateLine, readDocument, replaceHeaderField, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
 import { ensureDirectoryWithin, isWithin, MAX_MARKDOWN_BYTES, validateWorkspaceRoot } from './workspace.mjs';
 import { scanWorkspace } from './server.mjs';
 
@@ -239,7 +239,7 @@ function slugify(value) {
   return slug || 'ticket';
 }
 function normalizedNewlines(value, eol) { return String(value).replace(/\r\n|\r|\n/g, eol); }
-function createMarkdown({ kind, number, title, ticketType, status, labels = [], blockedBy = [], assignee = '', body }) {
+function createMarkdown({ kind, number, title, ticketType, status, labels = [], blockedBy = [], assignee = '', body, updated }) {
   const lines = kind === 'ticket' ? [`# ${number}: ${title}`, '', `Type: ${ticketType}`, `Status: ${status}`] : [`# ${title}`, '', `Status: ${status}`];
   if (kind === 'ticket') {
     const normalizedLabels = labelsForStatus(labels, status);
@@ -249,6 +249,7 @@ function createMarkdown({ kind, number, title, ticketType, status, labels = [], 
   } else if (blockedBy.length) {
     lines.push(...blockedRows(blockedBy));
   }
+  lines.push(`Updated: ${updated}`);
   lines.push('');
   let markdown = lines.join('\r\n');
   if (typeof body === 'string' && body.length) markdown += normalizedNewlines(body, '\r\n');
@@ -291,8 +292,10 @@ function fieldFindings(field, parsed) {
     return patterns[field].test(finding);
   });
 }
+// 注释也不能算字段：`<!-- DSH-STATUS: open -->` 里的冒号不是可见字段。
 function visibleFieldExists(lines, namePattern) {
-  return !!locateLine(lines, (line) => new RegExp(`^[ \\t]*(?:\\*\\*)?${namePattern}(?:\\*\\*)?[ \\t]*[:：]`, 'i').exec(line));
+  const pattern = new RegExp(`^[ \\t]*(?:\\*\\*)?${namePattern}(?:\\*\\*)?[ \\t]*[:：]`, 'i');
+  return !!locateLine(lines, (line) => !/^[ \\t]*<!--/.test(line) && pattern.test(line));
 }
 function metadataFieldExists(lines, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -311,15 +314,49 @@ function patchFieldLocations(lines) {
 function insertVisibleFields(lines, headerText, fields, eol, hadFinalNewline) {
   if (!fields.length) return;
   const headerLines = headerText ? headerText.split(/(?<=\n)/) : [];
-  const fieldAnchor = new RegExp(`^[ \\t]*(?:\\*\\*)?(?:${TYPE_FIELD_PATTERN}|Category|${STATUS_FIELD_PATTERN}|Labels?|Assignees?|Blocked[ \\t]+by|Resolved|Close[ \\t]+reason)(?:\\*\\*)?[ \\t]*[:：]`, 'i');
+  const fieldAnchor = new RegExp(`^[ \\t]*(?:\\*\\*)?(?:${TYPE_FIELD_PATTERN}|Category|${STATUS_FIELD_PATTERN}|Labels?|Assignees?|Blocked[ \\t]+by|${UPDATED_FIELD_PATTERN}|Resolved|Close[ \\t]+reason)(?:\\*\\*)?[ \\t]*[:：]`, 'i');
   let lastAnchor = -1;
   let heading = -1;
+  // `Blocked by:` 后面跟的列表属于这个字段，插入点要越过整块，否则时间行会把列表拆开。
+  let listBlock = false;
+  // 列表块只认 headerText 里的字段：正文里的字段行后面跟的列表不是文件头的一部分。
+  const headerLineCount = headerLines.length;
+  const isListLine = (line) => /^[ \t]*[-*+][ \t]/.test(line);
+  const emptyValueField = /^[ \t]*(?:\*\*)?[^#\s:：*][^:：]*[:：][ \t]*(\*\*)?[ \t]*$/;
+  const listBlockAt = (index) => {
+    // 只有「值为空的字段行」才可能带后续列表；行内写法的列表属于正文。
+    for (let back = index - 1; back >= 0; back -= 1) {
+      const line = lines[back].replace(/(?:\r?\n)$/, '');
+      if (isListLine(line)) continue;
+      return emptyValueField.test(line);
+    }
+    return false;
+  };
+  // 独立的列表块只认 headerText 里的行：正文里的列表不能被当成文件头的一部分。
+  // 列表块前面出现过别的字段行时（`Blocked by:` 之后先写了 `Updated`），新字段仍要插在列表块之前，
+  // 否则字段行会夹在列表项之间，读回时整段依赖都认不出来。
   const limit = Math.min(lines.length, headerLines.length);
+  let fieldListStart = -1;
   for (let index = 0; index < limit; index += 1) {
     const line = lines[index].replace(/(?:\r?\n)$/, '');
-    if (fieldAnchor.test(line) || /^[ \t]*<!--.*-->[ \t]*$/.test(line)) lastAnchor = index;
+    if (isListLine(line)) {
+      if (listBlock) {
+        lastAnchor = index;
+      } else if (fieldListStart >= 0) {
+        lastAnchor = Math.max(lastAnchor, index);
+      }
+      continue;
+    }
+    listBlock = false;
+    if (fieldAnchor.test(line) || /^[ \t]*<!--.*-->[ \t]*$/.test(line)) {
+      lastAnchor = index;
+      // 字段在 headerText 之外出现时它后面跟的列表属于正文，不能越过。
+      listBlock = index < headerLineCount && listBlockAt(index);
+      if (listBlock) fieldListStart = index;
+    }
     if (heading < 0 && /^#[ \t]+.+$/.test(line)) heading = index;
   }
+  if (fieldListStart >= 0 && lastAnchor > fieldListStart) lastAnchor = fieldListStart;
   const insertionIndex = lastAnchor >= 0 ? lastAnchor + 1 : (heading >= 0 ? heading + 1 : 0);
   if (insertionIndex > 0 && !lines[insertionIndex - 1].endsWith('\n')) {
     lines[insertionIndex - 1] += eol;
@@ -339,14 +376,45 @@ function replaceBlockedField(lines, values, eol, hadFinalNewline) {
   const original = lines[index];
   const match = fieldPattern.exec(original);
   const lineEnding = /\r\n$/.test(original) ? '\r\n' : (/\n$/.test(original) ? '\n' : eol);
+  // `Blocked by: 02` 这类行内写法（值非空且不是占位符）后面跟的列表属于正文，不能整体替换。
+  const replacementValue = match[2].replace(/\r\n|\n|\r$/, '');
+  const inlineField = replacementValue !== '' && !/^(?:—|–|-)$/.test(replacementValue);
+  // 空值字段的列表段里可能夹着更新日期时间行，它不属于 Blocked by，跳过时不能把列表截断。
+  const timestampPattern = new RegExp(`^[ \\t]*(?:\\*\\*)?(?:Updated|更新时间)(?:\\*\\*)?[ \\t]*[:：]`, 'i');
   let end = index;
-  while (end + 1 < lines.length && listPattern.test(lines[end + 1])) end += 1;
-  const finalTerminator = end === lines.length - 1 && !hadFinalNewline ? '' : lineEnding;
+  let lastList = index;
+  while (!inlineField && end + 1 < lines.length) {
+    const next = lines[end + 1];
+    if (listPattern.test(next)) {
+      lastList = end + 1;
+      end += 1;
+      continue;
+    }
+    if (timestampPattern.test(next)) {
+      end += 1;
+      continue;
+    }
+    break;
+  }
+  end = lastList;
+  // 字段行本身的值跟着替换，原有的 `Updated` 行原样留在新列表之后。
+  const removed = lines.slice(index + 1, end + 1);
+  const keptTimestamp = removed.filter((line) => new RegExp(`^[ \\t]*(?:\\*\\*)?(?:Updated|更新时间)(?:\\*\\*)?[ \\t]*[:：]`, 'i').test(line));
+  const hadFinal = lines[end].endsWith('\n');
   const rows = blockedRows(values);
-  const replacement = rows.length > 1
-    ? [`${match[1]}${lineEnding}`, ...rows.slice(1).map((row, position) => `${row}${position === rows.length - 2 ? finalTerminator : lineEnding}`)]
-    : [`${match[1]} ${rows[0].slice('Blocked by:'.length).trim()}${finalTerminator}`];
-  lines.splice(index, end - index + 1, ...replacement);
+  if (rows.length > 1) {
+    const listEnding = hadFinal || keptTimestamp.length ? lineEnding : '';
+    lines.splice(
+      index, end - index + 1,
+      `${match[1]}${lineEnding}`,
+      ...rows.slice(1, -1).map((row) => `${row}${lineEnding}`),
+      `${rows[rows.length - 1]}${listEnding}`,
+      ...keptTimestamp,
+    );
+  } else {
+    const ending = hadFinal || keptTimestamp.length ? lineEnding : '';
+    lines.splice(index, end - index + 1, `${match[1]}${rows[0].slice('Blocked by:'.length)}${ending}`, ...keptTimestamp);
+  }
 }
 function checkedFieldString(value, field) {
   if (typeof value !== 'string' || /[\r\n]/.test(value)) throw new Error(`${field} 必须是单行文本。`);
@@ -489,7 +557,7 @@ async function titleIsPresent(markdown) {
   return !!heading || metadata;
 }
 
-async function createIssue(root, args) {
+async function createIssue(root, args, now = () => new Date()) {
   assertKeys(args, ['feature', 'kind', 'ticketType', 'title', 'slug', 'status', 'labels', 'assignee', 'blockedBy', 'body']);
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
@@ -508,6 +576,7 @@ async function createIssue(root, args) {
   if (args.body !== undefined && typeof args.body !== 'string') throw new Error('body 必须是文本。');
   if (args.body && /\0/.test(args.body)) throw new Error('body 不能包含 NUL 字符。');
   const slug = slugify(args.slug === undefined ? title : requiredText(args.slug, 'slug'));
+  const updated = formatUpdatedValue(now());
   const { featureDirectory, issuesDirectory } = featurePaths(root, feature);
   const targetDirectory = kind === 'ticket' ? issuesDirectory : featureDirectory;
   const lockDirectory = writeLockDirectory(root, args, targetDirectory);
@@ -537,7 +606,7 @@ async function createIssue(root, args) {
         const failure = await dependencyGraphError(root, relativePath, feature, ownerKind, null, blockedBy);
         if (failure) return receipt('rejected', failure.message, failure.data);
       }
-      const markdown = createMarkdown({ kind, title, status, blockedBy, body: args.body });
+      const markdown = createMarkdown({ kind, title, status, blockedBy, body: args.body, updated });
       try { await atomicWrite(absolutePath, writeDocument({ text: markdown })); }
       catch (error) {
         const data = { directory: { status: targetExisted ? 'unchanged' : 'created', path: realDirectory }, file: { status: 'failed', path: relativePath } };
@@ -569,7 +638,7 @@ async function createIssue(root, args) {
     const blockedFailure = await dependencyGraphError(root, relativePath, feature, ownerKind, number, blockedBy);
     if (blockedFailure) return receipt('rejected', blockedFailure.message, blockedFailure.data);
     const absolutePath = path.join(realDirectory, fileName);
-    const markdown = createMarkdown({ kind, number, title, ticketType, status, labels, blockedBy, assignee, body: args.body });
+    const markdown = createMarkdown({ kind, number, title, ticketType, status, labels, blockedBy, assignee, body: args.body, updated });
     // 创建时声明的 ticketType 就是这张票的父级意图：缺 Type 的票在双容器目录里也能按它归属。
     const parsed = await parseRecord(root, {
       feature, kind: 'ticket', relativePath, markdown, number, entries, parentKindHint: parentKindForType(ticketType),
@@ -610,6 +679,7 @@ async function getIssue(root, args) {
     relativePath, kind: parsed.kind, ticketType: parsed.ticketType ?? null, ticketTypeSource: parsed.ticketTypeSource, category: parsed.category, title: parsed.title,
     status: parsed.status, statusSource: parsed.statusSource, assignee: parsed.assignee, labels: parsed.labels, blockedBy: parsed.blockedBy,
     recognition: parsed.recognition, ownershipConfirmed: parsed.ownershipConfirmed, findings: parsed.findings,
+    updatedAt: parsed.fieldUpdatedAt,
     markdown: doc.text, body: splitHeaderAndBody(doc.text).bodyText, digest: digest(doc.text),
   });
 }
@@ -639,7 +709,7 @@ async function listIssues(root, args) {
   return receipt('saved', '已列出符合条件的 Markdown 对象。', { items });
 }
 
-async function patchIssue(root, args, now) {
+async function patchIssue(root, args, now = () => new Date()) {
   assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'bodyDigest', 'comment']);
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
@@ -710,6 +780,11 @@ async function patchIssue(root, args, now) {
       const findings = fieldFindings(field, parsed);
       if (findings.length) return receipt('rejected', `${field} 对应的解析发现尚未消除，未执行写入。`, { field, findings });
     }
+    // 时间行一律在字段替换前写入：已有就改写，没有就按锚点插到字段区末尾。
+    const stamp = formatUpdatedValue(now());
+    replaceHeaderField(lines, UPDATED_FIELD_PATTERN, stamp, before.eol);
+    // 插入位置按「不含时间行」的字段区算：列表型字段（`Blocked by:` 后跟列表）要整块越过，时间行不参与锚点判定。
+    const headerText = splitHeaderAndBody(lines.join('')).headerText.replace(new RegExp(`^[ \\t]*(?:\\*\\*)?${UPDATED_FIELD_PATTERN}(?:\\*\\*)?[ \\t]*[:：].*(?:\\r\\n|\\n|\\r)?`, 'gim'), '');
     if (explicitLabels) {
       const triageLabels = requestedLabels.filter((label) => TRIAGE.includes(normalized(label)));
       if (triageLabels.length > 1) {
@@ -735,7 +810,7 @@ async function patchIssue(root, args, now) {
       }
     }
     if (insertionRows.length) {
-      insertVisibleFields(lines, splitHeaderAndBody(before.text).headerText, insertionRows, before.eol, before.text.endsWith('\n'));
+      insertVisibleFields(lines, headerText, insertionRows, before.eol, before.text.endsWith('\n'));
       fieldLocations = patchFieldLocations(lines);
     }
     if (Object.hasOwn(expected, 'blockedBy')) {
@@ -777,7 +852,7 @@ async function patchIssue(root, args, now) {
     if (Object.hasOwn(expected, 'body')) {
       const { headerText } = splitHeaderAndBody(updated);
       expectedBody = normalizedNewlines(expected.body, before.eol);
-      const candidate = `${headerText}${expectedBody}`;
+      const candidate = `${headerText}` + normalizedNewlines(expected.body, before.eol);
       if (splitHeaderAndBody(candidate).bodyText !== expectedBody) {
         return receipt('rejected', '正文开头会被识别为文件头字段，无法按原样替换。', { field: 'body' });
       }
@@ -789,11 +864,19 @@ async function patchIssue(root, args, now) {
       commentInfo = appendComment(updatedLines, { ...expected.comment, now });
       updated = updatedLines.join('');
     }
+    // 兜底：字段替换与评论追加都可能带走那一行（例如清空 Label 行时整行消失），结尾再确认一次。
+    const hasStamp = () => locateLine(updated.split(/(?<=\n)/), (line) => new RegExp(`^[ \\t]*(?:\\*\\*)?${UPDATED_FIELD_PATTERN}(?:\\*\\*)?[ \\t]*[:：]`, 'i').exec(line));
+    if (!hasStamp()) {
+      updatedLines = updated.split(/(?<=\n)/);
+      replaceHeaderField(updatedLines, UPDATED_FIELD_PATTERN, stamp, before.eol);
+      updated = updatedLines.join('');
+    }
     const newBuffer = writeDocument({ text: updated, bom: before.bom });
     try { await atomicWrite(path.join(root, ...relativePath.split('/')), newBuffer); }
     catch (error) { return receipt('rejected', `文件写入失败，原文件未确认改变：${errorMessage(error)}`, { relativePath }); }
 
-    const after = readDocument(await readSafeBuffer(root, relativePath));
+    const rawAfter = await readSafeBuffer(root, relativePath);
+    const after = readDocument(rawAfter);
     const afterDigest = digest(after.text);
     const reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: after.text, number, entries });
     const mismatches = [];
@@ -809,9 +892,11 @@ async function patchIssue(root, args, now) {
     if (Object.hasOwn(expected, 'labels') && reparsed.labels.map(normalized).sort().join('|') !== expected.labels.map(normalized).sort().join('|')) mismatches.push('labels');
     if (Object.hasOwn(expected, 'blockedBy') && normalizeBlocked(reparsed.blockedBy).join('|') !== normalizeBlocked(expected.blockedBy).join('|')) mismatches.push('blockedBy');
     if (Object.hasOwn(expected, 'body') && splitHeaderAndBody(after.text).bodyText !== expectedBody) mismatches.push('body');
+    // 写回的时间必须能被解析层按票面读到，且与写入值一致；否则排序会被悄悄回退到文件时间。
+    if (parseUpdatedValue(stamp) !== reparsed.fieldUpdatedAt) mismatches.push('updated');
     if (mismatches.length) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, digest: afterDigest, mismatches, findings: reparsed.findings });
     const data = {
-      relativePath, digest: afterDigest,
+      relativePath, digest: afterDigest, updatedAt: reparsed.fieldUpdatedAt,
       ...(statusLabelChanges ? { labelChanges: statusLabelChanges } : {}),
       ...(ownershipAfterType ? { ownership: ownershipAfterType } : {}),
       fields: {
@@ -891,9 +976,9 @@ export function createIssueTools({ now = () => new Date() } = {}) {
     catch (error) { return receipt('rejected', `请求未执行：${errorMessage(error)}`, {}); }
   };
   return [
-    { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据。', parameters: schemas.create, handler: wrap((root, args) => createIssue(root, args)) },
+    { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schemas.create, handler: wrap((root, args, clock) => createIssue(root, args, clock)) },
     { name: 'issue_get', title: '读取本地 Markdown 事项', description: '读取事项字段、正文和内容指纹。', parameters: schemas.get, handler: wrap((root, args) => getIssue(root, args)) },
     { name: 'issue_list', title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。', parameters: schemas.list, handler: wrap((root, args) => listIssues(root, args)) },
-    { name: 'issue_patch', title: '更新本地 Markdown 事项', description: '根据内容指纹安全更新已有字段、正文或追加评论。', parameters: schemas.patch, handler: wrap((root, args, clock) => patchIssue(root, args, clock)) },
+    { name: 'issue_patch', title: '更新本地 Markdown 事项', description: '根据内容指纹安全更新已有字段、正文或追加评论；写入后把 Updated 刷新为工具时钟的当前时间。', parameters: schemas.patch, handler: wrap((root, args, clock) => patchIssue(root, args, clock)) },
   ];
 }

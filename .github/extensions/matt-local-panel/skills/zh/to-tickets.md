@@ -76,6 +76,8 @@ disable-model-invocation: true
 
 **状态：** ready-for-agent
 
+**Updated：** <由结构化工具写入，格式 2026-11-29 12:05:00；手写时照此格式填>
+
 - [ ] 验收判据 1
 - [ ] 验收判据 2
 

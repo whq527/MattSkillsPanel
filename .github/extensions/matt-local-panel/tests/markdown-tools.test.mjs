@@ -116,7 +116,8 @@ test('patch updates only existing visible or DSH syntax and synchronizes dual ti
   const visibleResult = await call(tools, 'patch', { feature: 'visible', kind: 'spec', expectedDigest: hash(visibleText), status: 'closed' }, root);
   assert.equal(visibleResult.status, 'saved', JSON.stringify(visibleResult));
   const visibleAfter = await readFile(path.join(root, '.scratch', 'visible', 'spec.md'));
-  assert.deepEqual(visibleAfter, Buffer.from(visibleText.replace('Status: open', 'Status: closed')));
+  // 票面时间由工具时钟写入，所以这里只核对被改动的行与其余字节不变。
+  assert.equal(visibleAfter.toString('utf8').replace(/\r\nUpdated: [^\r\n]*/, ''), '# Visible title\r\n\r\nStatus: closed\r\n\r\nVisible description.\r\n');
   assert.doesNotMatch(visibleAfter.toString('utf8'), /<!--\s*DSH-/);
 
   await put(root, 'metadata', 'spec.md', '<!-- DSH-TITLE: Metadata title -->\r\n<!-- DSH-STATUS: open -->\r\n\r\nA metadata description.\r\n');
@@ -142,6 +143,53 @@ test('patch updates only existing visible or DSH syntax and synchronizes dual ti
   assert.match(dualAfter, /Status: closed/);
 });
 
+test('issue_create stamps Updated on every object kind and issue_patch refreshes it', async (t) => {
+  const root = await createWorkspace(t);
+  const clock = { value: new Date('2026-11-29T04:05:00.000Z') };
+  const tools = createIssueTools({ now: () => clock.value });
+
+  const created = await call(tools, 'create', { feature: 'stamped', kind: 'spec', title: 'Stamped spec' }, root);
+  const specPath = path.join(root, '.scratch', 'stamped', 'spec.md');
+  const first = await readFile(specPath, 'utf8');
+  assert.match(first, /^Updated: 2026-11-29 12:05:00$/m);
+
+  const readBack = await call(tools, 'get', { feature: 'stamped', kind: 'spec' }, root);
+  assert.match(String(readBack.data.markdown), /^Updated: 2026-11-29 12:05:00$/m);
+  assert.equal(readBack.data.updatedAt, Date.parse('2026-11-29T04:05:00.000Z'));
+
+  clock.value = new Date('2026-11-30T01:02:03.000Z');
+  const patched = await call(tools, 'patch', { feature: 'stamped', kind: 'spec', expectedDigest: readBack.data.digest, status: 'ready-for-agent' }, root);
+  assert.equal(patched.status, 'saved', JSON.stringify(patched));
+  assert.match(String(patched.data.updatedAt), /^\d+$/);
+  const second = await readFile(specPath, 'utf8');
+  assert.match(second, /^Updated: 2026-11-30 09:02:03$/m);
+  assert.equal((second.match(/^Updated:/gm) || []).length, 1, 'refreshes in place instead of appending a second line');
+
+  const tickets = await call(tools, 'create', { feature: 'stamped', kind: 'ticket', ticketType: 'task', title: 'Stamped task' }, root);
+  const ticketText = await readFile(path.join(root, '.scratch', 'stamped', 'issues', String(tickets.data.relativePath).split('/').at(-1)), 'utf8');
+  assert.match(ticketText, /^Updated: 2026-11-30 09:02:03$/m);
+
+  await call(tools, 'create', { feature: 'mapped', kind: 'map', title: 'Stamped map' }, root);
+  const mapText = await readFile(path.join(root, '.scratch', 'mapped', 'map.md'), 'utf8');
+  assert.match(mapText, /^Updated: 2026-11-30 09:02:03$/m);
+});
+
+test('issue_patch keeps the Updated line outside a Blocked by list', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'blocked', 'spec.md', '# Blocked spec\n\n**Blocked by:**\n- `dep-a/spec.md`\n- `dep-b/spec.md`\n\nDescription.\n');
+  await put(root, 'dep-a', 'spec.md', '# Dep A\n');
+  await put(root, 'dep-b', 'spec.md', '# Dep B\n');
+
+  const before = await call(tools, 'get', { feature: 'blocked', kind: 'spec' }, root);
+  const result = await call(tools, 'patch', { feature: 'blocked', kind: 'spec', expectedDigest: before.data.digest, status: 'ready-for-agent' }, root);
+  assert.equal(result.status, 'saved', JSON.stringify(result));
+  const text = await readFile(path.join(root, '.scratch', 'blocked', 'spec.md'), 'utf8');
+  assert.match(text, /^Updated: 2026-11-22 12:00:00$/m);
+  const after = await call(tools, 'get', { feature: 'blocked', kind: 'spec' }, root);
+  assert.deepEqual(after.data.blockedBy, ['dep-a/spec.md', 'dep-b/spec.md'], text);
+});
+
 test('patch preserves every unspecified byte for CRLF, LF, BOM, and missing-final-newline documents', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
@@ -158,9 +206,13 @@ test('patch preserves every unspecified byte for CRLF, LF, BOM, and missing-fina
     const digestText = hasBom ? original.slice(1) : original;
     const result = await call(tools, 'patch', { feature, kind: 'spec', expectedDigest: hash(digestText), status: 'closed' }, root);
     assert.equal(result.status, 'saved', `${feature}: ${JSON.stringify(result)}`);
-    const expected = Buffer.from((hasBom ? '\uFEFF' : '') + digestText.replace('Status: open', 'Status: closed'), 'utf8');
-    assert.deepEqual(await readFile(filePath), expected, `${feature}: bytes outside the selected field must not change`);
-    assert.notDeepEqual(before, expected);
+    const text = (await readFile(filePath)).toString('utf8');
+    const expected = (hasBom ? '\uFEFF' : '') + Buffer.from(digestText.replace('Status: open', 'Status: closed'), 'utf8').toString('utf8');
+    // 时间行是这次写入新增的，比较前先摘掉，其余字节必须原样保留。
+    assert.equal(text.replace(/(?:\r\n|\n)Updated: [^\r\n]*/, ''), expected, `${feature}: bytes outside the selected field must not change`);
+    assert.equal(text.includes(`Updated: ${'2026-11-22 12:00:00'}`), true, `${feature}: writes the injected clock time`);
+    assert.equal(text.startsWith(hasBom ? '\uFEFF' : ''), true, `${feature}: keeps BOM state`);
+    assert.notDeepEqual(before, await readFile(filePath));
   }
 });
 
@@ -465,7 +517,8 @@ test('body replacement requires matching digests and preserves other fields', as
   const saved = await call(tools, 'patch', { feature: 'body', kind: 'spec', expectedDigest: hash(before), bodyDigest: hash(before), body: 'New body.' }, root);
   assert.equal(saved.status, 'saved');
   const after = (await readFile(filePath)).toString('utf8');
-  assert.equal(after, `${before.slice(0, before.indexOf('Old body.'))}New body.`);
+  // 正文替换会新增一行 Updated 时间；除它以外，其余部分必须与替换前一致。
+  assert.equal(after.replace(/\r?\nUpdated: [^\r\n]*/, ''), `${before.slice(0, before.indexOf('Old body.'))}New body.`);
   assert.equal(saved.data.fields.body, 'New body.');
   assert.equal(saved.data.digest, hash(after));
 });
@@ -484,7 +537,7 @@ test('formatted conflicts are rejected with findings; unrelated partial objects 
   const partialBefore = (await readFile(partialPath)).toString('utf8');
   const partial = await call(tools, 'patch', { feature: 'partial', kind: 'spec', expectedDigest: hash(partialBefore), status: 'closed' }, root);
   assert.equal(partial.status, 'saved', JSON.stringify(partial));
-  assert.equal((await readFile(partialPath)).toString('utf8'), partialBefore.replace('Status: open', 'Status: closed'));
+  assert.equal((await readFile(partialPath)).toString('utf8').replace(/\r?\nUpdated: [^\r\n]*/, ''), partialBefore.replace('Status: open', 'Status: closed'));
 });
 test('create is idempotent by ticket type and normalized title; list returns summaries only', async (t) => {
   const root = await createWorkspace(t);
@@ -650,7 +703,8 @@ test('comments append under Comments without changing existing discussion and us
   }, root);
   assert.equal(result.status, 'saved');
   const updated = (await readFile(filePath)).toString('utf8');
-  assert.ok(updated.startsWith(original));
+  // 写入会新增一行 Updated 时间，摘掉它之后原有讨论必须逐字不变。
+  assert.ok(updated.replace(/\nUpdated: [^\n]*/, '').startsWith(original));
   assert.match(updated, /### Ada — 2026-11-22T04:00:00\.000Z\r?\n\r?\nNew comment\./);
   assert.match(updated, /## Comments[\s\S]*### Previous[\s\S]*### Ada/);
 });

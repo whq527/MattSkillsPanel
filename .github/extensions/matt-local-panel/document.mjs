@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { headerLines, withoutFencedCode } from './markdown.mjs';
+import { UPDATED_FIELD_PATTERN } from './markdown.mjs';
 
 const splitLines = (text) => String(text).split(/(?<=\n)/);
 const lineText = (line) => line.endsWith('\n')
@@ -111,6 +112,64 @@ export function appendComment(lines, { author, text, now = () => new Date() }) {
   return { timestamp, block };
 }
 
+// 把时间字段写进文件头：已有就是原地改写（保留加粗、冒号样式、缩进与行尾）；
+// 没有就插在可见字段区末尾——但列表型字段（`Blocked by:` 后跟 `- 路径`）要整块跳过，否则列表会被拆开。
+export function replaceHeaderField(lines, namePattern, value, eol = '\n') {
+  // 头部字段区＝标题之后、正文之前那种「一堆 key: value」的块；段落里的「注意：…」不算字段，遇到就停。
+  const visible = withoutFencedCode(lines.join('')).slice(0, lines.length);
+  // 行尾单独判断：结果行可能重复出现同样的文本，按内容找会找错位置。
+  const locateLast = (predicate) => {
+    for (let index = lines.length - 1; index >= 0; index -= 1) if (predicate(visible[index] ?? '')) return index;
+    return -1;
+  };
+  const style = new RegExp(String.raw`^([ \t]*(?:\*\*)?${namePattern}(?:\*\*)?[ \t]*[:：][ \t]*(?:\*\*)?[ \t]*)(.*?)(\s*)$`, 'i');
+  const existing = locateLast((line) => style.test(line));
+  if (existing >= 0) {
+    const match = style.exec(lineText(lines[existing]));
+    lines[existing] = `${match[1]}${value}${match[3]}${lineEnding(lines[existing]) || eol}`;
+    return existing;
+  }
+  let heading = -1;
+  let last = -1;
+  let inListBlock = false;
+  let blankAfterField = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = visible[index] ?? '';
+    if (/^[ \t]*(?:```|~~~)/.test(lineText(lines[index]))) break;
+    if (/^#[ \t]+.+$/.test(line)) {
+      if (heading >= 0) break;
+      heading = index;
+      inListBlock = false;
+      continue;
+    }
+    if (heading < 0) continue;
+    if (/^[ \t]*$/.test(line)) {
+      if (last >= 0) blankAfterField += 1;
+      if (blankAfterField >= 2) break;
+      continue;
+    }
+    if (/^[ \t]*<!--.*-->[ \t]*$/.test(line)) continue;
+    if (/^[ \t]*(?:[-*+][ \t]|\d+[.)][ \t])/.test(line)) {
+      // 列表只有紧跟在空值字段后面才算字段的一部分；其余列表是正文。
+      if (inListBlock) continue;
+      break;
+    }
+    // 字段行只能有一层样式标记：`**Blocked by:**` 算字段，`**注意：** 说明` 是段落，不能当锚点。
+    const fieldValue = /^[ \t]*(?:\*\*)?[^#\s:：*][^:：]*[:：][ \t]*(\*\*)?[ \t]*(.*?)\s*$/.exec(line);
+    if (fieldValue && !(fieldValue[1] && fieldValue[2])) {
+      last = index;
+        // 空值字段后面跟的列表属于字段本身，时间要插在整块之后；`—` 只是占位符，等于空值。
+        inListBlock = fieldValue[2] === '' || /^(?:—|–|-)$/.test(fieldValue[2]);
+      blankAfterField = 0;
+      continue;
+    }
+    break;
+  }
+  const at = last >= 0 ? last + 1 : heading + 1;
+  if (at > 0 && !lines[at - 1].endsWith('\n')) lines[at - 1] += eol;
+  lines.splice(at, 0, `Updated: ${value}${eol}`);
+  return at;
+}
 export function splitHeaderAndBody(text) {
   const lines = splitLines(text);
   const visible = withoutFencedCode(String(text)).slice(0, lines.length);

@@ -24,7 +24,7 @@
   "shared": {
     "firstPrinciples": "从第一性原理出发。",
     "investigation": "## 调查（建议先查后问）\n- [ ] 建议先阅读本票正文、评论及仓内相关内容后再提问。\n- [ ] 建议优先复用仓内既有相关笔记（查找与存放均循仓内习惯），复用时仅记录路径与一句话结论，不粘贴全文。\n- [ ] 确认已找到的既有笔记无法回答本次问题后，再按 /research 规则新查一次，并用一句话说明不适用的原因，新笔记路径回填至正文。\n- [ ] 提问前用一句话说明已查阅范围。",
-    "sharedTools": "## 工具\n- [ ] 本仓库本地 Markdown issue 操作使用 matt-issue_create、matt-issue_get、matt-issue_list、matt-issue_patch；不手写 `.scratch` 下的票据文件。\n- [ ] 每次调用传入用户确认的工作区绝对路径 `root`；修改已有票据前用 matt-issue_get 读取 `digest`，matt-issue_patch 传 `expectedDigest`；替换正文时 `bodyDigest` 也传相同值。\n- [ ] 本地 MCP 没有 issue_report 工具；把处理中的 issue 编号和状态记录在回复中，必要时同步写入票据。\n- [ ] 每轮回复收尾时判断用户下一步；可用时调用 suggest_next_steps 提供 2~4 条最可能选项，等待拍板时列明推荐答案；没有合适下一步则不调用。",
+    "sharedTools": "## 工具\n- [ ] 本仓库本地 Markdown issue 操作使用 matt-issue_create、matt-issue_get、matt-issue_list、matt-issue_patch；不手写 `.scratch` 下的票据文件。\n- [ ] 每次调用传入用户确认的工作区绝对路径 `root`；修改已有票据前用 matt-issue_get 读取 `digest`，matt-issue_patch 传 `expectedDigest`；替换正文时 `bodyDigest` 也传相同值。\n- [ ] 本地 MCP 没有 issue_report 工具；把处理中的 issue 编号和状态记录在回复中，必要时同步写入票据。\n- [ ] 票据的 `Updated` 由 matt-issue_create / matt-issue_patch 按工具时钟自动写入，不要手算时间或自己补这一行。\n- [ ] 每轮回复收尾时判断用户下一步；可用时调用 suggest_next_steps 提供 2~4 条最可能选项，等待拍板时列明推荐答案；没有合适下一步则不调用。",
     "mapTicketAdvanceOpening": "/wayfinder\n{url}\n\n{{shared:firstPrinciples}}\n\n请按 wayfinder 技能推进这张票。\n\n{{shared:investigation}}",
     "mapTicketAdvanceWrapUp": "## 收尾\n- [ ] 结束前把这张票的真实状态写进正文；没做完的写明下一步。\n\n{{shared:sharedTools}}",
     "mapTicketAdvance": "{{shared:mapTicketAdvanceOpening}}\n\n{{shared:mapTicketAdvanceWrapUp}}"
