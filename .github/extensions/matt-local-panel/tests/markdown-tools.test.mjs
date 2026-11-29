@@ -174,6 +174,100 @@ test('issue_create stamps Updated on every object kind and issue_patch refreshes
   assert.match(mapText, /^Updated: 2026-11-30 09:02:03$/m);
 });
 
+test('issue_create reuse stamps a missing Updated row and refreshes an expired one across spec, map, and ticket', async (t) => {
+  const root = await createWorkspace(t);
+  const clock = { value: new Date('2026-11-29T04:05:00.000Z') };
+  const tools = createIssueTools({ now: () => clock.value });
+
+  const specPath = await put(root, 'reuse-stamp', 'spec.md', '# Reuse spec\r\n\r\nStatus: open\r\n\r\nSpec body.\r\n');
+  const mapPath = await put(root, 'reuse-stamp', 'map.md', '# Reuse map\r\n\r\nStatus: open\r\n\r\nMap body.\r\n');
+  const ticketPath = await put(
+    root,
+    'reuse-stamp',
+    'issues/01-reuse-task.md',
+    '# 01: Reuse task\r\n\r\nType: task\r\nStatus: needs-triage\r\nBlocked by: —\r\n\r\nTask body.\r\n',
+  );
+
+  const stages = [
+    ['2026-11-29T04:05:00.000Z', '2026-11-29 12:05:00', 'Reuse task'],
+    ['2026-11-30T01:02:03.000Z', '2026-11-30 09:02:03', ' reuse   task '],
+  ];
+  for (const [isoTime, localText, ticketTitle] of stages) {
+    clock.value = new Date(isoTime);
+    const expectedAt = Date.parse(isoTime);
+    const reusedSpec = await call(tools, 'create', { feature: 'reuse-stamp', kind: 'spec', title: 'Reuse spec' }, root);
+    const reusedMap = await call(tools, 'create', { feature: 'reuse-stamp', kind: 'map', title: 'Reuse map' }, root);
+    const reusedTicket = await call(tools, 'create', {
+      feature: 'reuse-stamp', kind: 'ticket', ticketType: 'task', title: ticketTitle,
+    }, root);
+
+    for (const [result, filePath] of [[reusedSpec, specPath], [reusedMap, mapPath], [reusedTicket, ticketPath]]) {
+      assert.equal(result.status, 'saved', JSON.stringify(result));
+      assert.equal(result.data.reused, true);
+      assert.equal(result.data.updatedAt, expectedAt);
+      const text = await readFile(filePath, 'utf8');
+      assert.match(text, new RegExp(`^Updated: ${localText}\\r?$`, 'm'));
+      assert.equal((text.match(/^Updated:/gm) || []).length, 1);
+      assert.equal(result.data.digest, hash(text));
+    }
+  }
+});
+
+test('issue_create reuse reports a partial receipt instead of saved when the refreshed Updated cannot be read back', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools({ now: () => new Date('2026-11-29T04:05:00.000Z') });
+  await put(root, 'reuse-mismatch', 'spec.md', '# Mismatch spec\r\n\r\nStatus: open\r\n\r\nSpec body.\r\n');
+  await put(
+    root,
+    'reuse-mismatch',
+    'issues/01-dup-updated.md',
+    '# 01: Duplicate Updated\r\n\r\nType: task\r\nStatus: needs-triage\r\nUpdated: 2026-11-20 08:00:00\r\nUpdated: 2026-11-21 09:00:00\r\n\r\nTask body.\r\n',
+  );
+
+  const result = await call(tools, 'create', {
+    feature: 'reuse-mismatch', kind: 'ticket', ticketType: 'task', title: 'Duplicate Updated',
+  }, root);
+  assert.notEqual(result.status, 'saved', JSON.stringify(result));
+  assert.equal(result.status, 'partial');
+  assert.ok(result.data.mismatches.includes('updated'));
+});
+
+test('issue_create reuse preserves every other byte, BOM state, and line-ending style', async (t) => {
+  const root = await createWorkspace(t);
+  const clock = { value: new Date('2026-11-22T04:00:00.000Z') };
+  const tools = createIssueTools({ now: () => clock.value });
+  const cases = [
+    ['reuse-crlf', 'CRLF', '# CRLF\r\n\r\nStatus: open\r\n\r\nCRLF body.\r\n', false],
+    ['reuse-lf', 'LF', '# LF\n\nStatus: open\n\nLF body.\n', false],
+    ['reuse-bom', 'BOM', '\uFEFF# BOM\r\n\r\nStatus: open\r\n\r\nBOM body.\r\n', true],
+    ['reuse-no-final-newline', 'No final', '# No final\n\nStatus: open\n\nBody without final newline.', false],
+  ];
+  const stages = [
+    ['2026-11-22T04:00:00.000Z', '2026-11-22 12:00:00'],
+    ['2026-11-23T05:06:07.000Z', '2026-11-23 13:06:07'],
+  ];
+  for (const [feature, title, original, hasBom] of cases) {
+    const filePath = await put(root, feature, 'spec.md', original);
+    let previousBytes = await readFile(filePath);
+    for (const [isoTime, localText] of stages) {
+      clock.value = new Date(isoTime);
+      const result = await call(tools, 'create', { feature, kind: 'spec', title }, root);
+      assert.equal(result.status, 'saved', `${feature}: ${JSON.stringify(result)}`);
+      assert.equal(result.data.reused, true);
+      assert.equal(result.data.updatedAt, Date.parse(isoTime));
+
+      const currentBytes = await readFile(filePath);
+      const currentText = currentBytes.toString('utf8');
+      assert.equal(currentText.replace(/(?:\r\n|\n)Updated: [^\r\n]*/, ''), original, `${feature}: bytes outside Updated must not change`);
+      assert.equal(currentText.includes(`Updated: ${localText}`), true, `${feature}: writes the injected clock time`);
+      assert.equal((currentText.match(/^Updated:/gm) || []).length, 1, `${feature}: keeps a single Updated row`);
+      assert.equal(currentBytes.subarray(0, 3).toString('hex') === 'efbbbf', hasBom, `${feature}: keeps BOM state`);
+      assert.notDeepEqual(previousBytes, currentBytes);
+      previousBytes = currentBytes;
+    }
+  }
+});
+
 test('issue_patch keeps the Updated line outside a Blocked by list', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();

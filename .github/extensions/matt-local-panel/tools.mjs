@@ -587,6 +587,36 @@ async function createIssue(root, args, now = () => new Date()) {
       targetExisted = info.isDirectory() && !info.isSymbolicLink();
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     const realDirectory = await ensureDirectoryWithin(root, targetDirectory);
+    const writeTargetFile = async (absolutePath, relativePath, markdown, bom = false) => {
+      try {
+        await atomicWrite(absolutePath, writeDocument({ text: markdown, bom }));
+        return null;
+      } catch (error) {
+        const data = { directory: { status: targetExisted ? 'unchanged' : 'created', path: realDirectory }, file: { status: 'failed', path: relativePath } };
+        return receipt(targetExisted ? 'rejected' : 'partial', targetExisted ? `文件写入失败：${errorMessage(error)}` : `目录已创建但文件写入失败：${errorMessage(error)}`, data);
+      }
+    };
+    const reuseExisting = async ({ relativePath, absolutePath, existing, message, number = null, entries = [] }) => {
+      const lines = existing.text.split(/(?<=\n)/);
+      replaceHeaderField(lines, UPDATED_FIELD_PATTERN, updated, existing.eol);
+      const markdown = lines.join('');
+      const writeFailure = await writeTargetFile(absolutePath, relativePath, markdown, existing.bom);
+      if (writeFailure) return writeFailure;
+      const written = readDocument(await readSafeBuffer(root, relativePath));
+      const actualDigest = digest(written.text);
+      const reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: written.text, number, entries });
+      const mismatches = [];
+      if (written.text !== markdown || written.bom !== existing.bom) mismatches.push('markdown');
+      if (parseUpdatedValue(updated) !== reparsed.fieldUpdatedAt) mismatches.push('updated');
+      if (mismatches.length) {
+        return receipt('partial', '文件已写入但读回核对不符。', {
+          relativePath, digest: actualDigest, mismatches, findings: reparsed.findings,
+        });
+      }
+      return receipt('saved', message, {
+        number: number === null ? null : Number(number), relativePath, reused: true, digest: actualDigest, updatedAt: reparsed.fieldUpdatedAt,
+      });
+    };
     if (kind !== 'ticket') {
       const relativePath = relativeFeaturePath(feature, `${kind}.md`);
       const absolutePath = path.join(realDirectory, `${kind}.md`);
@@ -598,7 +628,7 @@ async function createIssue(root, args, now = () => new Date()) {
             && normalizeBlocked(parsed.blockedBy).join('|') !== normalizeBlocked(blockedBy).join('|')) {
             return receipt('rejected', '规格已存在；请使用 issue_patch 更新 Blocked by。', { relativePath });
           }
-          return receipt('saved', `${kind === 'spec' ? '规格' : '探索地图'}已存在，复用原文件。`, { number: null, relativePath, reused: true, digest: digest(existing.text) });
+          return reuseExisting({ relativePath, absolutePath, existing, message: `${kind === 'spec' ? '规格' : '探索地图'}已存在，复用原文件。` });
         }
         return receipt('rejected', `${kind === 'spec' ? '规格' : '探索地图'}文件已存在且标题不同，未覆盖原文件。`, { relativePath });
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -607,11 +637,8 @@ async function createIssue(root, args, now = () => new Date()) {
         if (failure) return receipt('rejected', failure.message, failure.data);
       }
       const markdown = createMarkdown({ kind, title, status, blockedBy, body: args.body, updated });
-      try { await atomicWrite(absolutePath, writeDocument({ text: markdown })); }
-      catch (error) {
-        const data = { directory: { status: targetExisted ? 'unchanged' : 'created', path: realDirectory }, file: { status: 'failed', path: relativePath } };
-        return receipt(targetExisted ? 'rejected' : 'partial', targetExisted ? `文件写入失败：${errorMessage(error)}` : `目录已创建但文件写入失败：${errorMessage(error)}`, data);
-      }
+      const writeFailure = await writeTargetFile(absolutePath, relativePath, markdown);
+      if (writeFailure) return writeFailure;
       const written = readDocument(await readSafeBuffer(root, relativePath));
       if (written.text !== markdown || written.bom) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, expectedDigest: digest(markdown), actualDigest: digest(written.text) });
       return receipt('saved', `${kind === 'spec' ? '规格' : '探索地图'}已创建。`, { number: null, relativePath, reused: false, digest: digest(written.text) });
@@ -625,7 +652,10 @@ async function createIssue(root, args, now = () => new Date()) {
         const existing = readDocument(await readSafeBuffer(root, relativePath));
         const parsed = await parseRecord(root, { feature, kind: 'ticket', relativePath, markdown: existing.text, number, entries });
         if (parsed.ticketType === ticketType && normalized(parsed.title) === normalized(title)) {
-          return receipt('saved', '相同类型和标题的票据已存在，复用原文件。', { number: Number(number), relativePath, reused: true, digest: digest(existing.text) });
+          return reuseExisting({
+            relativePath, absolutePath: path.join(realDirectory, entry.name), existing,
+            message: '相同类型和标题的票据已存在，复用原文件。', number, entries,
+          });
         }
       } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     }
@@ -646,11 +676,8 @@ async function createIssue(root, args, now = () => new Date()) {
     if (parsed.parentKind === null && parsed.typeIssue) {
       return receipt('rejected', '票据类型无法写入父级，未创建文件。', { typeIssue: parsed.typeIssue, findings: parsed.findings });
     }
-    try { await atomicWrite(absolutePath, writeDocument({ text: markdown })); }
-    catch (error) {
-      const data = { directory: { status: targetExisted ? 'unchanged' : 'created', path: realDirectory }, file: { status: 'failed', path: relativePath } };
-      return receipt(targetExisted ? 'rejected' : 'partial', targetExisted ? `文件写入失败：${errorMessage(error)}` : `目录已创建但文件写入失败：${errorMessage(error)}`, data);
-    }
+    const writeFailure = await writeTargetFile(absolutePath, relativePath, markdown);
+    if (writeFailure) return writeFailure;
     const written = readDocument(await readSafeBuffer(root, relativePath));
     if (written.text !== markdown || written.bom) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, expectedDigest: digest(markdown), actualDigest: digest(written.text) });
     return receipt('saved', '票据已创建。', { number: allocated, relativePath, reused: false, digest: digest(written.text) });

@@ -1,9 +1,11 @@
 # 36: issue_create 复用已有票据时补写 Updated 时间
 
 Type: task
-Status: ready-for-agent
-Label: bug, ready-for-agent
+Status: done
+Label: bug
 Blocked by: —
+Assignees: Copilot
+Updated: 2026-11-29 17:38:32
 ## 要构建什么
 
 `issue_create` 命中已有票据并返回 `reused: true` 时，票面时间也应当是真实的最后修改时间。现在复用分支只把旧文件原样交回，被复用的旧票会长期停在**没有 `Updated`** 的状态，列表排序只能一直回退文件时间，与票 35「只要改动经过工具，票面时间就是真实修改时间」的口径不一致。
@@ -23,11 +25,11 @@ Blocked by: —
 
 ## 验收判据
 
-- [ ] 对已存在且没有 `Updated` 的票据调用 `issue_create`，返回 `reused: true`，文件里出现当前工具时钟的 `Updated` 行。
-- [ ] 对已有过期 `Updated` 的票据复用后，该值刷新为当前工具时钟时间，且文件里只有一行 `Updated`。
-- [ ] 复用回执的 `updatedAt` 与文件内容一致；读回不符时回执不是 `saved`。
-- [ ] 复用写入不改变 BOM 状态与换行风格（沿用现有字节保真用例的断言方式）。
-- [ ] `node --test "tests/*.test.mjs"` 全绿，`skipped` 不增加。
+- [x] 对已存在且没有 `Updated` 的票据调用 `issue_create`，返回 `reused: true`，文件里出现当前工具时钟的 `Updated` 行。
+- [x] 对已有过期 `Updated` 的票据复用后，该值刷新为当前工具时钟时间，且文件里只有一行 `Updated`。
+- [x] 复用回执的 `updatedAt` 与文件内容一致；读回不符时回执不是 `saved`。
+- [x] 复用写入不改变 BOM 状态与换行风格（沿用现有字节保真用例的断言方式）。
+- [x] `node --test "tests/*.test.mjs"` 全绿，`skipped` 不增加。
 
 ## 不在本票范围
 
@@ -40,3 +42,16 @@ Blocked by: —
 - 复用处：`tools.mjs` 的 `createIssue` 里 `reused: true` 的返回分支，以及 `createMarkdown` 的调用条件。
 - 写入与核对：`replaceHeaderField`（`document.mjs`）、`formatUpdatedValue` / `parseUpdatedValue`（`markdown.mjs`）、`patchIssue` 里既有的读回核对段。
 - 测试：`tests/markdown-tools.test.mjs`，可仿照 `issue_create stamps Updated on every object kind and issue_patch refreshes it` 用注入固定时钟。
+
+## Comments
+
+### Copilot — 2026-11-29T09:38:32.777Z
+
+## 实施结果
+
+已完成并验证，状态转为 `done`。
+
+- `tools.mjs`：`createIssue` 提取 `writeTargetFile` 与 `reuseExisting`，在 `spec` / `map` 与 `ticket` 两条 `reused: true` 分支返回前，调用 `replaceHeaderField(lines, UPDATED_FIELD_PATTERN, updated, existing.eol)` 将 `Updated` 刷新为工具注入时钟的当前时间，并以 `writeDocument({ text: markdown, bom: existing.bom })` 原子写回；随后做字节/BOM 与 `parseUpdatedValue(updated) === reparsed.fieldUpdatedAt` 读回核对，核对不符返回 `partial`，核对通过则在 `saved` 回执中返回最新 `digest` 与 `updatedAt`。
+- `tests/markdown-tools.test.mjs`：新增 3 条测试覆盖三类对象无 `Updated` 首次复用补写与过期 `Updated` 再次复用原地刷新、重复 `Updated` 导致读回不符时返回 `partial` 而非 `saved`、以及 CRLF / LF / BOM / 无末尾换行四类文档复用时的字节保真。
+- 验证：`node --test "tests/*.test.mjs"` → **285 tests / 284 pass / 0 fail / 1 skipped**（`skipped` 不增加）。
+
