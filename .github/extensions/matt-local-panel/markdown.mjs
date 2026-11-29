@@ -6,6 +6,8 @@ const TRIAGE_LABELS = new Set([
   'wontfix',
 ]);
 const TICKET_TYPES = new Set(['research', 'prototype', 'grilling', 'task']);
+// 固定组合：父对象类型决定票据 Type，目录决定归属，归属再决定 Type。反向表用于「Type 与目录是否一致」。
+const PARENT_TICKET_TYPE = new Map([['spec', 'task'], ['map', 'grilling']]);
 const MARKER_KINDS = new Set([
   'map', 'spec', 'ticket', 'research', 'prototype', 'grilling', 'task', 'bug', 'issue',
 ]);
@@ -21,6 +23,20 @@ export function normalized(value) {
 // 终态按状态值判定，不按票种：`done` / `resolved` / `wontfix` / `closed` 都表示这张票结束了，
 // 不再阻塞后续的票。三类对象的状态取值本来就不同，按值统一后「谁当依赖」不再影响结论。
 const COMPLETION_STATUSES = new Set(['done', 'resolved', 'wontfix', 'closed']);
+
+// 归属未定时才需要状态线索。triage 五态（含 `wontfix`）与 `claimed` 在实施票和决策票里
+// 都合法，不作推断；空状态同样不作推断。这里是全仓唯一一处状态推断口径。
+const BASE_UNINFORMATIVE_STATUSES = new Set([...TRIAGE_LABELS, 'claimed']);
+
+function inferTaskFromStatus(status) {
+  const base = normalized(status);
+  if (!base) return '';
+  return BASE_UNINFORMATIVE_STATUSES.has(base) ? '' : 'task';
+}
+
+// 扫描层与解析层共用这一处判断：状态本身能否说明这是一张实施票。
+// 返回值与 inferTaskFromStatus 完全同源，不另写状态集合。
+export const inferredTaskType = inferTaskFromStatus;
 
 export function isCompletedStatus(status) {
   return COMPLETION_STATUSES.has(normalized(status));
@@ -271,25 +287,25 @@ export function parseMattMarkdown({
   if (fieldType && markedTicketType && fieldType !== markedTicketType) {
     addFinding('Type 字段与 DSH-ISSUE-KIND 标记冲突。', true);
   }
-  const rawTypeStatus = visibleValues(outside, 'Status')[0] || metadataValues(raw, 'DSH-STATUS')[0] || '';
-  // 缺 Type 时的归属线索：`claimed` / `wontfix` 只说明还在处理或已终止，不提供线索。
-  const uninformativeStatus = ['claimed', 'wontfix'].includes(normalized(rawTypeStatus));
-  // triage 五态在两套票据里都合法（docs/agents/triage-labels.md），单看它分不出实施票还是决策票。
-  const triageStatusOnly = TRIAGE_LABELS.has(normalized(rawTypeStatus));
-  // 有目录归属时按目录定：map 目录下是决策票，spec 目录下是实施票；
-  // 没有目录归属时（扫描第一遍）只能靠状态：不含 triage 五态时按实施票推断。
-  const inferredType = parentKind
-    ? (parentKind === 'map' ? 'grilling' : 'task')
-    : (uninformativeStatus || triageStatusOnly ? '' : 'task');
-  const inferStandardTask = kind === 'ticket'
-    && !typeValues.length
-    && !markedTicketType
-    && !!inferredType;
-  let ticketType = conflictingTypeValues ? '' : fieldType || markedTicketType || (inferStandardTask ? inferredType : '');
-  let ticketTypeSource = fieldType ? 'visible' : markedTicketType ? 'metadata' : inferStandardTask ? 'inferred' : null;
+  // 缺 Type 时只看可见 Status 行取状态线索（ADR 0003：可见 Status 行是状态的唯一权威来源）。
+  const visibleStatusForType = visibleValues(outside, 'Status')[0] || '';
+  // 显式 Type 永远最高优先；缺 Type 时按归属定：spec → task，map → 决策票（PARENT_TICKET_TYPE）。
+  // 状态只在这两者都缺时兜底，口径统一在 inferTaskFromStatus 里。
+  const explicitType = conflictingTypeValues ? '' : (fieldType || markedTicketType);
+  let ticketType = explicitType;
+  let ticketTypeSource = fieldType ? 'visible' : markedTicketType ? 'metadata' : null;
+  if (!explicitType && kind === 'ticket') {
+    const directoryType = PARENT_TICKET_TYPE.get(parentKind);
+    const statusType = directoryType ? '' : inferTaskFromStatus(visibleStatusForType);
+    const inferredType = directoryType || statusType;
+    ticketType = inferredType;
+    ticketTypeSource = inferredType ? 'inferred' : null;
+  }
   let typeIssue = null;
   let explicitParentTypeMismatch = false;
   if (kind === 'ticket') {
+    // 反向查固定组合：Type → 应属目录，用于发现「票放错了容器」。
+    const expectedParentKind = [...PARENT_TICKET_TYPE].find(([, type]) => type === ticketType)?.[0] ?? null;
     if (conflictingTypeValues) {
       typeIssue = 'conflict';
     } else if (!ticketType) {
@@ -300,10 +316,10 @@ export function parseMattMarkdown({
       addFinding(`无法识别的 Type 值：${ticketType}。`);
       ticketType = '';
       ticketTypeSource = null;
+    } else if (parentKind && expectedParentKind && parentKind !== expectedParentKind) {
+      // 目录是固定组合的唯一来源：Type 与所在目录对不上，说明票放错了容器。
+      addFinding(`票据 Type 与所在目录（${parentKind}.md）不一致。`, true);
     }
-    const expectedParentKind = ticketType === 'task'
-      ? 'spec'
-      : ['research', 'prototype', 'grilling'].includes(ticketType) ? 'map' : null;
     explicitParentTypeMismatch = !!expectedParentKind && parentValues.some((value) => {
       const declaredKind = explicitParentKind(value);
       return declaredKind && declaredKind !== expectedParentKind;

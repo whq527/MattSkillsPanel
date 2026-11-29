@@ -141,15 +141,14 @@ test('parent without an explicit title uses its feature name without a warning',
   }
 });
 
-// 挂起：缺 Type 的票据在 spec.md 与 map.md 同目录时归属不确定，根因是 parseMattMarkdown
-// 的 parentKind 参数在部分调用路径下不参与 ticketType 推断（见 parentKind 缺陷票）。
-test.skip('tickets from the current to-tickets template infer task Type and preserve Category', async (t) => {
+// to-tickets 模板不写 Type。状态本身分不出实施票还是决策票，归属要靠目录：
+// 目录只剩 spec.md 一种容器时按目录定归属，这条用例守住这段靶向重解析。
+test('tickets from the current to-tickets template infer task Type and preserve Category', async (t) => {
   const root = await createWorkspace(t);
   const feature = path.join(root, '.scratch', 'skill-format');
   const issues = path.join(feature, 'issues');
   await mkdir(issues, { recursive: true });
   await writeFile(path.join(feature, 'spec.md'), '# Skill format spec\n');
-  await writeFile(path.join(feature, 'map.md'), '# Skill format map\n');
   await writeFile(path.join(issues, '01-standard-ticket.md'),
     '# 01: Standard ticket\n\n'
       + '**What to build:** Support a skill-generated ticket without a Type field.\n\n'
@@ -163,7 +162,6 @@ test.skip('tickets from the current to-tickets template infer task Type and pres
   const snapshot = await (await selectRoot(panel, root)).json();
   const ticket = snapshot.tickets[0];
   const spec = snapshot.parents.find((item) => item.kind === 'spec');
-  const map = snapshot.parents.find((item) => item.kind === 'map');
 
   assert.equal(ticket.ticketType, 'task');
   assert.equal(ticket.ticketTypeSource, 'inferred');
@@ -173,7 +171,8 @@ test.skip('tickets from the current to-tickets template infer task Type and pres
   assert.equal(ticket.parentId, spec.id);
   assert.equal(ticket.recognition, '已识别');
   assert.deepEqual(spec.childIds, [ticket.id]);
-  assert.deepEqual(map.childIds, []);
+  // 目录里没有 map.md，就没有决策票容器可分走这张票。
+  assert.equal(snapshot.parents.filter((item) => item.kind === 'map').length, 0);
 
   const preview = await (await readObject(panel, ticket.id)).json();
   assert.equal(preview.object.category, 'enhancement');

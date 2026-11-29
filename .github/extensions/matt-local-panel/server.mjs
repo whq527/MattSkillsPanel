@@ -321,18 +321,16 @@ export async function scanWorkspace(root) {
         // 第一遍解析只为拿到显式 Type；缺 Type 的推送由下面的靶向重解析补齐，不在这里猜。
         const explicitKind = initial.ticketType === 'task' ? 'spec'
           : ['research', 'prototype', 'grilling'].includes(initial.ticketType) ? 'map' : null;
-        const statusOnlyTask = !explicitKind && ['open', 'in-progress', 'review'].includes(normalized(initial.status));
-        // 缺 Type 时唯一的归属线索是「目录里只有一种容器」：triage 五态在两套票据里都合法，
-        // 两种容器都在（或都不在）就留给「未知父级」，不猜。
-        const kindWithoutType = !explicitKind && !statusOnlyTask && parentsByKind.size === 1
+        // 归属只能来自目录（固定组合）：显式 Type 给出归属，或目录只剩一种容器。
+        // 两者都定不了就落「未知父级」，不再按状态猜——状态分不出实施票与决策票，
+        // 猜出来的归属会让首遍与二遍解析得出不同结论。
+        const kindWithoutType = !explicitKind && parentsByKind.size === 1
           ? [...parentsByKind.keys()][0]
           : null;
-        // 重解析一次让推断吃到 parentKind：只有它真的推出了 Type 才采用，否则照旧落到未知父级。
+        // 重解析一次让推断吃到 parentKind：有目录归属按目录定（PARENT_TICKET_TYPE）。
         const trial = explicitKind || !kindWithoutType ? null
           : parseMattMarkdown({ ...ticketBaseContext, parentKind: kindWithoutType, parentId: null, parentConflict: false, markdown: raw });
-        const targetParentKind = trial && trial.ticketType
-          ? kindWithoutType
-          : explicitKind || (statusOnlyTask ? 'spec' : null);
+        const targetParentKind = trial && trial.ticketType ? kindWithoutType : explicitKind;
         let parentKind = null;
         let parentId = null;
         let virtualReason = null;
