@@ -83,3 +83,39 @@ test('launcher rejects unknown arguments instead of guessing a root', async (t) 
   assert.notEqual(exit.code, 0);
   assert.match(result.stderr, /未知参数/);
 });
+
+test('launcher still starts without .scratch and lets the user select a workspace manually', async (t) => {
+  const emptyRoot = await mkdtemp(path.join(os.tmpdir(), 'matt-panel-empty-'));
+  t.after(() => rm(emptyRoot, { recursive: true, force: true }));
+
+  const { result, exited } = await startLauncher(t, ['--root', emptyRoot, '--no-open']);
+  const url = await waitForUrl(result);
+  assert.ok(url, `无 .scratch 时也应启动面板。stdout=${result.stdout} stderr=${result.stderr}`);
+
+  const sessionResponse = await fetch(new URL('/api/session', url));
+  assert.equal(sessionResponse.status, 200);
+  const session = await sessionResponse.json();
+  assert.equal(session.root, null);
+  assert.equal(session.scratchPresent, false);
+  assert.match(session.workspaceMessage, /手动选择/);
+
+  const origin = new URL(url).origin;
+  const selectResponse = await fetch(new URL('/api/select-root', url), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: origin,
+      'Sec-Fetch-Site': 'same-origin',
+    },
+    body: JSON.stringify({ root: emptyRoot }),
+  });
+  assert.equal(selectResponse.status, 200);
+  const selected = await selectResponse.json();
+  assert.equal(selected.root, emptyRoot);
+  assert.equal(selected.workspaceSource, 'manual');
+  assert.equal(selected.scratchPresent, false);
+
+  result.child.kill('SIGTERM');
+  const exit = await exited;
+  assert.equal(exit.signal ?? exit.code, 'SIGTERM');
+});

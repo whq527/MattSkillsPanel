@@ -1,17 +1,18 @@
 // 浏览器版面板入口：不开 Copilot 会话，直接在本机起一条前端 + 接口都齐全的只读面板。
-// 双击 launch-server.cmd 即可；没有绑定会话时工作区根默认取扩展所在仓库，可用参数换成别的仓库。
+// 双击 launch-server.cmd 即可；默认尝试识别扩展所在仓库，未能自动识别时也照常启动并允许在面板里手动选择目录。
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { createPanelServer } from './server.mjs';
+import { validateWorkspaceRoot } from './workspace.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 
 const USAGE = [
   '用法：launch-server.cmd [工作区根目录] [--root 目录] [--no-open]',
   '',
-  '  工作区根目录   含 .scratch 的本地目录；省略时使用本扩展所在仓库的根目录。',
+  '  工作区根目录   本地工作区目录；省略时默认尝试本扩展所在仓库，无法识别时仍会启动并在页面中手动选择。',
   '  --root 目录    同上，供需要显式指明时使用。',
   '  --no-open      只起服务并打印地址，不自动打开浏览器。',
 ].join('\n');
@@ -54,23 +55,31 @@ function openInBrowser(url) {
 }
 
 const options = parseArguments(process.argv.slice(2));
-// 双击启动时没有会话目录，默认落在扩展所在仓库（.github/extensions/matt-local-panel 往上三级）。
-const root = path.resolve(options.root || path.join(extensionDirectory, '..', '..', '..'));
+const explicitRoot = options.root ? path.resolve(options.root) : null;
+if (explicitRoot) {
+  try {
+    await validateWorkspaceRoot(explicitRoot);
+  } catch (error) {
+    fail(`无法把 ${explicitRoot} 作为工作区根：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+// 双击启动时没有会话目录，默认尝试扩展所在仓库（.github/extensions/matt-local-panel 往上三级）；
+// 无法自动识别（如用户区安装或目录尚无 .scratch）时仍照常启动，由用户在浏览器面板里手动选择目录。
+const candidateRoot = explicitRoot ?? path.resolve(path.join(extensionDirectory, '..', '..', '..'));
 
 let panel;
 try {
-  panel = await createPanelServer({ sessionWorkingDirectory: root });
+  panel = await createPanelServer();
 } catch (error) {
   fail(`面板启动失败：${error instanceof Error ? error.message : String(error)}`);
 }
 
-const session = await panel.setSessionWorkspace(root ?? null);
-if (!session.root) {
-  await panel.close();
-  fail(`无法把 ${root ?? '(未指定目录)'} 作为工作区根：${session.workspaceMessage ?? '目录未确认。'}`);
-}
+const session = await panel.setSessionWorkspace(candidateRoot);
+const workspaceSummary = session.root
+  ? `工作区根：${session.root}`
+  : `工作区根：未自动识别（请在浏览器面板中手动选择目录）${session.workspaceMessage ? `\n提示：${session.workspaceMessage}` : ''}`;
 
-process.stdout.write(`Matt Local Markdown 已启动：${panel.url}\n工作区根：${session.root}\n按 Ctrl+C 结束。\n`);
+process.stdout.write(`Matt Local Markdown 已启动：${panel.url}\n${workspaceSummary}\n按 Ctrl+C 结束。\n`);
 if (options.open) openInBrowser(panel.url);
 
 const shutdown = async (signal) => {
