@@ -35,52 +35,75 @@ function ticket(id, ticketType, status, parentId = null, labels = [], overrides 
   };
 }
 
-test('groups and children follow the requested sort inside a filtered view', () => {
+test('groups and children follow independent parent and child sorts inside a filtered view', () => {
   // 父级时间由票 34 取自身与子票最大值，因此这里按「父级 = 其子票最新」构造，与真实快照一致。
-  const older = parent('zeta', 'spec', 'open', ['t1', 't2'], [], { updatedAt: 500 });
+  const older = parent('zeta', 'spec', 'open', ['t10', 't2'], [], { updatedAt: 500 });
   const newer = parent('alpha', 'spec', 'open', ['t3'], [], { updatedAt: 900 });
   const tickets = [
-    ticket('t1', 'task', 'open', 'zeta', [], { updatedAt: 300 }),
+    ticket('t10', 'task', 'open', 'zeta', [], { updatedAt: 300 }),
     ticket('t2', 'task', 'open', 'zeta', [], { updatedAt: 500 }),
     ticket('t3', 'task', 'open', 'alpha', [], { updatedAt: 900 }),
-    ticket('u1', 'task', 'open', null, [], { updatedAt: 700 }),
-    ticket('u2', 'task', 'open', null, [], { updatedAt: 200 }),
+    ticket('u10', 'task', 'open', null, [], { updatedAt: 200 }),
+    ticket('u2', 'task', 'open', null, [], { updatedAt: 700 }),
   ];
   const snapshot = { parents: [older, newer], tickets, unowned: tickets.slice(3) };
 
-  const byUpdate = deriveCardFilterView(snapshot, { status: 'all', sort: { by: 'updated', direction: 'desc' } });
-  assert.deepEqual(byUpdate.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
-    ['alpha', ['t3']],
-    ['zeta', ['t2', 't1']],
-  ]);
-  assert.deepEqual(byUpdate.unowned.map(({ id }) => id), ['u1', 'u2']);
-
-  const byNumber = deriveCardFilterView(snapshot, { status: 'all', sort: { by: 'number', direction: 'asc' } });
-  assert.deepEqual(byNumber.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
-    ['alpha', ['t3']],
-    ['zeta', ['t1', 't2']],
-  ]);
-  assert.deepEqual(byNumber.unowned.map(({ id }) => id), ['u1', 'u2']);
-
-  // 按编号时父级按目录名（featureName）文本排：alpha 在 zeta 之前，与更新时间无关。
-  const byNumberDesc = deriveCardFilterView(snapshot, { status: 'all', sort: { by: 'number', direction: 'desc' } });
-  assert.deepEqual(byNumberDesc.groups.map(({ parent: item }) => item.id), ['zeta', 'alpha']);
-  // 排序只改渲染顺序：可见集合与计数与默认口径逐项相同。
+  // 默认：父票按更新倒序，组内子票与归属不明确区按更新正序。
   const plain = deriveCardFilterView(snapshot, { status: 'all' });
-  assert.equal(byNumber.visibleCount, plain.visibleCount);
-  assert.equal(byNumber.totalCount, plain.totalCount);
-  assert.deepEqual([...byNumber.typeOptions].map(({ value }) => value), [...plain.typeOptions].map(({ value }) => value));
+  assert.deepEqual(plain.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
+    ['alpha', ['t3']],
+    ['zeta', ['t10', 't2']],
+  ]);
+  assert.deepEqual(plain.unowned.map(({ id }) => id), ['u10', 'u2']);
+
+  // 只改父票为正序：分组翻面，子票与归属不明确区保持默认更新正序。
+  const parentAsc = deriveCardFilterView(snapshot, {
+    status: 'all',
+    sort: { parent: { direction: 'asc' }, child: { by: 'updated', direction: 'asc' } },
+  });
+  assert.deepEqual(parentAsc.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
+    ['zeta', ['t10', 't2']],
+    ['alpha', ['t3']],
+  ]);
+  assert.deepEqual(parentAsc.unowned.map(({ id }) => id), ['u10', 'u2']);
+
+  // 子票 4 种组合（更新/票号 × 倒序/正序）互不影响父票分组顺序。
+  const childCases = [
+    [{ by: 'updated', direction: 'desc' }, ['t2', 't10'], ['u2', 'u10']],
+    [{ by: 'updated', direction: 'asc' }, ['t10', 't2'], ['u10', 'u2']],
+    [{ by: 'number', direction: 'asc' }, ['t2', 't10'], ['u2', 'u10']],
+    [{ by: 'number', direction: 'desc' }, ['t10', 't2'], ['u10', 'u2']],
+  ];
+  for (const [childSort, expectedZetaChildren, expectedUnowned] of childCases) {
+    const view = deriveCardFilterView(snapshot, {
+      status: 'all',
+      sort: { parent: { direction: 'desc' }, child: childSort },
+    });
+    assert.deepEqual(view.groups.map(({ parent: item }) => item.id), ['alpha', 'zeta']);
+    assert.deepEqual(view.groups[1].children.map(({ id }) => id), expectedZetaChildren);
+    assert.deepEqual(view.unowned.map(({ id }) => id), expectedUnowned);
+    assert.equal(view.visibleCount, plain.visibleCount);
+    assert.equal(view.totalCount, plain.totalCount);
+    assert.deepEqual(view.typeOptions.map(({ value }) => value), plain.typeOptions.map(({ value }) => value));
+  }
 });
 
-test('an unrecognized sort falls back to newest update first', () => {
-  const a = parent('alpha', 'spec', 'open', ['t1'], [], { updatedAt: 100 });
-  const b = parent('beta', 'spec', 'open', ['t2'], [], { updatedAt: 500 });
+test('an unrecognized sort falls back to parent newest-first and child oldest-first', () => {
+  const a = parent('alpha', 'spec', 'open', ['t1', 't2'], [], { updatedAt: 100 });
+  const b = parent('beta', 'spec', 'open', ['t3'], [], { updatedAt: 500 });
   const tickets = [
     ticket('t1', 'task', 'open', 'alpha', [], { updatedAt: 100 }),
-    ticket('t2', 'task', 'open', 'beta', [], { updatedAt: 500 }),
+    ticket('t2', 'task', 'open', 'alpha', [], { updatedAt: 50 }),
+    ticket('t3', 'task', 'open', 'beta', [], { updatedAt: 500 }),
   ];
-  const view = deriveCardFilterView({ parents: [a, b], tickets, unowned: [] }, { status: 'all', sort: { by: 'nope' } });
-  assert.deepEqual(view.groups.map(({ parent: item }) => item.id), ['beta', 'alpha']);
+  const view = deriveCardFilterView({ parents: [a, b], tickets, unowned: [] }, {
+    status: 'all',
+    sort: { parent: { by: 'number', direction: 'nope' }, child: { by: 'nope', direction: 'nope' } },
+  });
+  assert.deepEqual(view.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
+    ['beta', ['t3']],
+    ['alpha', ['t2', 't1']],
+  ]);
 });
 
 test('unfinished view filters terminal cards by type and keeps unknown states and matching child groups', () => {

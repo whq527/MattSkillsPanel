@@ -9,7 +9,7 @@ import {
 import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.mjs';
 import { splitSearchTerms } from './card-search.mjs';
 import {
-  CARD_SORT_BY_OPTIONS, CARD_SORT_DIRECTION_OPTIONS, DEFAULT_CARD_SORT, cardSortOf, sortNote,
+  CARD_SORT_BY_OPTIONS, CARD_SORT_DIRECTION_OPTIONS, CARD_SORT_GROUP_KEYS, cardSortOf, sortNote, updateCardSort,
 } from './group-order.mjs';
 import { previewRetained, primarySearchHitId } from './card-search-keyboard.mjs';
 import { splitTextByTerms } from './markdown-highlight.mjs';
@@ -136,8 +136,8 @@ const FONT_SIZE_PREFERENCES = [
 ];
 let snapshot = null;
 let cardFilters = { status: 'unfinished', types: [], labels: [] };
-// 排序选择随刷新保留；重新打开面板、手动确认目录、切换工作区时回到默认（更新 · 倒序）。
-let cardSort = { ...DEFAULT_CARD_SORT };
+// 排序选择随刷新保留；重新打开面板、手动确认目录、切换工作区时回到默认（父票按更新倒序、子票按更新正序）。
+let cardSort = cardSortOf();
 // 检索词与模式随刷新保留，寿命与折叠状态一致；重新打开面板、手动确认目录、切换工作区时清空回到筛选。
 let cardSearch = { text: '', mode: 'filter' };
 // 正文检索的命中与在途请求序号；命中标记由 bodyHitHits 决定是否展示。
@@ -1041,16 +1041,17 @@ function appendChipGroup(container, { keyPrefix, key, label, roleLabel, rowClass
   nextFocus?.focus({ preventScroll: true });
 }
 
-// 排序胶囊复用筛选胶囊的外观与 aria-pressed 语义，单独占一行；渲染顺序固定为 Label → 排序。
-function renderCardSortControls() {
-  const focused = document.activeElement?.closest?.('button[data-sort-group]');
-  const focus = { key: focused?.dataset.sortGroup, value: focused?.dataset.sortValue };
+// 排序胶囊复用筛选胶囊的外观与 aria-pressed 语义，单独占行；渲染顺序固定为 Label → 父票排序 → 子票排序 → 子票方向。
+function renderCardSortControls(focus = {}) {
   appendChipGroup(cardFilterControls, {
-    keyPrefix: 'sort', key: 'by', label: '排序', roleLabel: '排序依据', rowClass: 'card-sort-group',
-  }, CARD_SORT_BY_OPTIONS, (value) => value === cardSort.by, focus);
+    keyPrefix: 'sort', key: CARD_SORT_GROUP_KEYS.parentDirection, label: '父票排序', roleLabel: '父票排序（按更新）', rowClass: 'card-sort-group',
+  }, CARD_SORT_DIRECTION_OPTIONS, (value) => value === cardSort.parent.direction, focus);
   appendChipGroup(cardFilterControls, {
-    keyPrefix: 'sort', key: 'direction', label: '方向', roleLabel: '排序方向', rowClass: 'card-sort-group',
-  }, CARD_SORT_DIRECTION_OPTIONS, (value) => value === cardSort.direction, focus);
+    keyPrefix: 'sort', key: CARD_SORT_GROUP_KEYS.childBy, label: '子票排序', roleLabel: '子票排序依据', rowClass: 'card-sort-group',
+  }, CARD_SORT_BY_OPTIONS, (value) => value === cardSort.child.by, focus);
+  appendChipGroup(cardFilterControls, {
+    keyPrefix: 'sort', key: CARD_SORT_GROUP_KEYS.childDirection, label: '子票方向', roleLabel: '子票排序方向', rowClass: 'card-sort-group',
+  }, CARD_SORT_DIRECTION_OPTIONS, (value) => value === cardSort.child.direction, focus);
   cardFilterControls.setAttribute('data-sort-note', sortNote(cardSort));
 }
 // 多选胶囊组的「全部」是清空项：值留空、带 filterClear，选中态看的是「一项都没选」。
@@ -1079,6 +1080,11 @@ function renderCardFilterControls(view) {
     value: focused?.dataset.filterValue,
     clear: focused?.dataset.filterClear === 'true',
   };
+  const focusedSort = document.activeElement?.closest?.('button[data-sort-group]');
+  const sortFocus = {
+    key: focusedSort?.dataset.sortGroup,
+    value: focusedSort?.dataset.sortValue,
+  };
   cardFilterControls.replaceChildren();
 
   appendChipGroup(cardFilterControls, { keyPrefix: 'filter', key: 'status', label: '状态' },
@@ -1091,7 +1097,7 @@ function renderCardFilterControls(view) {
   appendMultiChipGroup(cardFilterControls, 'types', 'Type', view.typeOptions, cardFilters.types, focus);
   appendMultiChipGroup(cardFilterControls, 'labels', 'Label',
     view.labelOptions.map((label) => ({ value: label, label })), cardFilters.labels, focus);
-  renderCardSortControls();
+  renderCardSortControls(sortFocus);
 }
 function syncSearchResetButton() {
   cardSearchClear.hidden = cardSearch.text === '';
@@ -2268,7 +2274,7 @@ rootForm.addEventListener('submit', (event) => {
   selectedPreviewMarkdown = null;
   narrowPreviewOpen = false;
   cardFilters = { status: 'unfinished', types: [], labels: [] };
-  cardSort = { ...DEFAULT_CARD_SORT };
+  cardSort = cardSortOf();
   cardSearch = { text: '', mode: 'filter' };
   bodySearchDebounce.cancel();
   bodySearch = createBodySearchState();
@@ -2589,7 +2595,7 @@ cardFilterControls.addEventListener('click', (event) => {
   const sortButton = event.target.closest('button[data-sort-group]');
   if (sortButton && cardFilterControls.contains(sortButton)) {
     const { sortGroup, sortValue } = sortButton.dataset;
-    cardSort = cardSortOf({ ...cardSort, [sortGroup]: sortValue });
+    cardSort = updateCardSort(cardSort, sortGroup, sortValue);
     renderList();
     return;
   }

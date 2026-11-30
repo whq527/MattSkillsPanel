@@ -1063,23 +1063,34 @@ test('serves the action modules the panel imports, and only same-origin', async 
   }
 });
 
-test('the sort chips live on their own row under the Label group and use the filter chip contract', async (t) => {
+test('the sort chips split parent and child controls under the Label group and use the filter chip contract', async (t) => {
   const panel = await createPanel(t);
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
 
-  // 排序渲染必须排在 Label 分组之后，才可能落在「Label 那一组的下一行」。
+  // 排序渲染必须排在 Label 分组之后，并在清空容器前先捕获排序胶囊焦点以便重绘后恢复。
   const filterStart = client.indexOf('function renderCardFilterControls(view)');
   const filterBlock = client.slice(filterStart, client.indexOf('\nfunction syncSearchResetButton', filterStart));
-  assert.ok(filterBlock.indexOf("appendGroup('labels'") < filterBlock.indexOf('renderCardSortControls()'),
+  const labelsIndex = filterBlock.indexOf("appendMultiChipGroup(cardFilterControls, 'labels'");
+  const sortCallIndex = filterBlock.indexOf('renderCardSortControls(sortFocus)');
+  assert.ok(labelsIndex >= 0 && labelsIndex < sortCallIndex,
     '排序胶囊渲染在 Label 分组之后');
+  assert.ok(
+    filterBlock.indexOf("button[data-sort-group]") >= 0
+      && filterBlock.indexOf("button[data-sort-group]") < filterBlock.indexOf('cardFilterControls.replaceChildren()'),
+    '重绘前先捕获当前聚焦的排序胶囊',
+  );
 
-  const sortStart = client.indexOf('function renderCardSortControls()');
+  const sortStart = client.indexOf('function renderCardSortControls(focus = {})');
   const sortBlock = client.slice(sortStart, client.indexOf('\nfunction renderCardFilterControls(view)', sortStart));
   // 复用筛选胶囊的类与 aria-pressed 语义，键盘可达（原生 button）。
   assert.match(client, /const cardChip = \(keyPrefix, key, value, label, selected\) => \{/);
   assert.match(client, /makeElement\('button', `filter-chip\$\{keyPrefix === 'sort' \? ' sort-chip' : ''\}`, label\)/);
   assert.match(client, /button\.setAttribute\('aria-pressed', String\(selected\)\)/);
+  // 父票只提供方向切换（固定按更新），子票提供依据与方向两组切换，标签与 aria-label 清晰区分。
+  assert.match(sortBlock, /key: CARD_SORT_GROUP_KEYS\.parentDirection, label: '父票排序', roleLabel: '父票排序（按更新）'/);
+  assert.match(sortBlock, /key: CARD_SORT_GROUP_KEYS\.childBy, label: '子票排序', roleLabel: '子票排序依据'/);
+  assert.match(sortBlock, /key: CARD_SORT_GROUP_KEYS\.childDirection, label: '子票方向', roleLabel: '子票排序方向'/);
   assert.match(sortBlock, /CARD_SORT_BY_OPTIONS/);
   assert.match(sortBlock, /CARD_SORT_DIRECTION_OPTIONS/);
   const sortModule = await (await fetch(new URL('/group-order.mjs', panel.url))).text();
@@ -1091,13 +1102,13 @@ test('the sort chips live on their own row under the Label group and use the fil
   assert.doesNotMatch(client, /label: '按更新'/);
   assert.doesNotMatch(client, /label: '倒序'/);
 
-  // 排序单独一行：分组带独立类名，样式上给它自己的行距。
+  // 排序单独占行：分组带独立类名，样式上给它自己的行距。
   assert.match(sortBlock, /rowClass: 'card-sort-group'/);
   assert.match(styles, /\.card-sort-group \{[^}]*margin-top/);
 
-  // 点击与重置：切换走 cardSortOf，重新确认目录回到默认排序。
-  assert.match(client, /cardSort = cardSortOf\(\{ \.\.\.cardSort, \[sortGroup\]: sortValue \}\)/);
-  assert.match(client, /cardSort = \{ \.\.\.DEFAULT_CARD_SORT \};/);
+  // 点击与重置：切换走 updateCardSort，重新确认目录回到默认排序。
+  assert.match(client, /cardSort = updateCardSort\(cardSort, sortGroup, sortValue\);/);
+  assert.match(client, /cardSort = cardSortOf\(\);/);
 });
 
 test('the prompt-template editor exposes explicit save, cancel and preview controls', async (t) => {
