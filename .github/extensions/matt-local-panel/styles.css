@@ -353,6 +353,8 @@ button.entry-card:active:not(:disabled) { transform: translateY(0); box-shadow: 
 .path-dialog .dialog-heading { align-items: center; margin-bottom: 0; }
 .dialog-copy { margin: 0 0 3px; color: var(--muted); font-size: .84rem; }
 .path-dialog label { margin: 0; }
+.path-dialog .root-path-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.path-dialog .root-path-row button { white-space: nowrap; }
 .path-dialog input { width: 100%; }
 .help { margin: 0; color: var(--muted); font-size: .77rem; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 5px; }

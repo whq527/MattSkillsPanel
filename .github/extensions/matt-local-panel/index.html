@@ -185,12 +185,15 @@
           <button type="button" id="close-path-dialog" class="popover-close" aria-label="关闭目录输入">×</button>
         </div>
         <p class="dialog-copy">
-          当前 Canvas 没有系统文件夹选择特权，请直接输入本机项目的绝对路径。仅接受可访问的本地目录；
+          可点击「选择目录…」浏览本机文件夹，或直接输入本机项目的绝对路径。仅接受可访问的本地目录；
           不接受相对路径、远程 URI、UNC / 设备路径或符号链接根目录。面板只读扫描约定的 .scratch 内容，不会创建目录或文件。
         </p>
         <label for="root-path">项目目录绝对路径</label>
-        <input id="root-path" name="root" type="text" inputmode="url" spellcheck="false"
-          placeholder="例如：E:\work\my-project" aria-describedby="root-help" required>
+        <div class="root-path-row">
+          <input id="root-path" name="root" type="text" inputmode="url" spellcheck="false"
+            placeholder="例如：E:\work\my-project" aria-describedby="root-help" required>
+          <button type="button" id="browse-root" class="secondary-button">选择目录…</button>
+        </div>
         <p id="root-help" class="help">自动识别仅使用 SDK 当前会话工作目录下的 .scratch 规则；手动输入不代表 SDK 已验证该目录。</p>
         <div class="dialog-actions">
           <button type="button" id="cancel-root" class="secondary-button">取消</button>

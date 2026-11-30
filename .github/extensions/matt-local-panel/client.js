@@ -58,6 +58,7 @@ const closeEntryChooserButton = document.getElementById('close-entry-chooser');
 const pathDialog = document.getElementById('path-dialog');
 const rootForm = document.getElementById('root-form');
 const rootInput = document.getElementById('root-path');
+const browseRootButton = document.getElementById('browse-root');
 const confirmButton = document.getElementById('confirm-root');
 const closePathDialogButton = document.getElementById('close-path-dialog');
 const cancelRootButton = document.getElementById('cancel-root');
@@ -2407,6 +2408,7 @@ rootForm.addEventListener('submit', (event) => {
   preview.replaceChildren(makeElement('p', 'empty-note', '等待手动确认的目录…'));
   setNotice('正在检查你手动输入的目录；不会推测工作区路径。');
   void withBusy([
+    browseRootButton,
     confirmButton,
     cancelRootButton,
     closePathDialogButton,
@@ -2426,6 +2428,26 @@ rootForm.addEventListener('submit', (event) => {
         : '目录已由你手动确认并只读扫描。');
     } catch (error) {
       renderSnapshot(null);
+      setNotice(error.message, true);
+    }
+  });
+});
+
+browseRootButton?.addEventListener('click', () => {
+  void withBusy([
+    browseRootButton,
+    confirmButton,
+    cancelRootButton,
+    closePathDialogButton,
+  ], async () => {
+    try {
+      const result = await postJson('/api/pick-root', { initialRoot: rootInput.value.trim() });
+      if (result?.root) {
+        rootInput.value = result.root;
+        rootInput.focus();
+        setNotice('已填入所选目录；点击「验证并只读加载」确认。');
+      }
+    } catch (error) {
       setNotice(error.message, true);
     }
   });

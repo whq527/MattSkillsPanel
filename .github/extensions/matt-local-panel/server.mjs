@@ -565,15 +565,77 @@ function openMarkdownInVSCode(absolutePath) {
   });
 }
 
+function pickWorkspaceDirectory(initialDirectory = '') {
+  if (process.platform !== 'win32') {
+    throw new Error('当前面板宿主不是 Windows，无法通过系统对话框选择目录；请手动输入绝对路径。');
+  }
+  const script = [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    'Add-Type -AssemblyName System.Drawing',
+    '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
+    "$dialog.Description = '选择本地项目目录'",
+    '$dialog.ShowNewFolderButton = $false',
+    '$initial = $env:MATT_PICK_INITIAL_DIR',
+    'if ($initial -and (Test-Path -LiteralPath $initial -PathType Container)) { $dialog.SelectedPath = $initial }',
+    '$owner = New-Object System.Windows.Forms.Form',
+    '$owner.TopMost = $true',
+    "$owner.StartPosition = 'Manual'",
+    '$owner.Location = New-Object System.Drawing.Point(-32000, -32000)',
+    '$owner.Size = New-Object System.Drawing.Size(1, 1)',
+    '$owner.ShowInTaskbar = $false',
+    'try {',
+    '  if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {',
+    '    [Console]::Out.Write($dialog.SelectedPath)',
+    '  }',
+    '} finally {',
+    '  $dialog.Dispose()',
+    '  $owner.Dispose()',
+    '}',
+  ].join('\n');
+
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', script], {
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, MATT_PICK_INITIAL_DIR: typeof initialDirectory === 'string' ? initialDirectory : '' },
+      });
+    } catch (error) {
+      reject(new Error(`无法启动系统目录选择对话框：${error.message}`));
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.once('error', (error) => reject(new Error(`无法启动系统目录选择对话框：${error.message}`)));
+    child.once('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`系统目录选择对话框异常退出（${code}）：${stderr.trim() || '未知错误'}`));
+        return;
+      }
+      const selected = stdout.trim();
+      resolve(selected || null);
+    });
+  });
+}
+
 export async function createPanelServer({
   sessionWorkingDirectory,
   openDirectory = openWorkspaceDirectory,
   openFile = openMarkdownInVSCode,
+  pickDirectory = pickWorkspaceDirectory,
   promptConfigDirectory = extensionDirectory,
   skillDirectory = extensionDirectory,
 } = {}) {
   if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
   if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
+  if (typeof pickDirectory !== 'function') throw new TypeError('pickDirectory 必须是函数。');
   const promptConfiguration = await loadPromptConfiguration(promptConfigDirectory);
   const state = {
     root: null,
@@ -584,6 +646,7 @@ export async function createPanelServer({
     bodies: new Map(),
     workspaceSource: null,
     workspaceMessage: null,
+    pickingDirectory: false,
     promptConfigDirectory,
     promptTemplateConfig: promptConfiguration.config,
     promptTemplateNotice: promptConfiguration.notice,
@@ -1000,6 +1063,32 @@ export async function createPanelServer({
           return jsonResponse(response, 500, { error: detail }, origin);
         }
       });
+    }
+
+    if (url.pathname === '/api/pick-root') {
+      if (state.pickingDirectory) {
+        throw new RequestError(409, '系统目录选择窗口已打开，请先完成或取消当前选择。');
+      }
+      const requestedInitial = typeof body.initialRoot === 'string' && body.initialRoot.trim().length <= 4096
+        ? body.initialRoot.trim()
+        : '';
+      const initialDirectory = requestedInitial || state.root || state.refreshRoot || '';
+      state.pickingDirectory = true;
+      try {
+        const picked = await pickDirectory(initialDirectory);
+        const normalizedPicked = typeof picked === 'string' && picked.trim() ? picked.trim() : null;
+        return jsonResponse(response, 200, {
+          root: normalizedPicked,
+          cancelled: !normalizedPicked,
+        }, origin);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return jsonResponse(response, error.status || 500, {
+          error: `无法打开目录选择框：${detail}`,
+        }, origin);
+      } finally {
+        state.pickingDirectory = false;
+      }
     }
 
     if (url.pathname === '/api/select-root') {

@@ -578,6 +578,46 @@ test('open-file resolves only a scanned safe Markdown object identifier', async 
   assert.deepEqual(opened, [spec]);
 });
 
+test('pick-root invokes the injected picker, reports cancellation, and guards concurrent dialogs', async (t) => {
+  const root = await createWorkspace(t);
+  const calls = [];
+  let releasePending;
+  const pending = new Promise((resolve) => { releasePending = resolve; });
+  let mode = 'select';
+  const panel = await createPanel(t, {
+    pickDirectory: async (initialDirectory) => {
+      calls.push(initialDirectory);
+      if (mode === 'select') return root;
+      if (mode === 'cancel') return null;
+      if (mode === 'block') return pending;
+      throw new Error('系统对话框启动失败');
+    },
+  });
+
+  const picked = await postPanelApi(panel, '/api/pick-root', { initialRoot: root });
+  assert.equal(picked.status, 200);
+  assert.deepEqual(await picked.json(), { root, cancelled: false });
+  assert.deepEqual(calls, [root]);
+
+  mode = 'cancel';
+  const cancelled = await postPanelApi(panel, '/api/pick-root', {});
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(await cancelled.json(), { root: null, cancelled: true });
+
+  mode = 'block';
+  const firstRequest = postPanelApi(panel, '/api/pick-root', {});
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const secondRequest = await postPanelApi(panel, '/api/pick-root', {});
+  assert.equal(secondRequest.status, 409);
+  releasePending(root);
+  assert.equal((await firstRequest).status, 200);
+
+  mode = 'error';
+  const failed = await postPanelApi(panel, '/api/pick-root', {});
+  assert.equal(failed.status, 500);
+  assert.match((await failed.json()).error, /系统对话框启动失败/);
+});
+
 test('copy prompt assembly expands shared sections and inserts the selected root literally', () => {
   const root = path.join(os.tmpdir(), 'repo-$&');
   const prompts = [
