@@ -356,6 +356,10 @@ button.entry-card:active:not(:disabled) { transform: translateY(0); box-shadow: 
 .path-dialog input { width: 100%; }
 .help { margin: 0; color: var(--muted); font-size: .77rem; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 5px; }
+.settings-theme-control { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; margin: 2px 0 4px; }
+.settings-label { font-size: .86rem; font-weight: 750; }
+.settings-theme-options { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.settings-theme-button { min-height: 26px; padding: 2px 11px; font-size: .78rem; }
 .settings-font-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; }
 .settings-font-control label { grid-column: 1 / -1; margin: 0; }
 .settings-font-control input[type="range"] {
@@ -567,7 +571,7 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
 .list-scroll { min-width: 0; }
 .list-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* 检索入口放在「本地对象」标题与计数行之下、筛选药丸之上；尺寸比工具栏按钮再小一档。 */
-.card-filter-controls { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; padding: 12px 16px 0; }
+.card-filter-controls { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; padding: 6px 16px 0; }
 .card-search {
   display: flex;
   align-items: center;
@@ -641,14 +645,18 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
 }
 .body-search-switch { min-height: 22px; padding: 0 8px; font-size: .7rem; }
 .list-scroll > .object-list { padding-top: 10px; }
-.card-filter-group { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.card-filter-group { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 4px; }
 /* 排序胶囊单独占一行（Label 那一组之后），与筛选胶囊同一套视觉与交互。 */
-.card-sort-group { margin-top: 2px; }
-.card-sort-group .filter-chip { min-width: 46px; }
-.filter-group-label { flex: none; min-width: 46px; color: var(--muted); font-size: .75rem; }
+.card-sort-group { margin-top: 0; }
+.card-filter-group:not(.card-sort-group) + .card-sort-group { margin-top: 2px; }
+.card-sort-group .filter-chip { min-width: 44px; }
+.filter-group-label { flex: none; min-width: 4.4em; color: var(--muted); font-size: .74rem; line-height: 1.25; }
 .filter-chip {
-  min-height: 32px;
-  padding: 3px 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  padding: 2px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--muted);
@@ -656,6 +664,7 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   box-shadow: none;
   font-size: .74rem;
   font-weight: 650;
+  line-height: 1.25;
 }
 .filter-chip:hover:not(:disabled) {
   border-color: var(--accent-line);
@@ -670,6 +679,34 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   background: var(--accent-soft);
 }
 .filter-chip:active:not(:disabled) { transform: translateY(1px); box-shadow: none; }
+.filter-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.card-filter-extra, .card-sort-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.card-filter-extra[hidden], .card-sort-controls[hidden] { display: none; }
+.card-filter-extra {
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}
+.card-sort-toggle-row { margin-top: 2px; }
+.card-sort-summary {
+  color: var(--muted);
+  font-size: .7rem;
+  line-height: 1.25;
+}
+.filter-collapse-toggle {
+  border-style: dashed;
+  background: var(--surface-muted);
+}
+.filter-collapse-toggle[data-filter-section-toggle="extra"] { margin-left: auto; }
+.filter-collapse-toggle.is-active {
+  border-style: solid;
+  border-color: var(--accent-line);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
 .preview-panel-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .preview-heading-copy { min-width: 0; }
 .preview-panel-toolbar .secondary-button { flex: none; }
@@ -1394,8 +1431,72 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
   .preview-meta { grid-template-columns: minmax(80px, 105px) minmax(0, 1fr); }
 }
 
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #1E1D1A;
+  --surface: #2A2723;
+  --surface-muted: #332F29;
+  --paper-deep: #3A352E;
+  --ink: #F2EBDD;
+  --muted: #BFB49E;
+  --frame: #0E0C09;
+  --line: #5A5246;
+  --line-strong: #8A7F6C;
+  --shadow: #000000;
+  --on-accent: #161411;
+  --accent: #6CC48A;
+  --accent-hover: #86D5A0;
+  --accent-soft: #23372A;
+  --accent-line: #4D7A5C;
+  --info: #9CB8F0;
+  --info-soft: #243045;
+  --info-line: #48608F;
+  --teal: #5ED1BC;
+  --teal-soft: #1F3A36;
+  --teal-line: #3E7A70;
+  --warning: #F2C46B;
+  --warning-bg: #3D3420;
+  --warning-line: #7A6A3A;
+  --danger: #FF9C8A;
+  --danger-bg: #3F2A25;
+  --danger-line: #7A4A40;
+  --hit: #FF9A4D;
+  --hit-soft: #4A2F1B;
+  --hit-line: #A5653A;
+  --bug: #FF8A7A;
+  /* 深色纸面上浅灰悬停几乎看不出变化：换成偏青蓝的饱和底配亮青绿文字，对比度 8.5:1。 */
+  --hover-bg: #1F3A46;
+  --hover-ink: #9BE8D8;
+  --focus-ring: #6CC48A;
+  --scrollbar-track: #1A1815;
+  --scrollbar-rail-edge: #4A4338;
+  --scrollbar-thumb: #6C6353;
+  --scrollbar-thumb-hover: #8A7F6C;
+  --scrollbar-thumb-active: #B5A88F;
+}
+:root[data-theme="dark"] .object-card:hover, :root[data-theme="dark"] .object-card[aria-pressed="true"] { background: var(--hover-bg); }
+:root[data-theme="dark"] .object-card:hover .card-title, :root[data-theme="dark"] .object-card:hover .card-path, :root[data-theme="dark"] .object-card[aria-pressed="true"] .card-title, :root[data-theme="dark"] .object-card[aria-pressed="true"] .card-path { color: var(--hover-ink); }
+:root[data-theme="dark"] .object-card[aria-pressed="true"] { background: var(--accent-soft); }
+:root[data-theme="dark"] .panel-heading { background: var(--surface-muted); }
+:root[data-theme="dark"] .requirement-button { color: var(--info); background: var(--surface); }
+:root[data-theme="dark"] .requirement-button:hover { color: var(--on-accent); background: var(--info); }
+:root[data-theme="dark"] .menu-action { color: var(--ink); background: transparent; }
+:root[data-theme="dark"] .menu-action:hover { color: var(--hover-ink); background: var(--hover-bg); }
+:root[data-theme="dark"] .secondary-button { color: var(--accent); background: var(--surface); }
+:root[data-theme="dark"] .prompt-template-choice { color: var(--ink); background: transparent; }
+:root[data-theme="dark"] .prompt-template-choice:hover, :root[data-theme="dark"] .prompt-template-choice[aria-selected="true"] {
+  border-color: var(--accent-line);
+  color: var(--on-accent);
+  background: var(--accent);
+}
+/* 入口卡片自带深色纸面，暗色外观下不必再套一遍主题色。 */
+:root[data-theme="dark"] .entry-card:hover { filter: none; }
+:root[data-theme="dark"] input { border-color: var(--line); }
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --page: #1E1D1A;
     --surface: #2A2723;
     --surface-muted: #332F29;
@@ -1437,24 +1538,24 @@ button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
     --scrollbar-thumb-hover: #8A7F6C;
     --scrollbar-thumb-active: #B5A88F;
   }
-  .object-card:hover, .object-card[aria-pressed="true"] { background: var(--hover-bg); }
-  .object-card:hover .card-title, .object-card:hover .card-path, .object-card[aria-pressed="true"] .card-title, .object-card[aria-pressed="true"] .card-path { color: var(--hover-ink); }
-  .object-card[aria-pressed="true"] { background: var(--accent-soft); }
-  .panel-heading { background: var(--surface-muted); }
-  .requirement-button { color: var(--info); background: var(--surface); }
-  .requirement-button:hover { color: var(--on-accent); background: var(--info); }
-  .menu-action { color: var(--ink); background: transparent; }
-  .menu-action:hover { color: var(--hover-ink); background: var(--hover-bg); }
-  .secondary-button { color: var(--accent); background: var(--surface); }
-  .prompt-template-choice { color: var(--ink); background: transparent; }
-  .prompt-template-choice:hover, .prompt-template-choice[aria-selected="true"] {
+  :root:not([data-theme="light"]) .object-card:hover, :root:not([data-theme="light"]) .object-card[aria-pressed="true"] { background: var(--hover-bg); }
+  :root:not([data-theme="light"]) .object-card:hover .card-title, :root:not([data-theme="light"]) .object-card:hover .card-path, :root:not([data-theme="light"]) .object-card[aria-pressed="true"] .card-title, :root:not([data-theme="light"]) .object-card[aria-pressed="true"] .card-path { color: var(--hover-ink); }
+  :root:not([data-theme="light"]) .object-card[aria-pressed="true"] { background: var(--accent-soft); }
+  :root:not([data-theme="light"]) .panel-heading { background: var(--surface-muted); }
+  :root:not([data-theme="light"]) .requirement-button { color: var(--info); background: var(--surface); }
+  :root:not([data-theme="light"]) .requirement-button:hover { color: var(--on-accent); background: var(--info); }
+  :root:not([data-theme="light"]) .menu-action { color: var(--ink); background: transparent; }
+  :root:not([data-theme="light"]) .menu-action:hover { color: var(--hover-ink); background: var(--hover-bg); }
+  :root:not([data-theme="light"]) .secondary-button { color: var(--accent); background: var(--surface); }
+  :root:not([data-theme="light"]) .prompt-template-choice { color: var(--ink); background: transparent; }
+  :root:not([data-theme="light"]) .prompt-template-choice:hover, :root:not([data-theme="light"]) .prompt-template-choice[aria-selected="true"] {
     border-color: var(--accent-line);
     color: var(--on-accent);
     background: var(--accent);
   }
   /* 入口卡片自带深色纸面，暗色外观下不必再套一遍主题色。 */
-  .entry-card:hover { filter: none; }
-  input { border-color: var(--line); }
+  :root:not([data-theme="light"]) .entry-card:hover { filter: none; }
+  :root:not([data-theme="light"]) input { border-color: var(--line); }
 }
 
 /* 系统反色与强制颜色（Windows 反色、高对比度主题）：正文与按钮的 color / background-color

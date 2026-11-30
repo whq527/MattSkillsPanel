@@ -47,6 +47,7 @@ const resetPanelFontSizeButton = document.getElementById('reset-panel-font-size'
 const panelFontSizeInput = document.getElementById('panel-font-size');
 const panelFontSizeValue = document.getElementById('panel-font-size-value');
 const panelFontSizeError = document.getElementById('panel-font-size-error');
+const panelThemeOptions = document.getElementById('panel-theme-options');
 const requirementButton = document.getElementById('new-requirement');
 const bugButton = document.getElementById('new-bug');
 const handoffButton = document.getElementById('handoff');
@@ -101,6 +102,8 @@ const promptTemplatePreviewButton = document.getElementById('prompt-template-pre
 const promptTemplateSaveButton = document.getElementById('prompt-template-save');
 const promptTemplateCancelButton = document.getElementById('prompt-template-cancel');
 
+const THEME_STORAGE_KEY = 'matt-local-panel.theme';
+const THEME_OPTIONS = ['system', 'light', 'dark'];
 const FONT_SIZE_STORAGE_KEY = 'matt-local-panel.font-size';
 const FONT_SIZE_PREFERENCES = [
   {
@@ -137,7 +140,10 @@ const FONT_SIZE_PREFERENCES = [
 let snapshot = null;
 let cardFilters = { status: 'unfinished', types: [], labels: [] };
 // 排序选择随刷新保留；重新打开面板、手动确认目录、切换工作区时回到默认（父票按更新倒序、子票按更新正序）。
+const DEFAULT_CARD_SORT = cardSortOf();
 let cardSort = cardSortOf();
+// 状态胶囊常驻；其余筛选（Type / Label）与排序默认折叠，排序在展开区中再独立折叠一层。
+let cardFilterSections = { extra: false, sort: false };
 // 检索词与模式随刷新保留，寿命与折叠状态一致；重新打开面板、手动确认目录、切换工作区时清空回到筛选。
 let cardSearch = { text: '', mode: 'filter' };
 // 正文检索的命中与在途请求序号；命中标记由 bodyHitHits 决定是否展示。
@@ -457,8 +463,63 @@ function saveFontSizePreference(preference, value) {
   }
 }
 
+function applyTheme(theme) {
+  if (!THEME_OPTIONS.includes(theme)) {
+    throw new RangeError('外观风格只支持跟随系统、亮色或暗色。');
+  }
+  if (theme === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  if (panelThemeOptions) {
+    for (const button of panelThemeOptions.querySelectorAll('button[data-theme-option]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.themeOption === theme));
+    }
+  }
+}
+
+function restoreThemePreference() {
+  let stored = null;
+  try {
+    stored = localStorage.getItem(THEME_STORAGE_KEY);
+  } catch (error) {
+    applyTheme('system');
+    panelFontSizeError.textContent = [panelFontSizeError.textContent, `无法读取外观风格：${error instanceof Error ? error.message : String(error)}`].filter(Boolean).join(' ');
+    return;
+  }
+  if (stored === null) {
+    applyTheme('system');
+    return;
+  }
+  try {
+    applyTheme(stored);
+  } catch (error) {
+    applyTheme('system');
+    panelFontSizeError.textContent = [panelFontSizeError.textContent, `已忽略无效的外观风格：${error instanceof Error ? error.message : String(error)}`].filter(Boolean).join(' ');
+  }
+}
+
+function saveThemePreference(theme) {
+  try {
+    applyTheme(theme);
+    panelFontSizeError.textContent = '';
+  } catch (error) {
+    panelFontSizeError.textContent = error instanceof Error ? error.message : String(error);
+    return;
+  }
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch (error) {
+    panelFontSizeError.textContent = `外观风格已切换，但无法保存设置：${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
 function resetFontSizePreferences() {
   const errors = [];
+  applyTheme('system');
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, 'system');
+  } catch (error) {
+    errors.push(`无法保存默认外观风格：${error instanceof Error ? error.message : String(error)}`);
+  }
   for (const preference of FONT_SIZE_PREFERENCES) {
     applyFontSize(preference, preference.defaultValue);
     try {
@@ -1035,21 +1096,42 @@ function appendChipGroup(container, { keyPrefix, key, label, roleLabel, rowClass
     group.appendChild(cardChip(keyPrefix, key, option.value, option.label, isSelected(option.value)));
   }
   container.appendChild(group);
-  if (focus.key !== key) return;
-  const nextFocus = [...group.querySelectorAll('button')]
-    .find((button) => button.dataset[`${keyPrefix}Value`] === focus.value);
-  nextFocus?.focus({ preventScroll: true });
+  if (focus.key === key) {
+    const nextFocus = [...group.querySelectorAll('button')]
+      .find((button) => button.dataset[`${keyPrefix}Value`] === focus.value);
+    nextFocus?.focus({ preventScroll: true });
+  }
+  return group;
+}
+
+function isNonDefaultCardSort(sort) {
+  return sort.parent.direction !== DEFAULT_CARD_SORT.parent.direction
+    || sort.child.by !== DEFAULT_CARD_SORT.child.by
+    || sort.child.direction !== DEFAULT_CARD_SORT.child.direction;
+}
+
+function makeFilterSectionToggle(section, controlsId, label, expanded, active = false) {
+  const button = makeElement(
+    'button',
+    `filter-chip filter-collapse-toggle${active ? ' is-active' : ''}`,
+    `${label} ${expanded ? '▴' : '▾'}`,
+  );
+  button.type = 'button';
+  button.dataset.filterSectionToggle = section;
+  button.setAttribute('aria-expanded', String(expanded));
+  button.setAttribute('aria-controls', controlsId);
+  return button;
 }
 
 // 排序胶囊复用筛选胶囊的外观与 aria-pressed 语义，单独占行；渲染顺序固定为 Label → 父票排序 → 子票排序 → 子票方向。
-function renderCardSortControls(focus = {}) {
-  appendChipGroup(cardFilterControls, {
+function renderCardSortControls(container = cardFilterControls, focus = {}) {
+  appendChipGroup(container, {
     keyPrefix: 'sort', key: CARD_SORT_GROUP_KEYS.parentDirection, label: '父票排序', roleLabel: '父票排序（按更新）', rowClass: 'card-sort-group',
   }, CARD_SORT_DIRECTION_OPTIONS, (value) => value === cardSort.parent.direction, focus);
-  appendChipGroup(cardFilterControls, {
+  appendChipGroup(container, {
     keyPrefix: 'sort', key: CARD_SORT_GROUP_KEYS.childBy, label: '子票排序', roleLabel: '子票排序依据', rowClass: 'card-sort-group',
   }, CARD_SORT_BY_OPTIONS, (value) => value === cardSort.child.by, focus);
-  appendChipGroup(cardFilterControls, {
+  appendChipGroup(container, {
     keyPrefix: 'sort', key: CARD_SORT_GROUP_KEYS.childDirection, label: '子票方向', roleLabel: '子票排序方向', rowClass: 'card-sort-group',
   }, CARD_SORT_DIRECTION_OPTIONS, (value) => value === cardSort.child.direction, focus);
   cardFilterControls.setAttribute('data-sort-note', sortNote(cardSort));
@@ -1085,19 +1167,51 @@ function renderCardFilterControls(view) {
     key: focusedSort?.dataset.sortGroup,
     value: focusedSort?.dataset.sortValue,
   };
+  const focusedToggle = document.activeElement?.closest?.('button[data-filter-section-toggle]')?.dataset.filterSectionToggle;
   cardFilterControls.replaceChildren();
 
-  appendChipGroup(cardFilterControls, { keyPrefix: 'filter', key: 'status', label: '状态' },
+  const statusGroup = appendChipGroup(cardFilterControls, { keyPrefix: 'filter', key: 'status', label: '状态' },
     [
       { value: 'unfinished', label: '未完成' },
       { value: 'ended', label: '已结束' },
       { value: 'all', label: '全部' },
       { value: 'blocked', label: '被阻塞' },
     ], (value) => value === cardFilters.status, focus);
-  appendMultiChipGroup(cardFilterControls, 'types', 'Type', view.typeOptions, cardFilters.types, focus);
-  appendMultiChipGroup(cardFilterControls, 'labels', 'Label',
+
+  const sortCustomized = isNonDefaultCardSort(cardSort);
+  const activeExtraCount = cardFilters.types.length + cardFilters.labels.length + (sortCustomized ? 1 : 0);
+  const extraLabel = cardFilterSections.extra
+    ? '收起'
+    : (activeExtraCount > 0 ? `更多 (${activeExtraCount})` : '更多');
+  statusGroup.appendChild(makeFilterSectionToggle(
+    'extra', 'card-filter-extra', extraLabel, cardFilterSections.extra, !cardFilterSections.extra && activeExtraCount > 0,
+  ));
+
+  const extraSection = makeElement('div', 'card-filter-extra');
+  extraSection.id = 'card-filter-extra';
+  extraSection.hidden = !cardFilterSections.extra;
+  appendMultiChipGroup(extraSection, 'types', 'Type', view.typeOptions, cardFilters.types, focus);
+  appendMultiChipGroup(extraSection, 'labels', 'Label',
     view.labelOptions.map((label) => ({ value: label, label })), cardFilters.labels, focus);
-  renderCardSortControls(sortFocus);
+
+  const sortToggleRow = makeElement('div', 'card-filter-group card-sort-toggle-row');
+  sortToggleRow.appendChild(makeFilterSectionToggle(
+    'sort', 'card-sort-controls', cardFilterSections.sort ? '收起排序' : '排序',
+    cardFilterSections.sort, !cardFilterSections.sort && sortCustomized,
+  ));
+  sortToggleRow.appendChild(makeElement('span', 'card-sort-summary', sortNote(cardSort)));
+  extraSection.appendChild(sortToggleRow);
+
+  const sortSection = makeElement('div', 'card-sort-controls');
+  sortSection.id = 'card-sort-controls';
+  sortSection.hidden = !cardFilterSections.sort;
+  renderCardSortControls(sortSection, sortFocus);
+  extraSection.appendChild(sortSection);
+  cardFilterControls.appendChild(extraSection);
+
+  if (focusedToggle) {
+    cardFilterControls.querySelector(`button[data-filter-section-toggle="${focusedToggle}"]`)?.focus({ preventScroll: true });
+  }
 }
 function syncSearchResetButton() {
   cardSearchClear.hidden = cardSearch.text === '';
@@ -2275,6 +2389,7 @@ rootForm.addEventListener('submit', (event) => {
   narrowPreviewOpen = false;
   cardFilters = { status: 'unfinished', types: [], labels: [] };
   cardSort = cardSortOf();
+  cardFilterSections = { extra: false, sort: false };
   cardSearch = { text: '', mode: 'filter' };
   bodySearchDebounce.cancel();
   bodySearch = createBodySearchState();
@@ -2327,6 +2442,7 @@ preview.addEventListener('scroll', scheduleTickRails, { passive: true });
 window.addEventListener('scroll', scheduleTickRails, { passive: true });
 listScroll?.addEventListener('scroll', scheduleTickRails, { passive: true });
 restoreFontSizePreference();
+restoreThemePreference();
 updateSearchModeButtons();
 syncSearchResetButton();
 syncSearchControls();
@@ -2365,6 +2481,11 @@ panelSettingsDialog.addEventListener('click', (event) => {
 for (const preference of FONT_SIZE_PREFERENCES) {
   preference.input.addEventListener('input', () => saveFontSizePreference(preference, preference.input.value));
 }
+panelThemeOptions?.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-theme-option]');
+  if (!button || !panelThemeOptions.contains(button)) return;
+  saveThemePreference(button.dataset.themeOption);
+});
 resetPanelFontSizeButton.addEventListener('click', resetFontSizePreferences);
 promptTemplateEditor.addEventListener('input', () => {
   promptDraft = promptTemplateEditor.value;
@@ -2592,6 +2713,16 @@ cardSearchModes.addEventListener('click', (event) => {
 });
 
 cardFilterControls.addEventListener('click', (event) => {
+  const toggleButton = event.target.closest('button[data-filter-section-toggle]');
+  if (toggleButton && cardFilterControls.contains(toggleButton)) {
+    const section = toggleButton.dataset.filterSectionToggle;
+    if (section === 'extra' || section === 'sort') {
+      cardFilterSections[section] = !cardFilterSections[section];
+      renderList();
+    }
+    return;
+  }
+
   const sortButton = event.target.closest('button[data-sort-group]');
   if (sortButton && cardFilterControls.contains(sortButton)) {
     const { sortGroup, sortValue } = sortButton.dataset;

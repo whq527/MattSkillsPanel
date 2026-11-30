@@ -1071,8 +1071,8 @@ test('the sort chips split parent and child controls under the Label group and u
   // 排序渲染必须排在 Label 分组之后，并在清空容器前先捕获排序胶囊焦点以便重绘后恢复。
   const filterStart = client.indexOf('function renderCardFilterControls(view)');
   const filterBlock = client.slice(filterStart, client.indexOf('\nfunction syncSearchResetButton', filterStart));
-  const labelsIndex = filterBlock.indexOf("appendMultiChipGroup(cardFilterControls, 'labels'");
-  const sortCallIndex = filterBlock.indexOf('renderCardSortControls(sortFocus)');
+  const labelsIndex = filterBlock.indexOf("appendMultiChipGroup(extraSection, 'labels'");
+  const sortCallIndex = filterBlock.indexOf('renderCardSortControls(sortSection, sortFocus)');
   assert.ok(labelsIndex >= 0 && labelsIndex < sortCallIndex,
     '排序胶囊渲染在 Label 分组之后');
   assert.ok(
@@ -1080,8 +1080,13 @@ test('the sort chips split parent and child controls under the Label group and u
       && filterBlock.indexOf("button[data-sort-group]") < filterBlock.indexOf('cardFilterControls.replaceChildren()'),
     '重绘前先捕获当前聚焦的排序胶囊',
   );
+  // 默认折叠除状态外的筛选与排序，排序内部再独立折叠一层。
+  assert.match(client, /let cardFilterSections = \{ extra: false, sort: false \};/);
+  assert.match(filterBlock, /extraSection\.hidden = !cardFilterSections\.extra;/);
+  assert.match(filterBlock, /sortSection\.hidden = !cardFilterSections\.sort;/);
+  assert.match(styles, /\.card-filter-extra\[hidden\], \.card-sort-controls\[hidden\] \{ display: none; \}/);
 
-  const sortStart = client.indexOf('function renderCardSortControls(focus = {})');
+  const sortStart = client.indexOf('function renderCardSortControls(container = cardFilterControls, focus = {})');
   const sortBlock = client.slice(sortStart, client.indexOf('\nfunction renderCardFilterControls(view)', sortStart));
   // 复用筛选胶囊的类与 aria-pressed 语义，键盘可达（原生 button）。
   assert.match(client, /const cardChip = \(keyPrefix, key, value, label, selected\) => \{/);
@@ -1857,4 +1862,36 @@ test('the snapshot no longer publishes the retired directory time', async (t) =>
   const spec = snapshot.parents.find((item) => item.kind === 'spec');
   const ticket = snapshot.tickets[0];
   assert.ok(spec.updatedAt >= ticket.updatedAt);
+});
+
+test('filter and sort chips use compact vertical height and spacing with clear focus rings', async (t) => {
+  const panel = await createPanel(t);
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  const chipMatch = styles.match(/^\.filter-chip \{([^}]*)\}/m);
+  assert.ok(chipMatch, "styles.css 应定义 .filter-chip 规则");
+  const minHeightMatch = chipMatch[1].match(/min-height:\s*(\d+)px/);
+  assert.ok(minHeightMatch, ".filter-chip 应声明像素级 min-height");
+  assert.ok(Number(minHeightMatch[1]) <= 24, `胶囊最小高度应明显低于 32px，当前为 ${minHeightMatch[1]}px`);
+  assert.match(chipMatch[1], /display:\s*inline-flex/);
+  assert.match(chipMatch[1], /align-items:\s*center/);
+  assert.match(chipMatch[1], /line-height:\s*1\.25/);
+  assert.match(styles, /\.filter-chip:focus-visible \{[^}]*outline:/);
+});
+
+test('panel settings expose light/dark/system theme switching with localStorage persistence', async (t) => {
+  const panel = await createPanel(t);
+  const html = await (await fetch(new URL('/', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+
+  assert.match(html, /id="panel-theme-options"/);
+  assert.match(html, /data-theme-option="system"/);
+  assert.match(html, /data-theme-option="light"/);
+  assert.match(html, /data-theme-option="dark"/);
+  assert.match(client, /matt-local-panel\.theme/);
+  assert.match(client, /restoreThemePreference\(\)/);
+  assert.match(styles, /:root\[data-theme="dark"\]/);
+  assert.match(styles, /:root\[data-theme="light"\]/);
+  assert.match(styles, /:root:not\(\[data-theme="light"\]\)/);
 });

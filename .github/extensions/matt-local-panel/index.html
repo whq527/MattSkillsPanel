@@ -342,7 +342,15 @@
         <h2 id="panel-settings-heading">面板设置</h2>
         <button type="button" id="close-panel-settings" class="popover-close" aria-label="关闭面板设置">×</button>
       </div>
-      <p class="dialog-copy">调整面板整体文字大小；设置会保存在此浏览器中。</p>
+      <p class="dialog-copy">调整面板外观风格与文字大小；设置会保存在此浏览器中。</p>
+      <div class="settings-theme-control">
+        <span class="settings-label" id="panel-theme-label">外观风格</span>
+        <div id="panel-theme-options" class="settings-theme-options" role="group" aria-labelledby="panel-theme-label">
+          <button type="button" class="filter-chip settings-theme-button" data-theme-option="system" aria-pressed="true">跟随系统</button>
+          <button type="button" class="filter-chip settings-theme-button" data-theme-option="light" aria-pressed="false">亮色</button>
+          <button type="button" class="filter-chip settings-theme-button" data-theme-option="dark" aria-pressed="false">暗色</button>
+        </div>
+      </div>
       <div class="settings-font-control">
         <label for="panel-font-size">整体文字</label>
         <input id="panel-font-size" type="range" min="12" max="20" step="1" value="14"
