@@ -2459,6 +2459,14 @@ function loadRecentRoots() {
   }
 }
 
+function saveRecentRoots(roots) {
+  try {
+    localStorage.setItem(RECENT_ROOTS_STORAGE_KEY, JSON.stringify(roots));
+  } catch {
+    // 浏览器禁用本地存储时静默忽略最近目录记录。
+  }
+}
+
 function rememberRecentRoot(root) {
   if (typeof root !== 'string' || !root.trim()) return;
   const trimmed = root.trim();
@@ -2466,11 +2474,15 @@ function rememberRecentRoot(root) {
     trimmed,
     ...loadRecentRoots().filter((item) => item.toLowerCase() !== trimmed.toLowerCase()),
   ].slice(0, MAX_RECENT_ROOTS);
-  try {
-    localStorage.setItem(RECENT_ROOTS_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // 浏览器禁用本地存储时静默忽略最近目录记录。
-  }
+  saveRecentRoots(next);
+}
+
+function removeRecentRoot(root) {
+  if (typeof root !== 'string' || !root.trim()) return;
+  const target = root.trim().toLowerCase();
+  const next = loadRecentRoots().filter((item) => item.toLowerCase() !== target);
+  saveRecentRoots(next);
+  renderRecentRoots();
 }
 
 function splitPathBreadcrumbs(fullPath) {
@@ -2514,14 +2526,21 @@ function renderRecentRoots() {
   browserRecent.hidden = false;
   const nodes = [makeElement('span', 'browser-recent-label', '最近：')];
   for (const item of recent) {
-    const chip = makeElement('button', 'browser-recent-chip', workspaceLabel(item));
-    chip.type = 'button';
-    chip.title = item;
-    chip.addEventListener('click', () => {
+    const pill = makeElement('span', 'browser-recent-pill');
+    const selectButton = makeElement('button', 'browser-recent-select', workspaceLabel(item));
+    selectButton.type = 'button';
+    selectButton.title = item;
+    selectButton.addEventListener('click', () => {
       rootInput.value = item;
       void loadDirectoryBrowser(item, false);
     });
-    nodes.push(chip);
+    const removeButton = makeElement('button', 'browser-recent-remove', '×');
+    removeButton.type = 'button';
+    removeButton.title = `移除 ${item}`;
+    removeButton.setAttribute('aria-label', `移除最近目录：${workspaceLabel(item)}`);
+    removeButton.addEventListener('click', () => removeRecentRoot(item));
+    pill.append(selectButton, removeButton);
+    nodes.push(pill);
   }
   browserRecent.replaceChildren(...nodes);
 }
