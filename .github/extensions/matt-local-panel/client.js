@@ -59,6 +59,13 @@ const pathDialog = document.getElementById('path-dialog');
 const rootForm = document.getElementById('root-form');
 const rootInput = document.getElementById('root-path');
 const browseRootButton = document.getElementById('browse-root');
+const directoryBrowser = document.getElementById('directory-browser');
+const browserRecent = document.getElementById('browser-recent');
+const browserRoots = document.getElementById('browser-roots');
+const browserUpButton = document.getElementById('browser-up');
+const browserBreadcrumbs = document.getElementById('browser-breadcrumbs');
+const browserStatus = document.getElementById('browser-status');
+const browserList = document.getElementById('browser-list');
 const confirmButton = document.getElementById('confirm-root');
 const closePathDialogButton = document.getElementById('close-path-dialog');
 const cancelRootButton = document.getElementById('cancel-root');
@@ -2422,6 +2429,7 @@ rootForm.addEventListener('submit', (event) => {
   ], async () => {
     try {
       const result = await postJson('/api/select-root', { root: enteredRoot });
+      rememberRecentRoot(result.root);
       renderSnapshot(result);
       setNotice(result.errors.length
         ? '目录已确认；扫描存在读取错误，请查看错误列表。'
@@ -2433,24 +2441,180 @@ rootForm.addEventListener('submit', (event) => {
   });
 });
 
-browseRootButton?.addEventListener('click', () => {
-  void withBusy([
-    browseRootButton,
-    confirmButton,
-    cancelRootButton,
-    closePathDialogButton,
-  ], async () => {
-    try {
-      const result = await postJson('/api/pick-root', { initialRoot: rootInput.value.trim() });
-      if (result?.root) {
-        rootInput.value = result.root;
-        rootInput.focus();
-        setNotice('已填入所选目录；点击「验证并只读加载」确认。');
-      }
-    } catch (error) {
-      setNotice(error.message, true);
+const RECENT_ROOTS_STORAGE_KEY = 'matt-local-panel.recent-roots';
+const MAX_RECENT_ROOTS = 6;
+let browserParentPath = null;
+let browserRequestId = 0;
+
+function loadRecentRoots() {
+  try {
+    const raw = localStorage.getItem(RECENT_ROOTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item) => typeof item === 'string' && item.trim()).slice(0, MAX_RECENT_ROOTS)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRecentRoot(root) {
+  if (typeof root !== 'string' || !root.trim()) return;
+  const trimmed = root.trim();
+  const next = [
+    trimmed,
+    ...loadRecentRoots().filter((item) => item.toLowerCase() !== trimmed.toLowerCase()),
+  ].slice(0, MAX_RECENT_ROOTS);
+  try {
+    localStorage.setItem(RECENT_ROOTS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // 浏览器禁用本地存储时静默忽略最近目录记录。
+  }
+}
+
+function splitPathBreadcrumbs(fullPath) {
+  const driveMatch = /^([a-zA-Z]:)\\?(.*)$/.exec(fullPath);
+  if (driveMatch) {
+    const driveRoot = `${driveMatch[1]}\\`;
+    const parts = driveMatch[2].split(/[\\/]+/).filter(Boolean);
+    const crumbs = [{ label: driveRoot, path: driveRoot }];
+    let current = driveRoot;
+    for (const part of parts) {
+      current = current.endsWith('\\') ? `${current}${part}` : `${current}\\${part}`;
+      crumbs.push({ label: part, path: current });
     }
-  });
+    return crumbs;
+  }
+  const parts = String(fullPath || '').split('/').filter(Boolean);
+  const crumbs = [{ label: '/', path: '/' }];
+  let current = '';
+  for (const part of parts) {
+    current = `${current}/${part}`;
+    crumbs.push({ label: part, path: current });
+  }
+  return crumbs;
+}
+
+function setBrowserStatus(text, isError = false) {
+  if (!browserStatus) return;
+  browserStatus.textContent = text;
+  browserStatus.hidden = !text;
+  browserStatus.classList.toggle('is-error', Boolean(text && isError));
+}
+
+function renderRecentRoots() {
+  if (!browserRecent) return;
+  const recent = loadRecentRoots();
+  if (!recent.length) {
+    browserRecent.hidden = true;
+    browserRecent.replaceChildren();
+    return;
+  }
+  browserRecent.hidden = false;
+  const nodes = [makeElement('span', 'browser-recent-label', '最近：')];
+  for (const item of recent) {
+    const chip = makeElement('button', 'browser-recent-chip', workspaceLabel(item));
+    chip.type = 'button';
+    chip.title = item;
+    chip.addEventListener('click', () => {
+      rootInput.value = item;
+      void loadDirectoryBrowser(item, false);
+    });
+    nodes.push(chip);
+  }
+  browserRecent.replaceChildren(...nodes);
+}
+
+async function loadDirectoryBrowser(targetPath, fallbackOnError = false) {
+  if (!directoryBrowser || !browserList || !browserRoots || !browserBreadcrumbs || !browserUpButton) return;
+  const requestId = ++browserRequestId;
+  browserUpButton.disabled = true;
+  setBrowserStatus('正在读取本地目录…');
+  try {
+    const listing = await postJson('/api/list-directories', { path: targetPath || '' });
+    if (requestId !== browserRequestId) return;
+    rootInput.value = listing.path;
+    browserParentPath = listing.parent || null;
+    browserUpButton.disabled = !browserParentPath;
+
+    const currentLower = listing.path.toLowerCase();
+    const rootButtons = (listing.roots || []).map((drive) => {
+      const button = makeElement('button', 'browser-root-btn', drive);
+      button.type = 'button';
+      if (currentLower.startsWith(drive.toLowerCase())) button.classList.add('is-active');
+      button.addEventListener('click', () => void loadDirectoryBrowser(drive, false));
+      return button;
+    });
+    browserRoots.replaceChildren(...rootButtons);
+
+    const crumbs = splitPathBreadcrumbs(listing.path);
+    const crumbNodes = [];
+    crumbs.forEach((crumb, index) => {
+      if (index > 0) crumbNodes.push(makeElement('span', 'browser-crumb-sep', '›'));
+      const isLast = index === crumbs.length - 1;
+      const button = makeElement('button', isLast ? 'browser-crumb is-current' : 'browser-crumb', crumb.label);
+      button.type = 'button';
+      button.disabled = isLast;
+      if (!isLast) button.addEventListener('click', () => void loadDirectoryBrowser(crumb.path, false));
+      crumbNodes.push(button);
+    });
+    browserBreadcrumbs.replaceChildren(...crumbNodes);
+
+    if (!listing.entries.length) {
+      browserList.replaceChildren(makeElement('p', 'browser-empty', '当前目录下没有子文件夹；可直接点击下方按钮加载此目录。'));
+    } else {
+      const items = listing.entries.map((entry) => {
+        const button = makeElement('button', 'browser-item');
+        button.type = 'button';
+        button.setAttribute('role', 'listitem');
+        button.title = entry.path;
+        const nameWrap = makeElement('span', 'browser-item-name');
+        nameWrap.append(makeElement('span', '', '▸'), document.createTextNode(entry.name));
+        button.append(nameWrap);
+        if (entry.hasScratch) button.append(makeElement('span', 'browser-item-badge', '.scratch'));
+        button.addEventListener('click', () => void loadDirectoryBrowser(entry.path, false));
+        return button;
+      });
+      browserList.replaceChildren(...items);
+    }
+
+    if (listing.truncated) {
+      setBrowserStatus('子目录超过 500 个，仅展示前 500 项；也可在上方输入框直接输入路径。');
+    } else if (listing.hasScratch) {
+      setBrowserStatus('当前目录已包含 .scratch，可直接点击「验证并只读加载」。');
+    } else {
+      setBrowserStatus('');
+    }
+  } catch (error) {
+    if (requestId !== browserRequestId) return;
+    if (fallbackOnError && targetPath) {
+      void loadDirectoryBrowser('', false);
+      return;
+    }
+    setBrowserStatus(error.message, true);
+  }
+}
+
+browseRootButton?.addEventListener('click', () => {
+  if (!directoryBrowser) return;
+  const opening = directoryBrowser.hidden;
+  directoryBrowser.hidden = !opening;
+  browseRootButton.setAttribute('aria-expanded', String(opening));
+  if (opening) {
+    renderRecentRoots();
+    void loadDirectoryBrowser(rootInput.value.trim(), true);
+  }
+});
+
+browserUpButton?.addEventListener('click', () => {
+  if (browserParentPath) void loadDirectoryBrowser(browserParentPath, false);
+});
+
+pathDialog?.addEventListener('close', () => {
+  browserRequestId += 1;
+  if (directoryBrowser) directoryBrowser.hidden = true;
+  browseRootButton?.setAttribute('aria-expanded', 'false');
 });
 
 returnToListButton.addEventListener('click', returnToList);
@@ -2788,6 +2952,7 @@ async function restoreSessionState() {
     const restored = await response.json();
     promptConfiguration = restored.promptTemplates || null;
     if (restored.root) {
+      rememberRecentRoot(restored.root);
       renderSnapshot(restored);
       setNotice(restored.workspaceSource === 'automatic'
         ? (restored.errors.length

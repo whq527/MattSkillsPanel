@@ -578,44 +578,36 @@ test('open-file resolves only a scanned safe Markdown object identifier', async 
   assert.deepEqual(opened, [spec]);
 });
 
-test('pick-root invokes the injected picker, reports cancellation, and guards concurrent dialogs', async (t) => {
+test('list-directories returns local subdirectories with .scratch markers and rejects unsafe paths', async (t) => {
   const root = await createWorkspace(t);
-  const calls = [];
-  let releasePending;
-  const pending = new Promise((resolve) => { releasePending = resolve; });
-  let mode = 'select';
-  const panel = await createPanel(t, {
-    pickDirectory: async (initialDirectory) => {
-      calls.push(initialDirectory);
-      if (mode === 'select') return root;
-      if (mode === 'cancel') return null;
-      if (mode === 'block') return pending;
-      throw new Error('系统对话框启动失败');
-    },
-  });
+  const projectA = path.join(root, 'alpha-project');
+  const projectB = path.join(root, 'beta-empty');
+  await mkdir(path.join(projectA, '.scratch'), { recursive: true });
+  await mkdir(projectB, { recursive: true });
+  await writeFile(path.join(root, 'README.md'), '# ignore file\n');
 
-  const picked = await postPanelApi(panel, '/api/pick-root', { initialRoot: root });
-  assert.equal(picked.status, 200);
-  assert.deepEqual(await picked.json(), { root, cancelled: false });
-  assert.deepEqual(calls, [root]);
+  const panel = await createPanel(t);
+  const listed = await postPanelApi(panel, '/api/list-directories', { path: root });
+  assert.equal(listed.status, 200);
+  const body = await listed.json();
+  assert.equal(body.path, root);
+  assert.equal(body.parent, path.dirname(root));
+  assert.equal(body.hasScratch, false);
+  assert.ok(Array.isArray(body.roots) && body.roots.length >= 1);
+  assert.deepEqual(body.entries, [
+    { name: 'alpha-project', path: projectA, hasScratch: true },
+    { name: 'beta-empty', path: projectB, hasScratch: false },
+  ]);
 
-  mode = 'cancel';
-  const cancelled = await postPanelApi(panel, '/api/pick-root', {});
-  assert.equal(cancelled.status, 200);
-  assert.deepEqual(await cancelled.json(), { root: null, cancelled: true });
+  const insideProject = await postPanelApi(panel, '/api/list-directories', { path: projectA });
+  assert.equal(insideProject.status, 200);
+  assert.equal((await insideProject.json()).hasScratch, true);
 
-  mode = 'block';
-  const firstRequest = postPanelApi(panel, '/api/pick-root', {});
-  await new Promise((resolve) => setTimeout(resolve, 25));
-  const secondRequest = await postPanelApi(panel, '/api/pick-root', {});
-  assert.equal(secondRequest.status, 409);
-  releasePending(root);
-  assert.equal((await firstRequest).status, 200);
+  const relative = await postPanelApi(panel, '/api/list-directories', { path: '../outside' });
+  assert.equal(relative.status, 400);
 
-  mode = 'error';
-  const failed = await postPanelApi(panel, '/api/pick-root', {});
-  assert.equal(failed.status, 500);
-  assert.match((await failed.json()).error, /系统对话框启动失败/);
+  const unc = await postPanelApi(panel, '/api/list-directories', { path: '\\\\server\\share' });
+  assert.equal(unc.status, 400);
 });
 
 test('copy prompt assembly expands shared sections and inserts the selected root literally', () => {

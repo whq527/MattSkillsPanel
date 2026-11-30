@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 export const MAX_MARKDOWN_BYTES = 1024 * 1024;
@@ -162,4 +163,89 @@ export async function ensureDirectoryWithin(root, absoluteDirectory) {
     throw new Error('目标目录的真实路径越出已确认工作区的 .scratch 子树。');
   }
   return real;
+}
+
+const MAX_BROWSE_ENTRIES = 500;
+
+async function detectLocalRoots() {
+  if (process.platform !== 'win32') return ['/'];
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+  const checks = await Promise.all(letters.map(async (letter) => {
+    const drive = `${letter}:\\`;
+    try {
+      await fs.access(drive, fsConstants.R_OK | fsConstants.X_OK);
+      return drive;
+    } catch {
+      return null;
+    }
+  }));
+  return checks.filter(Boolean);
+}
+
+async function hasScratchDirectory(directory) {
+  try {
+    const info = await fs.lstat(path.join(directory, '.scratch'));
+    return !info.isSymbolicLink() && info.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export async function listLocalDirectories(inputPath, fallbackPaths = []) {
+  const roots = await detectLocalRoots();
+  let current = null;
+  if (typeof inputPath === 'string' && inputPath.trim()) {
+    current = await validateWorkspaceRoot(inputPath);
+  } else {
+    for (const candidate of [...fallbackPaths, os.homedir(), ...roots]) {
+      if (typeof candidate !== 'string' || !candidate.trim()) continue;
+      try {
+        current = await validateWorkspaceRoot(candidate);
+        break;
+      } catch {
+        // 候选默认目录不可用时继续尝试下一个。
+      }
+    }
+    if (!current) throw new RequestError(400, '无法定位可访问的本地起始目录，请手动输入绝对路径。');
+  }
+
+  let rawEntries;
+  try {
+    rawEntries = await fs.readdir(current, { withFileTypes: true });
+  } catch (error) {
+    throw new RequestError(400, `无法列出目录内容：${error.message}`);
+  }
+
+  const dirs = rawEntries
+    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+    .sort((left, right) => {
+      const leftDot = left.name.startsWith('.');
+      const rightDot = right.name.startsWith('.');
+      if (leftDot !== rightDot) return leftDot ? 1 : -1;
+      return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
+    });
+
+  const truncated = dirs.length > MAX_BROWSE_ENTRIES;
+  const visible = dirs.slice(0, MAX_BROWSE_ENTRIES);
+  const [hasScratch, entries] = await Promise.all([
+    hasScratchDirectory(current),
+    Promise.all(visible.map(async (entry) => {
+      const fullPath = path.join(current, entry.name);
+      return {
+        name: entry.name,
+        path: fullPath,
+        hasScratch: await hasScratchDirectory(fullPath),
+      };
+    })),
+  ]);
+
+  const parent = path.dirname(current);
+  return {
+    path: current,
+    parent: parent === current ? null : parent,
+    roots,
+    hasScratch,
+    entries,
+    truncated,
+  };
 }
