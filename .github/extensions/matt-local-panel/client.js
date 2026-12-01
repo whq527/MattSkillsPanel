@@ -25,6 +25,12 @@ import {
   isInstanceExpiredResponse,
   readUrlRootParam,
 } from './tab-instance.mjs';
+import {
+  BACK_TO_PARENT_BUTTON_SIZE,
+  computeBackToParentScrollTop,
+  resolveBackToParentTarget,
+  resolveScrollBehavior,
+} from './back-to-parent.mjs';
 
 const tabInstanceId = createTabInstanceId();
 let tabRecoveryPromise = null;
@@ -88,6 +94,7 @@ const objectList = document.getElementById('object-list');
 const listScroll = document.querySelector('.list-scroll');
 // 刻度浮层挂在这两层上（滚动容器的上级），因此不会被滚走。
 const listPanel = listScroll?.closest('.list-panel') ?? listScroll;
+const backToParentButton = document.getElementById('back-to-parent');
 const listScrollTop = () => (listScroll ? listScroll.scrollTop : objectList.scrollTop);
 const setListScrollTop = (value) => {
   if (listScroll) listScroll.scrollTop = value;
@@ -201,6 +208,7 @@ function updateResponsiveView() {
   const showPreviewOnly = isNarrowCanvas() && narrowPreviewOpen;
   columns.classList.toggle('preview-view', showPreviewOnly);
   returnToListButton.hidden = !showPreviewOnly;
+  scheduleBackToParent();
 }
 
 function returnToList() {
@@ -429,6 +437,144 @@ function pickTick(mark, rail) {
   rail.context.scroller.scrollTo({ top: ratio * rail.context.extent, left: 0 });
 }
 
+// 展开子票左侧「回到父票」浮动按钮：单按钮按当前可视区所处的展开子票范围动态定位与切换目标。
+let activeBackToParentId = null;
+let backToParentFrame = 0;
+
+function hideBackToParent() {
+  activeBackToParentId = null;
+  if (!backToParentButton) return;
+  backToParentButton.hidden = true;
+  backToParentButton.classList.remove('back-to-parent-button--fixed');
+  delete backToParentButton.dataset.parentId;
+}
+
+function collectExpandedGroupMetrics() {
+  const metrics = [];
+  for (const group of objectList.querySelectorAll('section.object-group[data-parent-id]')) {
+    const childList = group.querySelector(':scope > .child-list');
+    if (!childList || childList.hidden || !childList.children.length) continue;
+    const parentCard = [...group.children].find((node) => node.classList.contains('object-entry'));
+    const heading = group.querySelector(':scope > .object-group-heading');
+    const anchor = parentCard || heading || group;
+    const groupRect = group.getBoundingClientRect();
+    const anchorRect = anchor.getBoundingClientRect();
+    const childListRect = childList.getBoundingClientRect();
+    const firstChild = childList.firstElementChild;
+    const childContentLeft = firstChild
+      ? firstChild.getBoundingClientRect().left
+      : childListRect.left + 11;
+    metrics.push({
+      parentId: group.dataset.parentId,
+      parentTitle: group.dataset.parentTitle || '',
+      expanded: true,
+      childCount: childList.children.length,
+      groupTop: groupRect.top,
+      parentBottom: anchorRect.bottom,
+      childListTop: childListRect.top,
+      childListBottom: childListRect.bottom,
+      childContentLeft,
+    });
+  }
+  return metrics;
+}
+
+function refreshBackToParent() {
+  if (!backToParentButton || !snapshot?.root || workspaceView.hidden) {
+    hideBackToParent();
+    return;
+  }
+  const narrow = isNarrowCanvas();
+  if (narrow && columns.classList.contains('preview-view')) {
+    hideBackToParent();
+    return;
+  }
+  const container = narrow ? listPanel : listScroll;
+  const listRect = container?.getBoundingClientRect();
+  if (!listRect || listRect.width <= 0 || listRect.height <= 0) {
+    hideBackToParent();
+    return;
+  }
+  const viewport = narrow
+    ? {
+      top: Math.max(0, listRect.top),
+      bottom: Math.min(window.innerHeight, listRect.bottom),
+      left: listRect.left,
+      right: listRect.right,
+    }
+    : {
+      top: listRect.top,
+      bottom: listRect.bottom,
+      left: listRect.left,
+      right: listRect.right,
+    };
+  const target = resolveBackToParentTarget({
+    viewport,
+    groups: collectExpandedGroupMetrics(),
+    buttonSize: BACK_TO_PARENT_BUTTON_SIZE,
+  });
+  if (!target) {
+    hideBackToParent();
+    return;
+  }
+  activeBackToParentId = target.parentId;
+  backToParentButton.dataset.parentId = target.parentId;
+  backToParentButton.setAttribute('aria-label', target.label);
+  backToParentButton.title = target.label;
+  backToParentButton.classList.toggle('back-to-parent-button--fixed', narrow);
+  if (narrow) {
+    backToParentButton.style.top = `${Math.round(target.top)}px`;
+    backToParentButton.style.left = `${Math.round(target.left)}px`;
+  } else if (listPanel) {
+    const panelRect = listPanel.getBoundingClientRect();
+    backToParentButton.style.top = `${Math.round(target.top - panelRect.top - listPanel.clientTop)}px`;
+    backToParentButton.style.left = `${Math.round(target.left - panelRect.left - listPanel.clientLeft)}px`;
+  }
+  backToParentButton.hidden = false;
+}
+
+function scheduleBackToParent() {
+  if (backToParentFrame) return;
+  backToParentFrame = requestAnimationFrame(() => {
+    backToParentFrame = 0;
+    refreshBackToParent();
+  });
+}
+
+function scrollBackToParent(event) {
+  if (!activeBackToParentId) return;
+  const group = [...objectList.querySelectorAll('section.object-group[data-parent-id]')]
+    .find((node) => node.dataset.parentId === activeBackToParentId);
+  if (!group) {
+    hideBackToParent();
+    return;
+  }
+  const prefersReducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  const behavior = resolveScrollBehavior(prefersReducedMotion);
+  const groupTop = group.getBoundingClientRect().top;
+  if (isNarrowCanvas()) {
+    const top = computeBackToParentScrollTop({
+      currentScrollTop: window.scrollY,
+      viewportTop: 0,
+      groupTop,
+    });
+    window.scrollTo({ top, left: 0, behavior });
+  } else if (listScroll) {
+    const top = computeBackToParentScrollTop({
+      currentScrollTop: listScroll.scrollTop,
+      viewportTop: listScroll.getBoundingClientRect().top,
+      groupTop,
+    });
+    listScroll.scrollTo({ top, left: 0, behavior });
+  }
+  if (event?.detail === 0) {
+    const focusTarget = group.querySelector(':scope > .object-group-heading [data-collapse-parent]')
+      || group.querySelector(':scope > .object-entry [data-object-id]');
+    focusTarget?.focus({ preventScroll: true });
+  }
+  scheduleBackToParent();
+}
+
 function setNotice(message, isError = false) {
   notice.textContent = message;
   notice.classList.toggle('error', isError);
@@ -442,6 +588,7 @@ function applyFontSize(preference, value) {
   document.documentElement.style.setProperty(preference.property, `${fontSize}px`);
   preference.input.value = String(fontSize);
   preference.output.textContent = `${fontSize} px`;
+  scheduleBackToParent();
 }
 
 function restoreFontSizePreference() {
@@ -937,6 +1084,7 @@ const ICON_PATHS = {
   openFile: 'M9 2.5h4.5V8M13.5 2.5 7.5 8.5M11 8v4.5a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1H8',
   chevronRight: 'M6 3.5l4.5 4.5-4.5 4.5',
   chevronDown: 'M3.5 6 8 10.5 12.5 6',
+  arrowUp: 'M8 12.5v-9M4.2 7.2 8 3.5l3.8 3.7',
 };
 
 function makeIcon(name) {
@@ -1454,6 +1602,7 @@ function renderList() {
     renderBodySearchResult(null);
     setListScrollTop(scrollTop);
     window.scrollTo(0, pageScrollTop);
+    hideBackToParent();
     return;
   }
 
@@ -1468,6 +1617,8 @@ function renderList() {
   for (const [groupIndex, { parent, showParent, children }] of view.groups.entries()) {
     const collapsed = collapsedParents.has(parent.id);
     const group = makeElement('section', `object-group${groupIndex % 2 ? ' object-group--alternate' : ''}`);
+    group.dataset.parentId = parent.id;
+    group.dataset.parentTitle = parent.title || '未命名对象';
     const heading = makeElement('div', 'object-group-heading');
     const headingText = parent.typeLabel || '父对象';
     heading.appendChild(makeElement('h3', '', showParent
@@ -1535,6 +1686,7 @@ function renderList() {
   window.scrollTo(0, pageScrollTop);
   // 列表重排、筛选或药丸变化后，刻度按新的卡片位置重算。
   refreshTickRails();
+  refreshBackToParent();
 }
 
 function renderSnapshot(nextSnapshot) {
@@ -1549,6 +1701,7 @@ function renderSnapshot(nextSnapshot) {
     snapshotStale.hidden = true;
     snapshotStale.textContent = '';
     syncSearchControls();
+    hideBackToParent();
     return;
   }
 
@@ -2028,6 +2181,7 @@ function syncViewVisibility() {
     || !skillDetail.hidden;
   // 面板整块换视图后布局重排：刻度按新的可见区域重算，隐藏时一并收起。
   scheduleTickRails();
+  scheduleBackToParent();
 }
 
 function closeSkillView(restoreFocus = true) {
@@ -2716,6 +2870,13 @@ window.addEventListener('resize', scheduleTickRails, { passive: true });
 preview.addEventListener('scroll', scheduleTickRails, { passive: true });
 window.addEventListener('scroll', scheduleTickRails, { passive: true });
 listScroll?.addEventListener('scroll', scheduleTickRails, { passive: true });
+window.addEventListener('resize', scheduleBackToParent, { passive: true });
+window.addEventListener('scroll', scheduleBackToParent, { passive: true });
+listScroll?.addEventListener('scroll', scheduleBackToParent, { passive: true });
+if (backToParentButton) {
+  backToParentButton.replaceChildren(makeIcon('arrowUp'));
+  backToParentButton.addEventListener('click', scrollBackToParent);
+}
 restoreFontSizePreference();
 restoreThemePreference();
 updateSearchModeButtons();

@@ -1411,6 +1411,51 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   padding-left: 9px;
   border-left: 2px solid var(--line);
 }
+.back-to-parent-button {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  left: 0;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1.5px solid var(--accent-line);
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--surface);
+  box-shadow: var(--hard-shadow-sm);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+.back-to-parent-button[hidden] { display: none; }
+.back-to-parent-button--fixed { position: fixed; z-index: 9; }
+.back-to-parent-button .btn-icon { width: 15px; height: 15px; }
+.back-to-parent-button:hover:not(:disabled) {
+  border-color: var(--frame);
+  color: var(--on-accent);
+  background: var(--accent);
+  transform: translateY(-1px);
+}
+.back-to-parent-button:active:not(:disabled) {
+  border-color: var(--frame);
+  color: var(--on-accent);
+  background: var(--accent-hover);
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--frame);
+}
+.back-to-parent-button:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .back-to-parent-button { transition: none; }
+  .back-to-parent-button:hover:not(:disabled),
+  .back-to-parent-button:active:not(:disabled) { transform: none; }
+}
 .object-entry {
   min-width: 0;
   overflow: hidden;

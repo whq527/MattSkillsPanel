@@ -657,6 +657,8 @@ export async function createPanelServer({
   const tickRailState = await fs.readFile(path.join(extensionDirectory, 'tick-rail-state.mjs'));
   // 单服务多标签页实例标识、?root= 同步与标题格式化；client.js 静态依赖。
   const tabInstance = await fs.readFile(path.join(extensionDirectory, 'tab-instance.mjs'));
+  // 展开子票左侧「回到父票」浮动按钮的几何判定；client.js 静态依赖。
+  const backToParent = await fs.readFile(path.join(extensionDirectory, 'back-to-parent.mjs'));
   // 诊断期模块自检；与 index.html 的引用同时移除。
   const modulePreflight = await fs.readFile(path.join(extensionDirectory, 'module-preflight.mjs'));
 
@@ -831,6 +833,7 @@ export async function createPanelServer({
       if (url.pathname === '/scrollbar-metrics.mjs') return sendFile(response, scrollbarMetrics, 'text/javascript; charset=utf-8');
       if (url.pathname === '/tick-rail-state.mjs') return sendFile(response, tickRailState, 'text/javascript; charset=utf-8');
       if (url.pathname === '/tab-instance.mjs') return sendFile(response, tabInstance, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/back-to-parent.mjs') return sendFile(response, backToParent, 'text/javascript; charset=utf-8');
       // 诊断期模块自检：定位完成后连同 index.html 的引用一起删除。
       if (url.pathname === '/module-preflight.mjs') return sendFile(response, modulePreflight, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/skills') {
