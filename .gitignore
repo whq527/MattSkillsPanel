@@ -1,3 +1,5 @@
 /.scratch/.dsh-write-probe
 /docs/agents/.workspace.yaml.*.tmpdir/workspace.yaml.tmp
 /.mcp.json
+/.github/extensions/matt-local-panel/recent-workspaces.json
+/.github/extensions/matt-local-panel/.recent-workspaces-*.tmp

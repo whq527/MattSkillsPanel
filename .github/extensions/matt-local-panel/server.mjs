@@ -12,6 +12,7 @@ import {
 } from './prompt-templates.mjs';
 import { loadSkillCatalog, loadSkillBody } from './skills.mjs';
 import { countBodyHits, hasSearchTerms, searchableMarkdownText, splitSearchTerms } from './card-search.mjs';
+import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace } from './recent-workspaces.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -605,12 +606,16 @@ export async function createPanelServer({
   openDirectory = openWorkspaceDirectory,
   openFile = openMarkdownInVSCode,
   promptConfigDirectory = extensionDirectory,
+  recentWorkspacesDirectory = extensionDirectory,
   skillDirectory = extensionDirectory,
   port = 0,
   maxTabInstances = DEFAULT_MAX_TAB_INSTANCES,
 } = {}) {
   if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
   if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
+  if (typeof recentWorkspacesDirectory !== 'string' || !recentWorkspacesDirectory.trim()) {
+    throw new TypeError('recentWorkspacesDirectory 必须是非空路径字符串。');
+  }
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new TypeError('port 必须是 0 到 65535 之间的整数。');
   }
@@ -879,6 +884,10 @@ export async function createPanelServer({
           filePath: path.resolve(promptConfigDirectory, PROMPT_CONFIGURATION_FILENAME),
         }, origin);
       }
+      if (url.pathname === '/api/recent-workspaces') {
+        const workspaces = await loadRecentWorkspaces(recentWorkspacesDirectory);
+        return jsonResponse(response, 200, { workspaces }, origin);
+      }
       throw new RequestError(404, '请求资源不存在。');
     }
 
@@ -1089,6 +1098,14 @@ export async function createPanelServer({
       return jsonResponse(response, 200, listing, origin);
     }
 
+    if (url.pathname === '/api/recent-workspaces/remove') {
+      if (typeof body.root !== 'string' || !body.root.trim()) {
+        throw new RequestError(400, '工作区目录路径无效。');
+      }
+      const workspaces = await removeRecentWorkspace(recentWorkspacesDirectory, body.root);
+      return jsonResponse(response, 200, { workspaces }, origin);
+    }
+
     if (url.pathname === '/api/select-root') {
       const instanceId = readInstanceId(request);
       if (instanceId && !tabInstances.has(instanceId)) {
@@ -1107,7 +1124,13 @@ export async function createPanelServer({
         instance.bodies = bodies;
         instance.workspaceSource = 'manual';
         instance.workspaceMessage = null;
-        return jsonResponse(response, 200, renderSnapshot(instance), origin);
+        let recentWorkspaces = [];
+        try {
+          recentWorkspaces = await recordRecentWorkspace(recentWorkspacesDirectory, root);
+        } catch {
+          recentWorkspaces = await loadRecentWorkspaces(recentWorkspacesDirectory);
+        }
+        return jsonResponse(response, 200, { ...renderSnapshot(instance), recentWorkspaces }, origin);
       });
     }
 

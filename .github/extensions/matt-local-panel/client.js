@@ -2491,7 +2491,7 @@ rootForm.addEventListener('submit', (event) => {
   ], async () => {
     try {
       const result = await postJson('/api/select-root', { root: enteredRoot });
-      rememberRecentRoot(result.root);
+      if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
       syncUrlRoot(result.root);
       renderSnapshot(result);
       setNotice(result.errors.length
@@ -2505,48 +2505,52 @@ rootForm.addEventListener('submit', (event) => {
   });
 });
 
-const RECENT_ROOTS_STORAGE_KEY = 'matt-local-panel.recent-roots';
-const MAX_RECENT_ROOTS = 6;
+let recentWorkspaces = [];
+let recentWorkspacesRequestId = 0;
+const removingRecentKeys = new Set();
 let browserParentPath = null;
 let browserRequestId = 0;
 
-function loadRecentRoots() {
-  try {
-    const raw = localStorage.getItem(RECENT_ROOTS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((item) => typeof item === 'string' && item.trim()).slice(0, MAX_RECENT_ROOTS)
-      : [];
-  } catch {
-    return [];
-  }
+function recentWorkspaceKey(root) {
+  return typeof root === 'string' ? root.trim().toLowerCase() : '';
 }
 
-function saveRecentRoots(roots) {
-  try {
-    localStorage.setItem(RECENT_ROOTS_STORAGE_KEY, JSON.stringify(roots));
-  } catch {
-    // 浏览器禁用本地存储时静默忽略最近目录记录。
-  }
-}
-
-function rememberRecentRoot(root) {
-  if (typeof root !== 'string' || !root.trim()) return;
-  const trimmed = root.trim();
-  const next = [
-    trimmed,
-    ...loadRecentRoots().filter((item) => item.toLowerCase() !== trimmed.toLowerCase()),
-  ].slice(0, MAX_RECENT_ROOTS);
-  saveRecentRoots(next);
-}
-
-function removeRecentRoot(root) {
-  if (typeof root !== 'string' || !root.trim()) return;
-  const target = root.trim().toLowerCase();
-  const next = loadRecentRoots().filter((item) => item.toLowerCase() !== target);
-  saveRecentRoots(next);
+function setRecentWorkspaces(list) {
+  recentWorkspacesRequestId += 1;
+  recentWorkspaces = Array.isArray(list)
+    ? list.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
+    : [];
   renderRecentRoots();
+}
+
+async function refreshRecentWorkspaces() {
+  const requestId = ++recentWorkspacesRequestId;
+  try {
+    const result = await getJson('/api/recent-workspaces');
+    if (requestId !== recentWorkspacesRequestId) return;
+    setRecentWorkspaces(result.workspaces);
+  } catch (error) {
+    if (requestId !== recentWorkspacesRequestId) return;
+    setBrowserStatus(`读取最近目录失败：${error.message}`, true);
+  }
+}
+
+async function removeRecentRoot(root, removeButton) {
+  const key = recentWorkspaceKey(root);
+  if (!key || removingRecentKeys.has(key)) return;
+  removingRecentKeys.add(key);
+  if (removeButton) removeButton.disabled = true;
+  try {
+    const result = await postJson('/api/recent-workspaces/remove', { root });
+    setRecentWorkspaces(result.workspaces);
+  } catch (error) {
+    if (removeButton && removeButton.isConnected) removeButton.disabled = false;
+    const message = `移除最近目录失败：${error.message}`;
+    setBrowserStatus(message, true);
+    setNotice(message, true);
+  } finally {
+    removingRecentKeys.delete(key);
+  }
 }
 
 function splitPathBreadcrumbs(fullPath) {
@@ -2581,7 +2585,7 @@ function setBrowserStatus(text, isError = false) {
 
 function renderRecentRoots() {
   if (!browserRecent) return;
-  const recent = loadRecentRoots();
+  const recent = recentWorkspaces;
   if (!recent.length) {
     browserRecent.hidden = true;
     browserRecent.replaceChildren();
@@ -2602,7 +2606,8 @@ function renderRecentRoots() {
     removeButton.type = 'button';
     removeButton.title = `移除 ${item}`;
     removeButton.setAttribute('aria-label', `移除最近目录：${workspaceLabel(item)}`);
-    removeButton.addEventListener('click', () => removeRecentRoot(item));
+    removeButton.disabled = removingRecentKeys.has(recentWorkspaceKey(item));
+    removeButton.addEventListener('click', () => void removeRecentRoot(item, removeButton));
     pill.append(selectButton, removeButton);
     nodes.push(pill);
   }
@@ -2686,6 +2691,7 @@ browseRootButton?.addEventListener('click', () => {
   browseRootButton.setAttribute('aria-expanded', String(opening));
   if (opening) {
     renderRecentRoots();
+    void refreshRecentWorkspaces();
     void loadDirectoryBrowser(rootInput.value.trim(), true);
   }
 });
@@ -3034,7 +3040,7 @@ async function restoreSessionState() {
     try {
       const restored = await postJson('/api/select-root', { root: urlRoot.value }, { allowRecovery: false });
       promptConfiguration = restored.promptTemplates || null;
-      rememberRecentRoot(restored.root);
+      if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
       syncUrlRoot(restored.root);
       renderSnapshot(restored);
       setNotice(restored.errors.length
@@ -3054,7 +3060,6 @@ async function restoreSessionState() {
     const restored = await getJson('/api/session');
     promptConfiguration = restored.promptTemplates || null;
     if (restored.root) {
-      rememberRecentRoot(restored.root);
       renderSnapshot(restored);
       setNotice(restored.workspaceSource === 'automatic'
         ? (restored.errors.length
