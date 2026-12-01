@@ -565,17 +565,11 @@ function openMarkdownInVSCode(absolutePath) {
   });
 }
 
-export async function createPanelServer({
-  sessionWorkingDirectory,
-  openDirectory = openWorkspaceDirectory,
-  openFile = openMarkdownInVSCode,
-  promptConfigDirectory = extensionDirectory,
-  skillDirectory = extensionDirectory,
-} = {}) {
-  if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
-  if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
-  const promptConfiguration = await loadPromptConfiguration(promptConfigDirectory);
-  const state = {
+const DEFAULT_MAX_TAB_INSTANCES = 20;
+const INSTANCE_ID_PATTERN = /^[a-zA-Z0-9._-]{1,128}$/;
+
+function createWorkspaceState() {
+  return {
     root: null,
     refreshRoot: null,
     snapshot: null,
@@ -584,11 +578,54 @@ export async function createPanelServer({
     bodies: new Map(),
     workspaceSource: null,
     workspaceMessage: null,
+    queue: Promise.resolve(),
+  };
+}
+
+function resetWorkspaceState(instance) {
+  instance.root = null;
+  instance.refreshRoot = null;
+  instance.snapshot = null;
+  instance.snapshotError = null;
+  instance.internals.clear();
+  instance.bodies.clear();
+  instance.workspaceSource = null;
+  instance.workspaceMessage = null;
+}
+
+function isAllowedQuery(request, url) {
+  if (!url.search) return true;
+  if (request.method !== 'GET' || url.pathname !== '/') return false;
+  const keys = [...url.searchParams.keys()];
+  return keys.length === 1 && keys[0] === 'root';
+}
+
+export async function createPanelServer({
+  sessionWorkingDirectory,
+  openDirectory = openWorkspaceDirectory,
+  openFile = openMarkdownInVSCode,
+  promptConfigDirectory = extensionDirectory,
+  skillDirectory = extensionDirectory,
+  port = 0,
+  maxTabInstances = DEFAULT_MAX_TAB_INSTANCES,
+} = {}) {
+  if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
+  if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new TypeError('port 必须是 0 到 65535 之间的整数。');
+  }
+  if (!Number.isInteger(maxTabInstances) || maxTabInstances < 1) {
+    throw new TypeError('maxTabInstances 必须是大于等于 1 的整数。');
+  }
+  const promptConfiguration = await loadPromptConfiguration(promptConfigDirectory);
+  const promptState = {
     promptConfigDirectory,
     promptTemplateConfig: promptConfiguration.config,
     promptTemplateNotice: promptConfiguration.notice,
-    queue: Promise.resolve(),
   };
+  let defaultWorkingDirectory = sessionWorkingDirectory;
+  const defaultInstance = createWorkspaceState();
+  const tabInstances = new Map();
   const page = await fs.readFile(path.join(extensionDirectory, 'index.html'));
   const client = await fs.readFile(path.join(extensionDirectory, 'client.js'));
   const styles = await fs.readFile(path.join(extensionDirectory, 'styles.css'));
@@ -613,94 +650,138 @@ export async function createPanelServer({
   const scrollbarMetrics = await fs.readFile(path.join(extensionDirectory, 'scrollbar-metrics.mjs'));
   // 轨道宽度只在这一处共享（#09 量、#10 画刻度），同样是 client.js 的静态依赖。
   const tickRailState = await fs.readFile(path.join(extensionDirectory, 'tick-rail-state.mjs'));
+  // 单服务多标签页实例标识、?root= 同步与标题格式化；client.js 静态依赖。
+  const tabInstance = await fs.readFile(path.join(extensionDirectory, 'tab-instance.mjs'));
   // 诊断期模块自检；与 index.html 的引用同时移除。
   const modulePreflight = await fs.readFile(path.join(extensionDirectory, 'module-preflight.mjs'));
 
   let server;
   let origin;
-  const enqueue = (operation) => {
-    const result = state.queue.then(operation, operation);
-    state.queue = result.then(() => undefined, () => undefined);
+  const enqueueOn = (instance, operation) => {
+    const result = instance.queue.then(operation, operation);
+    instance.queue = result.then(() => undefined, () => undefined);
     return result;
   };
 
-  const renderSnapshot = () => ({
-    root: state.root,
-    refreshAvailable: !!(state.root || state.refreshRoot),
-    workspaceSource: state.workspaceSource,
-    workspaceMessage: state.workspaceMessage,
-    scratchPresent: state.snapshot?.scratchPresent ?? false,
-    parents: (state.snapshot?.parents ?? []).map(publicObject),
-    tickets: (state.snapshot?.tickets ?? []).map(publicObject),
-    unowned: (state.snapshot?.unowned ?? []).map(publicObject),
-    errors: state.snapshot?.errors ?? (state.snapshotError ? [state.snapshotError] : []),
-    promptTemplates: state.promptTemplateConfig,
-    promptTemplateNotice: state.promptTemplateNotice,
+  const readInstanceId = (request) => {
+    const raw = request.headers['x-panel-instance'];
+    if (raw === undefined) return null;
+    if (Array.isArray(raw)) throw new RequestError(400, '标签页实例标识无效。');
+    const value = String(raw).trim();
+    if (!value) return null;
+    if (!INSTANCE_ID_PATTERN.test(value)) {
+      throw new RequestError(400, '标签页实例标识无效。');
+    }
+    return value;
+  };
+
+  const touchTabInstance = (id) => {
+    const existing = tabInstances.get(id);
+    if (!existing) return null;
+    tabInstances.delete(id);
+    tabInstances.set(id, existing);
+    return existing;
+  };
+
+  const getOrCreateTabInstance = (id) => {
+    const existing = touchTabInstance(id);
+    if (existing) return { instance: existing, created: false };
+    while (tabInstances.size >= maxTabInstances) {
+      const oldestKey = tabInstances.keys().next().value;
+      tabInstances.delete(oldestKey);
+    }
+    const created = createWorkspaceState();
+    tabInstances.set(id, created);
+    return { instance: created, created: true };
+  };
+
+  const resolveExistingInstance = (request) => {
+    const id = readInstanceId(request);
+    if (!id) return defaultInstance;
+    const existing = touchTabInstance(id);
+    if (!existing) {
+      const error = new RequestError(409, '当前标签页会话已过期或服务已重启，请刷新页面或重新选择工作区目录。');
+      error.code = 'INSTANCE_EXPIRED';
+      throw error;
+    }
+    return existing;
+  };
+
+  const renderSnapshot = (instance = defaultInstance) => ({
+    root: instance.root,
+    refreshAvailable: !!(instance.root || instance.refreshRoot),
+    workspaceSource: instance.workspaceSource,
+    workspaceMessage: instance.workspaceMessage,
+    scratchPresent: instance.snapshot?.scratchPresent ?? false,
+    parents: (instance.snapshot?.parents ?? []).map(publicObject),
+    tickets: (instance.snapshot?.tickets ?? []).map(publicObject),
+    unowned: (instance.snapshot?.unowned ?? []).map(publicObject),
+    errors: instance.snapshot?.errors ?? (instance.snapshotError ? [instance.snapshotError] : []),
+    promptTemplates: promptState.promptTemplateConfig,
+    promptTemplateNotice: promptState.promptTemplateNotice,
   });
 
   const reloadPromptConfiguration = async () => {
     try {
-      const loaded = await loadPromptConfiguration(state.promptConfigDirectory);
-      state.promptTemplateConfig = loaded.config;
-      state.promptTemplateNotice = loaded.notice;
+      const loaded = await loadPromptConfiguration(promptState.promptConfigDirectory);
+      promptState.promptTemplateConfig = loaded.config;
+      promptState.promptTemplateNotice = loaded.notice;
       return loaded;
     } catch (error) {
       throw new RequestError(500, `提示词模板配置加载失败：${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
-  const setSessionWorkspace = (workingDirectory) => enqueue(async () => {
-    state.root = null;
-    state.refreshRoot = null;
-    state.snapshot = null;
-    state.snapshotError = null;
-    state.internals.clear();
-    state.bodies.clear();
-    state.workspaceSource = null;
-    state.workspaceMessage = null;
+  const applySessionWorkspace = (instance, workingDirectory) => enqueueOn(instance, async () => {
+    resetWorkspaceState(instance);
 
     if (typeof workingDirectory !== 'string' || !workingDirectory.trim()) {
-      state.workspaceMessage = 'SDK 未提供当前会话工作目录（session.workingDirectory）；可手动选择并确认目录，包括空项目。';
-      return renderSnapshot();
+      instance.workspaceMessage = 'SDK 未提供当前会话工作目录（session.workingDirectory）；可手动选择并确认目录，包括空项目。';
+      return renderSnapshot(instance);
     }
 
     let root;
     try {
       root = await validateWorkspaceRoot(workingDirectory);
     } catch (error) {
-      state.workspaceMessage = `当前会话工作目录不可用：${error.message} 可手动选择并确认目录，包括空项目。`;
-      return renderSnapshot();
+      instance.workspaceMessage = `当前会话工作目录不可用：${error.message} 可手动选择并确认目录，包括空项目。`;
+      return renderSnapshot(instance);
     }
 
-    state.refreshRoot = root;
+    instance.refreshRoot = root;
     let scanned;
     try {
       scanned = await scanWorkspace(root);
     } catch (error) {
-      state.workspaceMessage = `无法安全读取当前会话工作目录下的 .scratch：${error.message} 可手动选择并确认目录，包括空项目。`;
-      return renderSnapshot();
+      instance.workspaceMessage = `无法安全读取当前会话工作目录下的 .scratch：${error.message} 可手动选择并确认目录，包括空项目。`;
+      return renderSnapshot(instance);
     }
 
     const scratchError = scanned.result.errors.find((item) => item.relativePath === '.scratch');
     if (!scanned.result.scratchPresent) {
-      state.workspaceMessage = scratchError
+      instance.workspaceMessage = scratchError
         ? `无法安全使用当前会话工作目录下的 .scratch：${scratchError.reason} 可手动选择并确认目录，包括空项目。`
         : '当前会话工作目录下不存在 .scratch；可手动选择并确认目录，包括空项目。';
-      return renderSnapshot();
+      return renderSnapshot(instance);
     }
 
-    state.root = root;
-    state.snapshot = scanned.result;
-    state.internals = scanned.internals;
-    state.bodies = scanned.bodies;
-    state.workspaceSource = 'automatic';
-    return renderSnapshot();
+    instance.root = root;
+    instance.snapshot = scanned.result;
+    instance.internals = scanned.internals;
+    instance.bodies = scanned.bodies;
+    instance.workspaceSource = 'automatic';
+    return renderSnapshot(instance);
   });
 
+  const setSessionWorkspace = (workingDirectory) => {
+    defaultWorkingDirectory = workingDirectory;
+    return applySessionWorkspace(defaultInstance, workingDirectory);
+  };
+
   // 三条接口都要「把已记录根重新校验成真实路径，且必须与记录值一致」；这是同一件事，只写一遍。
-  const resolveConfirmedRoot = async (mismatchMessage) => {
-    if (!state.root) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
-    const recordedRoot = state.root;
+  const resolveConfirmedRoot = async (instance, mismatchMessage) => {
+    if (!instance.root) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
+    const recordedRoot = instance.root;
     const root = await validateWorkspaceRoot(recordedRoot);
     if (root !== recordedRoot) throw new RequestError(409, mismatchMessage);
     return root;
@@ -720,7 +801,7 @@ export async function createPanelServer({
     } catch {
       throw new RequestError(400, '请求路径无效。');
     }
-    if (url.origin !== origin || url.search || url.hash) {
+    if (url.origin !== origin || url.hash || !isAllowedQuery(request, url)) {
       throw new RequestError(400, '请求来源或路径无效。');
     }
 
@@ -744,6 +825,7 @@ export async function createPanelServer({
       if (url.pathname === '/card-search-keyboard.mjs') return sendFile(response, cardSearchKeyboard, 'text/javascript; charset=utf-8');
       if (url.pathname === '/scrollbar-metrics.mjs') return sendFile(response, scrollbarMetrics, 'text/javascript; charset=utf-8');
       if (url.pathname === '/tick-rail-state.mjs') return sendFile(response, tickRailState, 'text/javascript; charset=utf-8');
+      if (url.pathname === '/tab-instance.mjs') return sendFile(response, tabInstance, 'text/javascript; charset=utf-8');
       // 诊断期模块自检：定位完成后连同 index.html 的引用一起删除。
       if (url.pathname === '/module-preflight.mjs') return sendFile(response, modulePreflight, 'text/javascript; charset=utf-8');
       if (url.pathname === '/api/skills') {
@@ -767,21 +849,32 @@ export async function createPanelServer({
           throw new RequestError(404, error instanceof Error ? error.message : String(error));
         }
       }
-      if (url.pathname === '/api/session') return jsonResponse(response, 200, renderSnapshot(), origin);
+      if (url.pathname === '/api/session') {
+        const instanceId = readInstanceId(request);
+        if (!instanceId) {
+          const snapshot = await enqueueOn(defaultInstance, () => renderSnapshot(defaultInstance));
+          return jsonResponse(response, 200, snapshot, origin);
+        }
+        const { instance, created } = getOrCreateTabInstance(instanceId);
+        const snapshot = created
+          ? await applySessionWorkspace(instance, defaultWorkingDirectory)
+          : await enqueueOn(instance, () => renderSnapshot(instance));
+        return jsonResponse(response, 200, snapshot, origin);
+      }
       if (url.pathname === '/api/prompt-template-config') {
         await reloadPromptConfiguration();
         return jsonResponse(response, 200, {
-          config: state.promptTemplateConfig,
-          notice: state.promptTemplateNotice,
+          config: promptState.promptTemplateConfig,
+          notice: promptState.promptTemplateNotice,
         }, origin);
       }
       if (url.pathname === '/api/prompt-templates') {
         await reloadPromptConfiguration();
         return jsonResponse(response, 200, {
-          templateSetVersion: state.promptTemplateConfig.templateSetVersion,
-          config: state.promptTemplateConfig,
-          items: listPromptTemplates(state.promptTemplateConfig),
-          notice: state.promptTemplateNotice,
+          templateSetVersion: promptState.promptTemplateConfig.templateSetVersion,
+          config: promptState.promptTemplateConfig,
+          items: listPromptTemplates(promptState.promptTemplateConfig),
+          notice: promptState.promptTemplateNotice,
           fileName: PROMPT_CONFIGURATION_FILENAME,
           filePath: path.resolve(promptConfigDirectory, PROMPT_CONFIGURATION_FILENAME),
         }, origin);
@@ -799,6 +892,21 @@ export async function createPanelServer({
     }
     const body = await readJsonBody(request);
 
+    if (url.pathname === '/api/instance/release') {
+      const headerId = readInstanceId(request);
+      let bodyId = null;
+      if (body.instanceId !== undefined) {
+        const trimmed = typeof body.instanceId === 'string' ? body.instanceId.trim() : '';
+        if (!trimmed || !INSTANCE_ID_PATTERN.test(trimmed)) {
+          throw new RequestError(400, '标签页实例标识无效。');
+        }
+        bodyId = trimmed;
+      }
+      const targetId = bodyId || headerId;
+      const released = targetId ? tabInstances.delete(targetId) : false;
+      return jsonResponse(response, 200, { released }, origin);
+    }
+
     if (url.pathname === '/api/prompt-templates/preview') {
       if (typeof body.id !== 'string' || typeof body.text !== 'string') {
         throw new RequestError(400, '预览请求必须包含模板标识和正文。');
@@ -808,7 +916,7 @@ export async function createPanelServer({
         throw new RequestError(409, `模板集版本已更新并重置；请重新打开编辑器后再预览。${latest.notice}`);
       }
       try {
-        const text = previewPromptTemplate(body.id, body.text, state.promptTemplateConfig);
+        const text = previewPromptTemplate(body.id, body.text, promptState.promptTemplateConfig);
         return jsonResponse(response, 200, { text }, origin);
       } catch (error) {
         throw new RequestError(400, error instanceof Error ? error.message : String(error));
@@ -824,20 +932,20 @@ export async function createPanelServer({
         throw new RequestError(409, `模板集版本已更新并重置；请重新打开编辑器后再保存。${latest.notice}`);
       }
       try {
-        validatePromptTemplate(body.id, body.text, state.promptTemplateConfig);
+        validatePromptTemplate(body.id, body.text, promptState.promptTemplateConfig);
       } catch (error) {
         throw new RequestError(400, error instanceof Error ? error.message : String(error));
       }
       try {
-        state.promptTemplateConfig = await savePromptTemplate(
-          state.promptConfigDirectory,
+        promptState.promptTemplateConfig = await savePromptTemplate(
+          promptState.promptConfigDirectory,
           body.id,
           body.text,
         );
-        state.promptTemplateNotice = null;
+        promptState.promptTemplateNotice = null;
         return jsonResponse(response, 200, {
-          config: state.promptTemplateConfig,
-          items: listPromptTemplates(state.promptTemplateConfig),
+          config: promptState.promptTemplateConfig,
+          items: listPromptTemplates(promptState.promptTemplateConfig),
         }, origin);
       } catch (error) {
         throw new RequestError(500, `保存失败；上一次有效配置保持不变：${error instanceof Error ? error.message : String(error)}`);
@@ -845,38 +953,39 @@ export async function createPanelServer({
     }
 
     if (url.pathname === '/api/refresh') {
-      return enqueue(async () => {
-        const recordedRoot = state.root || state.refreshRoot;
+      const instance = resolveExistingInstance(request);
+      return enqueueOn(instance, async () => {
+        const recordedRoot = instance.root || instance.refreshRoot;
         if (!recordedRoot) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
         try {
           const root = await validateWorkspaceRoot(recordedRoot);
           if (root !== recordedRoot) throw new Error('目录真实路径已变化；为避免刷新其他目录，已拒绝本次扫描。');
           const { result, internals, bodies } = await scanWorkspace(root);
-          state.refreshRoot = root;
-          state.snapshotError = null;
-          if (!result.scratchPresent && !state.root) {
+          instance.refreshRoot = root;
+          instance.snapshotError = null;
+          if (!result.scratchPresent && !instance.root) {
             const scratchError = result.errors.find((item) => item.relativePath === '.scratch');
-            state.snapshot = null;
-            state.internals.clear();
-            state.bodies.clear();
-            state.workspaceMessage = scratchError
+            instance.snapshot = null;
+            instance.internals.clear();
+            instance.bodies.clear();
+            instance.workspaceMessage = scratchError
               ? `无法安全使用当前会话工作目录下的 .scratch：${scratchError.reason} 可修复后刷新重试。`
               : '当前会话工作目录下仍不存在 .scratch；初始化后可再次刷新。';
-            return jsonResponse(response, 200, renderSnapshot(), origin);
+            return jsonResponse(response, 200, renderSnapshot(instance), origin);
           }
-          state.root = root;
-          state.snapshot = result;
-          state.internals = internals;
-          state.bodies = bodies;
-          state.workspaceMessage = null;
-          if (!state.workspaceSource) state.workspaceSource = 'automatic';
-          return jsonResponse(response, 200, renderSnapshot(), origin);
+          instance.root = root;
+          instance.snapshot = result;
+          instance.internals = internals;
+          instance.bodies = bodies;
+          instance.workspaceMessage = null;
+          if (!instance.workspaceSource) instance.workspaceSource = 'automatic';
+          return jsonResponse(response, 200, renderSnapshot(instance), origin);
         } catch (error) {
-          state.snapshot = null;
-          state.internals.clear();
-          state.bodies.clear();
+          instance.snapshot = null;
+          instance.internals.clear();
+          instance.bodies.clear();
           const detail = error instanceof Error ? error.message : String(error);
-          state.snapshotError = {
+          instance.snapshotError = {
             relativePath: '.scratch',
             reason: `刷新失败；当前扫描结果不可用：${detail}`,
           };
@@ -888,10 +997,11 @@ export async function createPanelServer({
     }
 
     if (url.pathname === '/api/open-workspace') {
-      return enqueue(async () => {
+      const instance = resolveExistingInstance(request);
+      return enqueueOn(instance, async () => {
         let root;
         try {
-          root = await resolveConfirmedRoot('当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
+          root = await resolveConfirmedRoot(instance, '当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           return jsonResponse(response, error.status || 409, {
@@ -915,17 +1025,18 @@ export async function createPanelServer({
     }
 
     if (url.pathname === '/api/open-file') {
-      return enqueue(async () => {
-        if (!state.root || !state.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
+      const instance = resolveExistingInstance(request);
+      return enqueueOn(instance, async () => {
+        if (!instance.root || !instance.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
         if (typeof body.id !== 'string') throw new RequestError(400, 'Markdown 对象标识无效。');
-        const current = [...state.snapshot.parents, ...state.snapshot.tickets]
+        const current = [...instance.snapshot.parents, ...instance.snapshot.tickets]
           .find((record) => record.id === body.id);
-        const context = state.internals.get(body.id);
+        const context = instance.internals.get(body.id);
         if (!current || !context) throw new RequestError(404, '对象不在当前工作区扫描结果中；请刷新或重新选择目录。');
         if (current.virtual) throw new RequestError(409, '该分组由面板合成，没有可打开的 Markdown 文件。');
 
         try {
-          const root = await resolveConfirmedRoot('当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
+          const root = await resolveConfirmedRoot(instance, '当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
           const scratchRoot = path.join(root, '.scratch');
           const realScratch = await fs.realpath(scratchRoot);
           await readSafeMarkdown(root, realScratch, context.relativePath);
@@ -948,44 +1059,12 @@ export async function createPanelServer({
       });
     }
 
-    if (url.pathname === '/api/open-file') {
-      return enqueue(async () => {
-        if (!state.root || !state.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
-        if (typeof body.id !== 'string') throw new RequestError(400, 'Markdown 对象标识无效。');
-        const current = [...state.snapshot.parents, ...state.snapshot.tickets]
-          .find((record) => record.id === body.id);
-        const context = state.internals.get(body.id);
-        if (!current || !context) throw new RequestError(404, '对象不在当前工作区扫描结果中；请刷新或重新选择目录。');
-        if (current.virtual) throw new RequestError(409, '该分组由面板合成，没有可打开的 Markdown 文件。');
-
-        try {
-          const root = await resolveConfirmedRoot('当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
-          const realScratch = await fs.realpath(path.join(root, '.scratch'));
-          await readSafeMarkdown(root, realScratch, context.relativePath);
-          const filePath = await fs.realpath(path.join(root, ...context.relativePath.split('/')));
-          if (!isWithin(root, filePath) || !isWithin(realScratch, filePath)) {
-            throw new RequestError(409, 'Markdown 文件真实路径已越出当前工作区的 .scratch 子树。');
-          }
-          await openFile(filePath);
-          return jsonResponse(response, 200, {
-            relativePath: context.relativePath,
-            requested: true,
-            message: '已请求在 VS Code 中打开 Markdown 文件。',
-          }, origin);
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          return jsonResponse(response, error.status || 500, {
-            error: `无法在 VS Code 中打开 Markdown 文件：${detail}`,
-          }, origin);
-        }
-      });
-    }
-
     if (url.pathname === '/api/handoff') {
-      return enqueue(async () => {
+      const instance = resolveExistingInstance(request);
+      return enqueueOn(instance, async () => {
         let root;
         try {
-          root = await resolveConfirmedRoot('当前目录真实路径已变化；为避免读取其他目录，已拒绝本次操作。');
+          root = await resolveConfirmedRoot(instance, '当前目录真实路径已变化；为避免读取其他目录，已拒绝本次操作。');
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           return jsonResponse(response, error.status || 409, {
@@ -1003,40 +1082,42 @@ export async function createPanelServer({
     }
 
     if (url.pathname === '/api/list-directories') {
+      const instanceId = readInstanceId(request);
+      const instance = instanceId ? (touchTabInstance(instanceId) ?? defaultInstance) : defaultInstance;
       const requested = typeof body.path === 'string' ? body.path : '';
-      const listing = await listLocalDirectories(requested, [state.root, state.refreshRoot]);
+      const listing = await listLocalDirectories(requested, [instance.root, instance.refreshRoot]);
       return jsonResponse(response, 200, listing, origin);
     }
 
     if (url.pathname === '/api/select-root') {
-      return enqueue(async () => {
-        state.root = null;
-        state.refreshRoot = null;
-        state.snapshot = null;
-        state.snapshotError = null;
-        state.internals.clear();
-        state.bodies.clear();
-        state.workspaceSource = null;
-        state.workspaceMessage = null;
+      const instanceId = readInstanceId(request);
+      if (instanceId && !tabInstances.has(instanceId)) {
+        // 新标签页传入非法目录时先校验，避免在满额时挤掉健康标签页的 LRU 槽位。
+        await validateWorkspaceRoot(body.root);
+      }
+      const instance = instanceId ? getOrCreateTabInstance(instanceId).instance : defaultInstance;
+      return enqueueOn(instance, async () => {
+        resetWorkspaceState(instance);
         const root = await validateWorkspaceRoot(body.root);
-        state.refreshRoot = root;
+        instance.refreshRoot = root;
         const { result, internals, bodies } = await scanWorkspace(root);
-        state.root = root;
-        state.snapshot = result;
-        state.internals = internals;
-        state.bodies = bodies;
-        state.workspaceSource = 'manual';
-        state.workspaceMessage = null;
-        return jsonResponse(response, 200, renderSnapshot(), origin);
+        instance.root = root;
+        instance.snapshot = result;
+        instance.internals = internals;
+        instance.bodies = bodies;
+        instance.workspaceSource = 'manual';
+        instance.workspaceMessage = null;
+        return jsonResponse(response, 200, renderSnapshot(instance), origin);
       });
     }
 
     if (url.pathname === '/api/read') {
-      return enqueue(async () => {
-        if (!state.root || !state.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
+      const instance = resolveExistingInstance(request);
+      return enqueueOn(instance, async () => {
+        if (!instance.root || !instance.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
         if (typeof body.id !== 'string') throw new RequestError(400, '预览对象标识无效。');
-        const context = state.internals.get(body.id);
-        const current = [...state.snapshot.parents, ...state.snapshot.tickets]
+        const context = instance.internals.get(body.id);
+        const current = [...instance.snapshot.parents, ...instance.snapshot.tickets]
           .find((record) => record.id === body.id);
         if (!current) throw new RequestError(404, '对象不在当前工作区扫描结果中；请刷新或重新选择目录。');
         if (current.virtual) {
@@ -1048,10 +1129,10 @@ export async function createPanelServer({
         }
         if (!context) throw new RequestError(404, '对象不在当前工作区扫描结果中；请刷新或重新选择目录。');
 
-        const scratchRoot = path.join(state.root, '.scratch');
+        const scratchRoot = path.join(instance.root, '.scratch');
         try {
           const realScratch = await fs.realpath(scratchRoot);
-          const markdown = await readSafeMarkdown(state.root, realScratch, context.relativePath);
+          const markdown = await readSafeMarkdown(instance.root, realScratch, context.relativePath);
           const parsed = parseMattMarkdown({ ...context, markdown });
           const scanFacts = Object.fromEntries(
             ['childIds', 'childrenKnown', 'progress', 'blocked']
@@ -1069,7 +1150,7 @@ export async function createPanelServer({
             };
           const contentHash = hashMarkdown(markdown);
           record.contentHash = contentHash;
-          state.bodies.set(current.id, { contentHash, markdown });
+          instance.bodies.set(current.id, { contentHash, markdown });
           return jsonResponse(response, 200, { object: publicObject(record), markdown, contentHash }, origin);
         } catch (error) {
           return jsonResponse(response, 200, {
@@ -1083,29 +1164,32 @@ export async function createPanelServer({
 
     // 检索端点只回数值：不把正文、片段或偏移下发给浏览器。
     if (url.pathname === '/api/search') {
-      if (!state.root || !state.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
-      if (typeof body.text !== 'string') throw new RequestError(400, '检索文本无效。');
-      if (body.ids !== undefined && (!Array.isArray(body.ids) || body.ids.some((id) => typeof id !== 'string'))) {
-        throw new RequestError(400, '目标 id 集合必须是字符串数组。');
-      }
-      const terms = splitSearchTerms(body.text);
-      const hits = {};
-      let totalHits = 0;
-      let unreadable = 0;
-      const targets = body.ids === undefined ? null : new Set(body.ids);
-      for (const item of [...state.snapshot.parents, ...state.snapshot.tickets]) {
-        const cached = state.bodies.get(item.id);
-        if (!cached) {
-          // 虚拟父级没有文件；可读对象的正文都在缓存里，缺条目即不可读。
-          if (!item.virtual) unreadable += 1;
-          continue;
+      const instance = resolveExistingInstance(request);
+      return enqueueOn(instance, async () => {
+        if (!instance.root || !instance.snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
+        if (typeof body.text !== 'string') throw new RequestError(400, '检索文本无效。');
+        if (body.ids !== undefined && (!Array.isArray(body.ids) || body.ids.some((id) => typeof id !== 'string'))) {
+          throw new RequestError(400, '目标 id 集合必须是字符串数组。');
         }
-        if (!hasSearchTerms(terms)) continue;
-        const count = countBodyHits(searchableMarkdownText(cached.markdown), terms);
-        totalHits += count;
-        if (count > 0 && (!targets || targets.has(item.id))) hits[item.id] = count;
-      }
-      return jsonResponse(response, 200, { hits, totalHits, unreadable }, origin);
+        const terms = splitSearchTerms(body.text);
+        const hits = {};
+        let totalHits = 0;
+        let unreadable = 0;
+        const targets = body.ids === undefined ? null : new Set(body.ids);
+        for (const item of [...instance.snapshot.parents, ...instance.snapshot.tickets]) {
+          const cached = instance.bodies.get(item.id);
+          if (!cached) {
+            // 虚拟父级没有文件；可读对象的正文都在缓存里，缺条目即不可读。
+            if (!item.virtual) unreadable += 1;
+            continue;
+          }
+          if (!hasSearchTerms(terms)) continue;
+          const count = countBodyHits(searchableMarkdownText(cached.markdown), terms);
+          totalHits += count;
+          if (count > 0 && (!targets || targets.has(item.id))) hits[item.id] = count;
+        }
+        return jsonResponse(response, 200, { hits, totalHits, unreadable }, origin);
+      });
     }
 
     throw new RequestError(404, '请求接口不存在。');
@@ -1118,15 +1202,17 @@ export async function createPanelServer({
         return;
       }
       const status = error instanceof RequestError ? error.status : 500;
-      jsonResponse(response, status, {
+      const payload = {
         error: error instanceof RequestError ? error.message : '面板请求失败；未将读取失败显示为空项目。',
-      }, origin);
+      };
+      if (error instanceof RequestError && error.code) payload.code = error.code;
+      jsonResponse(response, status, payload, origin);
     });
   });
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(port, '127.0.0.1', () => {
       server.removeListener('error', reject);
       resolve();
     });
@@ -1149,10 +1235,10 @@ export async function createPanelServer({
   return {
     url: `${origin}/`,
     getRoot: async () => {
-      if (!state.root) return null;
+      if (!defaultInstance.root) return null;
       try {
-        const root = await validateWorkspaceRoot(state.root);
-        return root === state.root ? root : null;
+        const root = await validateWorkspaceRoot(defaultInstance.root);
+        return root === defaultInstance.root ? root : null;
       } catch {
         return null;
       }

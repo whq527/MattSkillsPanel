@@ -48,24 +48,24 @@ test('groups and children follow independent parent and child sorts inside a fil
   ];
   const snapshot = { parents: [older, newer], tickets, unowned: tickets.slice(3) };
 
-  // 默认：父票按更新倒序，组内子票与归属不明确区按更新正序。
+  // 默认：父票按更新倒序，组内子票与归属不明确区按编号正序。
   const plain = deriveCardFilterView(snapshot, { status: 'all' });
   assert.deepEqual(plain.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
     ['alpha', ['t3']],
-    ['zeta', ['t10', 't2']],
+    ['zeta', ['t2', 't10']],
   ]);
-  assert.deepEqual(plain.unowned.map(({ id }) => id), ['u10', 'u2']);
+  assert.deepEqual(plain.unowned.map(({ id }) => id), ['u2', 'u10']);
 
-  // 只改父票为正序：分组翻面，子票与归属不明确区保持默认更新正序。
+  // 只改父票为正序：分组翻面，子票与归属不明确区保持默认编号正序。
   const parentAsc = deriveCardFilterView(snapshot, {
     status: 'all',
-    sort: { parent: { direction: 'asc' }, child: { by: 'updated', direction: 'asc' } },
+    sort: { parent: { direction: 'asc' }, child: { by: 'number', direction: 'asc' } },
   });
   assert.deepEqual(parentAsc.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
-    ['zeta', ['t10', 't2']],
+    ['zeta', ['t2', 't10']],
     ['alpha', ['t3']],
   ]);
-  assert.deepEqual(parentAsc.unowned.map(({ id }) => id), ['u10', 'u2']);
+  assert.deepEqual(parentAsc.unowned.map(({ id }) => id), ['u2', 'u10']);
 
   // 子票 4 种组合（更新/票号 × 倒序/正序）互不影响父票分组顺序。
   const childCases = [
@@ -88,7 +88,7 @@ test('groups and children follow independent parent and child sorts inside a fil
   }
 });
 
-test('an unrecognized sort falls back to parent newest-first and child oldest-first', () => {
+test('an unrecognized sort falls back to parent newest-first and child ascending by ticket number', () => {
   const a = parent('alpha', 'spec', 'open', ['t1', 't2'], [], { updatedAt: 100 });
   const b = parent('beta', 'spec', 'open', ['t3'], [], { updatedAt: 500 });
   const tickets = [
@@ -102,7 +102,7 @@ test('an unrecognized sort falls back to parent newest-first and child oldest-fi
   });
   assert.deepEqual(view.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
     ['beta', ['t3']],
-    ['alpha', ['t2', 't1']],
+    ['alpha', ['t1', 't2']],
   ]);
 });
 

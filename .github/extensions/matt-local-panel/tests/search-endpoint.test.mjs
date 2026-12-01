@@ -267,6 +267,7 @@ test('every browser module the panel serves is importable and exports what clien
     'refresh-change.mjs', 'card-filter.mjs', 'group-order.mjs', 'card-search.mjs',
     'card-search-state.mjs', 'card-search-debounce.mjs', 'card-search-keyboard.mjs',
     'markdown.mjs', 'markdown-highlight.mjs', 'scrollbar-metrics.mjs', 'tick-rail-state.mjs',
+    'tab-instance.mjs',
   ];
   const sources = new Map();
   for (const name of modules) {
@@ -319,7 +320,7 @@ test('client.js only calls functions and variables it declares or receives', asy
     'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'Intl', 'RegExp',
     'isNaN', 'parseInt', 'parseFloat', 'undefined', 'NaN', 'Infinity', 'globalThis', 'structuredClone',
     'AbortController', 'TextEncoder', 'TextDecoder', 'WeakMap', 'localStorage', 'matchMedia', 'navigator',
-    'location', 'encodeURIComponent', 'decodeURIComponent', 'setInterval', 'clearInterval',
+    'location', 'encodeURIComponent', 'decodeURIComponent', 'setInterval', 'clearInterval', 'Blob', 'history',
   ]);
   const keywords = new Set([
     'if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'new', 'await', 'async',

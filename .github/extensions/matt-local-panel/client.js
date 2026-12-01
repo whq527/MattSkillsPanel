@@ -17,6 +17,17 @@ import {
   TICK_ANCHOR_RATIO, resolveScrollbarRail, scrollExtent, tickPlacement, tickRatioForOffset, tickSamples,
 } from './scrollbar-metrics.mjs';
 import { tickRailWidth } from './tick-rail-state.mjs';
+import {
+  INSTANCE_HEADER_NAME,
+  buildRootUrl,
+  createTabInstanceId,
+  formatDocumentTitle,
+  isInstanceExpiredResponse,
+  readUrlRootParam,
+} from './tab-instance.mjs';
+
+const tabInstanceId = createTabInstanceId();
+let tabRecoveryPromise = null;
 
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
@@ -147,7 +158,7 @@ const FONT_SIZE_PREFERENCES = [
 ];
 let snapshot = null;
 let cardFilters = { status: 'unfinished', types: [], labels: [] };
-// 排序选择随刷新保留；重新打开面板、手动确认目录、切换工作区时回到默认（父票按更新倒序、子票按更新正序）。
+// 排序选择随刷新保留；重新打开面板、手动确认目录、切换工作区时回到默认（父票按更新倒序、子票按编号正序）。
 const DEFAULT_CARD_SORT = cardSortOf();
 let cardSort = cardSortOf();
 // 状态胶囊常驻；其余筛选（Type / Label）与排序默认折叠，排序在展开区中再独立折叠一层。
@@ -546,6 +557,7 @@ function workspaceLabel(root) {
 
 function updateDirectoryButton(nextSnapshot = snapshot) {
   const root = nextSnapshot?.root;
+  document.title = formatDocumentTitle(root);
   refreshButton.disabled = false;
   if (!root) {
     directoryName.textContent = '选择目录';
@@ -620,14 +632,47 @@ function positionEntryChooser() {
   entryChooser.style.maxHeight = `${Math.max(160, window.innerHeight - top - margin)}px`;
 }
 
-async function postJson(endpoint, value) {
+function syncUrlRoot(root) {
+  if (typeof history?.replaceState !== 'function') return;
+  const nextUrl = buildRootUrl(window.location.href, root);
+  if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+    history.replaceState(null, '', nextUrl);
+  }
+}
+
+function knownWorkspaceRoot() {
+  if (snapshot?.root) return snapshot.root;
+  const urlRoot = readUrlRootParam(window.location.search);
+  return urlRoot.present && urlRoot.value.trim() ? urlRoot.value.trim() : '';
+}
+
+async function remountWorkspace(root) {
+  if (!tabRecoveryPromise) {
+    tabRecoveryPromise = postJson('/api/select-root', { root }, { allowRecovery: false })
+      .finally(() => {
+        tabRecoveryPromise = null;
+      });
+  }
+  return tabRecoveryPromise;
+}
+
+function releaseTabInstance() {
+  if (typeof navigator?.sendBeacon !== 'function') return;
+  const payload = JSON.stringify({ instanceId: tabInstanceId });
+  navigator.sendBeacon('/api/instance/release', new Blob([payload], { type: 'application/json' }));
+}
+
+async function postJson(endpoint, value, { allowRecovery = true } = {}) {
   const response = await fetch(endpoint, {
     method: 'POST',
     mode: 'same-origin',
     credentials: 'omit',
     cache: 'no-store',
     redirect: 'error',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      [INSTANCE_HEADER_NAME]: tabInstanceId,
+    },
     body: JSON.stringify(value),
   });
   let result;
@@ -636,7 +681,21 @@ async function postJson(endpoint, value) {
   } catch {
     throw new Error('本地面板返回了无法识别的响应。');
   }
-  if (!response.ok) throw new Error(result.error || `本地面板请求失败（${response.status}）。`);
+  if (!response.ok) {
+    if (allowRecovery && endpoint !== '/api/select-root' && isInstanceExpiredResponse(response.status, result)) {
+      const recoveryRoot = knownWorkspaceRoot();
+      if (recoveryRoot) {
+        try {
+          await remountWorkspace(recoveryRoot);
+        } catch (remountError) {
+          const detail = remountError instanceof Error ? remountError.message : String(remountError);
+          throw new Error(`工作区目录已不可用，无法自动恢复：${detail}`);
+        }
+        return postJson(endpoint, value, { allowRecovery: false });
+      }
+    }
+    throw new Error(result.error || `本地面板请求失败（${response.status}）。`);
+  }
   return result;
 }
 
@@ -647,6 +706,9 @@ async function getJson(endpoint) {
     credentials: 'omit',
     cache: 'no-store',
     redirect: 'error',
+    headers: {
+      [INSTANCE_HEADER_NAME]: tabInstanceId,
+    },
   });
   let result;
   try {
@@ -2430,11 +2492,13 @@ rootForm.addEventListener('submit', (event) => {
     try {
       const result = await postJson('/api/select-root', { root: enteredRoot });
       rememberRecentRoot(result.root);
+      syncUrlRoot(result.root);
       renderSnapshot(result);
       setNotice(result.errors.length
         ? '目录已确认；扫描存在读取错误，请查看错误列表。'
         : '目录已由你手动确认并只读扫描。');
     } catch (error) {
+      syncUrlRoot(null);
       renderSnapshot(null);
       setNotice(error.message, true);
     }
@@ -2959,16 +3023,35 @@ function updateCopyCardHeading() {
 updateCopyCardHeading();
 
 async function restoreSessionState() {
+  const urlRoot = readUrlRootParam(window.location.search);
+  if (urlRoot.present) {
+    if (!urlRoot.value.trim()) {
+      updateDirectoryButton(null);
+      setNotice('URL 中的 root 参数为空，请手动选择项目目录。', true);
+      void refreshPromptConfiguration().catch(() => {});
+      return;
+    }
+    try {
+      const restored = await postJson('/api/select-root', { root: urlRoot.value }, { allowRecovery: false });
+      promptConfiguration = restored.promptTemplates || null;
+      rememberRecentRoot(restored.root);
+      syncUrlRoot(restored.root);
+      renderSnapshot(restored);
+      setNotice(restored.errors.length
+        ? '已按 URL 指定的目录只读加载；扫描存在读取错误，请查看错误列表。'
+        : '已按 URL 指定的目录只读加载。');
+      if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
+    } catch (error) {
+      renderSnapshot(null);
+      const detail = error instanceof Error ? error.message : String(error);
+      setNotice(`URL 指定的目录不可用：${detail} 请手动选择项目目录。`, true);
+      void refreshPromptConfiguration().catch(() => {});
+    }
+    return;
+  }
+
   try {
-    const response = await fetch('/api/session', {
-      method: 'GET',
-      mode: 'same-origin',
-      credentials: 'omit',
-      cache: 'no-store',
-      redirect: 'error',
-    });
-    if (!response.ok) throw new Error(`本地面板状态读取失败（${response.status}）。`);
-    const restored = await response.json();
+    const restored = await getJson('/api/session');
     promptConfiguration = restored.promptTemplates || null;
     if (restored.root) {
       rememberRecentRoot(restored.root);
@@ -2981,6 +3064,7 @@ async function restoreSessionState() {
           ? '显示此 Canvas 实例中人工选择的只读扫描；扫描存在读取错误，请查看错误列表。'
           : '显示此 Canvas 实例中人工选择的只读扫描；如需更换目录，请手动重新确认。'));
     } else {
+      updateDirectoryButton(null);
       setNotice(restored.workspaceMessage || '请手动选择并确认目录，包括空项目。');
     }
     if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
@@ -2989,6 +3073,7 @@ async function restoreSessionState() {
   }
 }
 
+window.addEventListener('pagehide', releaseTabInstance);
 void restoreSessionState();
 applyScrollbarRailWidth();
 window.matchMedia('(resolution: 1dppx)').addEventListener?.('change', applyScrollbarRailWidth);

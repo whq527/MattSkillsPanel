@@ -20,6 +20,7 @@ const MODULES = [
   'markdown-highlight.mjs',
   'scrollbar-metrics.mjs',
   'tick-rail-state.mjs',
+  'tab-instance.mjs',
 ];
 
 const IMPORT_RE = /import\s*\{([^}]+)\}\s*from\s*['"]\.\/([\w.-]+)['"]/g;

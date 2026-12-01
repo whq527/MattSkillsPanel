@@ -35,23 +35,23 @@ const ticket = (id, number, updatedAt, featureName = 'demo', extra = {}) => ({
 
 const ids = (items) => items.map(({ id }) => id);
 
-test('the default sort orders parents newest-first and children oldest-first by update time', () => {
+test('the default sort orders parents newest-first and children ascending by ticket number', () => {
   assert.deepEqual(DEFAULT_PARENT_SORT, { direction: 'desc' });
-  assert.deepEqual(DEFAULT_CHILD_SORT, { by: 'updated', direction: 'asc' });
+  assert.deepEqual(DEFAULT_CHILD_SORT, { by: 'number', direction: 'asc' });
   assert.deepEqual(DEFAULT_CARD_SORT, {
     parent: { direction: 'desc' },
-    child: { by: 'updated', direction: 'asc' },
+    child: { by: 'number', direction: 'asc' },
   });
   assert.deepEqual(cardSortOf(undefined), DEFAULT_CARD_SORT);
   assert.deepEqual(cardSortOf({}), DEFAULT_CARD_SORT);
   assert.deepEqual(parentSortOf({ direction: 'asc' }), { direction: 'asc' });
   assert.deepEqual(parentSortOf({ by: 'number', direction: 'sideways' }), { direction: 'desc' });
-  assert.deepEqual(childSortOf({ by: 'number', direction: 'desc' }), { by: 'number', direction: 'desc' });
-  assert.deepEqual(childSortOf({ by: 'title', direction: 'sideways' }), { by: 'updated', direction: 'asc' });
-  assert.deepEqual(childSortOf({ by: 'number' }), { by: 'number', direction: 'asc' });
+  assert.deepEqual(childSortOf({ by: 'updated', direction: 'desc' }), { by: 'updated', direction: 'desc' });
+  assert.deepEqual(childSortOf({ by: 'title', direction: 'sideways' }), { by: 'number', direction: 'asc' });
+  assert.deepEqual(childSortOf({ by: 'updated' }), { by: 'updated', direction: 'asc' });
   assert.deepEqual(
-    cardSortOf({ parent: { direction: 'asc' }, child: { by: 'number', direction: 'desc' } }),
-    { parent: { direction: 'asc' }, child: { by: 'number', direction: 'desc' } },
+    cardSortOf({ parent: { direction: 'asc' }, child: { by: 'updated', direction: 'desc' } }),
+    { parent: { direction: 'asc' }, child: { by: 'updated', direction: 'desc' } },
   );
 });
 
@@ -59,26 +59,26 @@ test('updating one sort axis never disturbs the other axis', () => {
   const flippedParent = updateCardSort(DEFAULT_CARD_SORT, 'parent-direction', 'asc');
   assert.deepEqual(flippedParent, {
     parent: { direction: 'asc' },
-    child: { by: 'updated', direction: 'asc' },
+    child: { by: 'number', direction: 'asc' },
   });
 
-  const switchedChildBy = updateCardSort(flippedParent, 'child-by', 'number');
+  const switchedChildBy = updateCardSort(flippedParent, 'child-by', 'updated');
   assert.deepEqual(switchedChildBy, {
     parent: { direction: 'asc' },
-    child: { by: 'number', direction: 'asc' },
+    child: { by: 'updated', direction: 'asc' },
   });
 
   const flippedChildDirection = updateCardSort(switchedChildBy, 'child-direction', 'desc');
   assert.deepEqual(flippedChildDirection, {
     parent: { direction: 'asc' },
-    child: { by: 'number', direction: 'desc' },
+    child: { by: 'updated', direction: 'desc' },
   });
 
   // 未知键或非法取值保持当前合法状态或回落默认值，不污染另一维。
   assert.deepEqual(updateCardSort(flippedChildDirection, 'unknown', 'asc'), flippedChildDirection);
   assert.deepEqual(updateCardSort(flippedChildDirection, 'parent-direction', 'bogus'), {
     parent: { direction: 'desc' },
-    child: { by: 'number', direction: 'desc' },
+    child: { by: 'updated', direction: 'desc' },
   });
 });
 
@@ -113,14 +113,14 @@ test('parent update sorting breaks ties by directory and path so repeated refres
   }
 });
 
-test('child update sorting defaults to ascending and puts missing times last in both directions', () => {
+test('child update sorting puts missing times last in both directions', () => {
   const children = [
     ticket('t-none', '04', null),
     ticket('t-mid', '02', 200),
     ticket('t-new', '03', 300),
     ticket('t-old', '01', 100),
   ];
-  assert.deepEqual(ids(orderChildren(children)), ['t-old', 't-mid', 't-new', 't-none']);
+  assert.deepEqual(ids(orderChildren(children, { by: 'updated', direction: 'asc' })), ['t-old', 't-mid', 't-new', 't-none']);
   assert.deepEqual(ids(orderChildren(children, { by: 'updated', direction: 'desc' })), ['t-new', 't-mid', 't-old', 't-none']);
   // 传入整份 cardSort 对象时读取其 child 分支，不被 parent 分支影响。
   assert.deepEqual(
@@ -129,7 +129,7 @@ test('child update sorting defaults to ascending and puts missing times last in 
   );
 });
 
-test('child number sorting orders numerically and keeps missing ticket numbers last in both directions', () => {
+test('child number sorting defaults to ascending and keeps missing ticket numbers last in both directions', () => {
   const children = [
     ticket('t-none', undefined, 900, 'demo', { relativePath: '.scratch/demo/issues/misc-b.md' }),
     ticket('t10', '10', 500),
@@ -137,6 +137,10 @@ test('child number sorting orders numerically and keeps missing ticket numbers l
     ticket('t1', '1', 100),
     ticket('t-none-a', undefined, 50, 'demo', { relativePath: '.scratch/demo/issues/misc-a.md' }),
   ];
+  assert.deepEqual(
+    ids(orderChildren(children)),
+    ['t1', 't2', 't10', 't-none-a', 't-none'],
+  );
   assert.deepEqual(
     ids(orderChildren(children, { by: 'number', direction: 'asc' })),
     ['t1', 't2', 't10', 't-none-a', 't-none'],
@@ -158,10 +162,10 @@ test('repeated ticket numbers fall back to path instead of flipping on refresh o
 });
 
 test('the sort note summarizes parent and child sort selections separately', () => {
-  assert.equal(sortNote(DEFAULT_CARD_SORT), '父票：按更新 · 倒序；子票：按更新 · 正序');
+  assert.equal(sortNote(DEFAULT_CARD_SORT), '父票：按更新 · 倒序；子票：按编号 · 正序');
   assert.equal(
-    sortNote({ parent: { direction: 'asc' }, child: { by: 'number', direction: 'desc' } }),
-    '父票：按更新 · 正序；子票：按编号 · 倒序',
+    sortNote({ parent: { direction: 'asc' }, child: { by: 'updated', direction: 'desc' } }),
+    '父票：按更新 · 正序；子票：按更新 · 倒序',
   );
 });
 

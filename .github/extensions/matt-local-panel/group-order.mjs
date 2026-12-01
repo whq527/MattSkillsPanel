@@ -1,8 +1,8 @@
 // 浏览器端排序：只放排序规则本身，不把服务端模块拖进页面。
-// 父票（分组）固定按更新时间排，默认倒序；子票可选按更新或按票号，默认按更新正序。
+// 父票（分组）固定按更新时间排，默认倒序；子票可选按更新或按票号，默认按编号正序。
 
 export const DEFAULT_PARENT_SORT = Object.freeze({ direction: 'desc' });
-export const DEFAULT_CHILD_SORT = Object.freeze({ by: 'updated', direction: 'asc' });
+export const DEFAULT_CHILD_SORT = Object.freeze({ by: 'number', direction: 'asc' });
 export const DEFAULT_CARD_SORT = Object.freeze({
   parent: DEFAULT_PARENT_SORT,
   child: DEFAULT_CHILD_SORT,

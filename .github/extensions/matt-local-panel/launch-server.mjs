@@ -10,10 +10,11 @@ import { validateWorkspaceRoot } from './workspace.mjs';
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 
 const USAGE = [
-  '用法：launch-server.cmd [工作区根目录] [--root 目录] [--no-open]',
+  '用法：launch-server.cmd [工作区根目录] [--root 目录] [--port 端口] [--no-open]',
   '',
   '  工作区根目录   本地工作区目录；省略时默认尝试本扩展所在仓库，无法识别时仍会启动并在页面中手动选择。',
   '  --root 目录    同上，供需要显式指明时使用。',
+  '  --port 端口    指定监听端口（0-65535 的整数；0 或省略时使用随机端口），也支持 --port=端口。',
   '  --no-open      只起服务并打印地址，不自动打开浏览器。',
 ].join('\n');
 
@@ -22,8 +23,19 @@ function fail(message) {
   process.exit(1);
 }
 
+function parsePortValue(raw) {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    fail(`端口无效（${raw ?? ''}）：端口必须是 0 到 65535 之间的整数。`);
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0 || value > 65535) {
+    fail(`端口超出范围（${raw}）：端口必须是 0 到 65535 之间的整数。`);
+  }
+  return value;
+}
+
 function parseArguments(argv) {
-  const options = { root: '', open: true };
+  const options = { root: '', open: true, port: 0, portSpecified: false };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === '--no-open') options.open = false;
@@ -36,6 +48,19 @@ function parseArguments(argv) {
       if (options.root) fail('只接受一个工作区根目录。');
       options.root = value;
       index += 1;
+    } else if (argument === '--port') {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith('-')) fail('--port 后面必须紧跟 0 到 65535 之间的整数端口。');
+      if (options.portSpecified) fail('只接受一个 --port 参数。');
+      options.port = parsePortValue(value);
+      options.portSpecified = true;
+      index += 1;
+    } else if (argument.startsWith('--port=')) {
+      const value = argument.slice('--port='.length);
+      if (!value) fail('--port= 后面必须紧跟 0 到 65535 之间的整数端口。');
+      if (options.portSpecified) fail('只接受一个 --port 参数。');
+      options.port = parsePortValue(value);
+      options.portSpecified = true;
     } else if (argument.startsWith('-')) fail(`未知参数：${argument}`);
     else if (options.root) fail(`只接受一个工作区根目录，多余的是：${argument}`);
     else options.root = argument;
@@ -69,8 +94,11 @@ const candidateRoot = explicitRoot ?? path.resolve(path.join(extensionDirectory,
 
 let panel;
 try {
-  panel = await createPanelServer();
+  panel = await createPanelServer({ port: options.port });
 } catch (error) {
+  if (error?.code === 'EADDRINUSE') {
+    fail(`端口 ${options.port} 已被占用，请更换 --port 参数或省略 --port 使用随机端口。`);
+  }
   fail(`面板启动失败：${error instanceof Error ? error.message : String(error)}`);
 }
 

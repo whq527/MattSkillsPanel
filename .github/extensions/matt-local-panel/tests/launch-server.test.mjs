@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -118,4 +119,81 @@ test('launcher still starts without .scratch and lets the user select a workspac
   result.child.kill('SIGTERM');
   const exit = await exited;
   assert.equal(exit.signal ?? exit.code, 'SIGTERM');
+});
+
+async function reserveFreePort() {
+  const probe = createServer();
+  await new Promise((resolve, reject) => {
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+test('launcher supports --port <port>, --port=<port>, and --port 0', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'matt-panel-port-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, '.scratch'), { recursive: true });
+
+  const port1 = await reserveFreePort();
+  const run1 = await startLauncher(t, ['--root', root, '--port', String(port1), '--no-open']);
+  const url1 = await waitForUrl(run1.result);
+  assert.ok(url1, `未输出面板地址。stdout=${run1.result.stdout} stderr=${run1.result.stderr}`);
+  assert.equal(Number(new URL(url1).port), port1);
+  run1.result.child.kill('SIGTERM');
+  await run1.exited;
+
+  const port2 = await reserveFreePort();
+  const run2 = await startLauncher(t, ['--root', root, `--port=${port2}`, '--no-open']);
+  const url2 = await waitForUrl(run2.result);
+  assert.ok(url2, `未输出面板地址。stdout=${run2.result.stdout} stderr=${run2.result.stderr}`);
+  assert.equal(Number(new URL(url2).port), port2);
+  run2.result.child.kill('SIGTERM');
+  await run2.exited;
+
+  const run3 = await startLauncher(t, ['--root', root, '--port', '0', '--no-open']);
+  const url3 = await waitForUrl(run3.result);
+  assert.ok(url3, `未输出面板地址。stdout=${run3.result.stdout} stderr=${run3.result.stderr}`);
+  assert.ok(Number(new URL(url3).port) > 0);
+  run3.result.child.kill('SIGTERM');
+  await run3.exited;
+});
+
+test('launcher rejects invalid --port values with usage and non-zero exit', async (t) => {
+  const invalidCases = [
+    ['--port'],
+    ['--no-open', '--port'],
+    ['--port', '--no-open'],
+    ['--port=', '--no-open'],
+    ['--port', '-1', '--no-open'],
+    ['--port', '65536', '--no-open'],
+    ['--port', '3000.5', '--no-open'],
+    ['--port', 'abc', '--no-open'],
+    ['--port=99999', '--no-open'],
+  ];
+  for (const args of invalidCases) {
+    const { result, exited } = await startLauncher(t, args);
+    const exit = await exited;
+    assert.notEqual(exit.code, 0, `参数 ${args.join(' ')} 应非零退出`);
+    assert.match(result.stderr, /端口|用法/);
+    assert.doesNotMatch(result.stdout, /http:\/\//);
+  }
+});
+
+test('launcher exits with clear Chinese error when --port is already in use', async (t) => {
+  const blocker = createServer();
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject);
+    blocker.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve) => blocker.close(resolve)));
+  const occupiedPort = blocker.address().port;
+
+  const { result, exited } = await startLauncher(t, ['--port', String(occupiedPort), '--no-open']);
+  const exit = await exited;
+  assert.notEqual(exit.code, 0);
+  assert.match(result.stderr, /已被占用/);
+  assert.doesNotMatch(result.stdout, /http:\/\//);
 });
