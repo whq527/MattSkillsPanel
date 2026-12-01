@@ -27,7 +27,9 @@ import {
 } from './tab-instance.mjs';
 import {
   BACK_TO_PARENT_BUTTON_SIZE,
+  BACK_TO_PARENT_STACK_GAP,
   computeBackToParentScrollTop,
+  computeJumpToLastChildScrollTop,
   resolveBackToParentTarget,
   resolveScrollBehavior,
 } from './back-to-parent.mjs';
@@ -94,7 +96,9 @@ const objectList = document.getElementById('object-list');
 const listScroll = document.querySelector('.list-scroll');
 // 刻度浮层挂在这两层上（滚动容器的上级），因此不会被滚走。
 const listPanel = listScroll?.closest('.list-panel') ?? listScroll;
+const childNavControls = document.getElementById('child-nav-controls');
 const backToParentButton = document.getElementById('back-to-parent');
+const jumpToLastChildButton = document.getElementById('jump-to-last-child');
 const listScrollTop = () => (listScroll ? listScroll.scrollTop : objectList.scrollTop);
 const setListScrollTop = (value) => {
   if (listScroll) listScroll.scrollTop = value;
@@ -443,10 +447,19 @@ let backToParentFrame = 0;
 
 function hideBackToParent() {
   activeBackToParentId = null;
-  if (!backToParentButton) return;
-  backToParentButton.hidden = true;
-  backToParentButton.classList.remove('back-to-parent-button--fixed');
-  delete backToParentButton.dataset.parentId;
+  if (childNavControls) {
+    childNavControls.hidden = true;
+    childNavControls.classList.remove('child-nav-controls--fixed');
+    delete childNavControls.dataset.parentId;
+  }
+  if (backToParentButton) {
+    backToParentButton.hidden = true;
+    delete backToParentButton.dataset.parentId;
+  }
+  if (jumpToLastChildButton) {
+    jumpToLastChildButton.hidden = true;
+    delete jumpToLastChildButton.dataset.parentId;
+  }
 }
 
 function collectExpandedGroupMetrics() {
@@ -480,7 +493,7 @@ function collectExpandedGroupMetrics() {
 }
 
 function refreshBackToParent() {
-  if (!backToParentButton || !snapshot?.root || workspaceView.hidden) {
+  if (!childNavControls || !snapshot?.root || workspaceView.hidden) {
     hideBackToParent();
     return;
   }
@@ -512,25 +525,36 @@ function refreshBackToParent() {
     viewport,
     groups: collectExpandedGroupMetrics(),
     buttonSize: BACK_TO_PARENT_BUTTON_SIZE,
+    buttonGap: BACK_TO_PARENT_STACK_GAP,
   });
   if (!target) {
     hideBackToParent();
     return;
   }
   activeBackToParentId = target.parentId;
-  backToParentButton.dataset.parentId = target.parentId;
-  backToParentButton.setAttribute('aria-label', target.label);
-  backToParentButton.title = target.label;
-  backToParentButton.classList.toggle('back-to-parent-button--fixed', narrow);
+  childNavControls.dataset.parentId = target.parentId;
+  childNavControls.classList.toggle('child-nav-controls--fixed', narrow);
   if (narrow) {
-    backToParentButton.style.top = `${Math.round(target.top)}px`;
-    backToParentButton.style.left = `${Math.round(target.left)}px`;
+    childNavControls.style.top = `${Math.round(target.top)}px`;
+    childNavControls.style.left = `${Math.round(target.left)}px`;
   } else if (listPanel) {
     const panelRect = listPanel.getBoundingClientRect();
-    backToParentButton.style.top = `${Math.round(target.top - panelRect.top - listPanel.clientTop)}px`;
-    backToParentButton.style.left = `${Math.round(target.left - panelRect.left - listPanel.clientLeft)}px`;
+    childNavControls.style.top = `${Math.round(target.top - panelRect.top - listPanel.clientTop)}px`;
+    childNavControls.style.left = `${Math.round(target.left - panelRect.left - listPanel.clientLeft)}px`;
   }
-  backToParentButton.hidden = false;
+  if (backToParentButton) {
+    backToParentButton.hidden = !target.showUp;
+    backToParentButton.dataset.parentId = target.parentId;
+    backToParentButton.setAttribute('aria-label', target.label);
+    backToParentButton.title = target.label;
+  }
+  if (jumpToLastChildButton) {
+    jumpToLastChildButton.hidden = !target.showDown;
+    jumpToLastChildButton.dataset.parentId = target.parentId;
+    jumpToLastChildButton.setAttribute('aria-label', target.bottomLabel);
+    jumpToLastChildButton.title = target.bottomLabel;
+  }
+  childNavControls.hidden = false;
 }
 
 function scheduleBackToParent() {
@@ -571,6 +595,45 @@ function scrollBackToParent(event) {
     const focusTarget = group.querySelector(':scope > .object-group-heading [data-collapse-parent]')
       || group.querySelector(':scope > .object-entry [data-object-id]');
     focusTarget?.focus({ preventScroll: true });
+  }
+  scheduleBackToParent();
+}
+
+function scrollToLastChild(event) {
+  if (!activeBackToParentId) return;
+  const group = [...objectList.querySelectorAll('section.object-group[data-parent-id]')]
+    .find((node) => node.dataset.parentId === activeBackToParentId);
+  const childList = group?.querySelector(':scope > .child-list');
+  const lastChild = childList && !childList.hidden ? childList.lastElementChild : null;
+  if (!lastChild) {
+    hideBackToParent();
+    return;
+  }
+  const prefersReducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  const behavior = resolveScrollBehavior(prefersReducedMotion);
+  const lastRect = lastChild.getBoundingClientRect();
+  if (isNarrowCanvas()) {
+    const top = computeJumpToLastChildScrollTop({
+      currentScrollTop: window.scrollY,
+      viewportTop: 0,
+      viewportBottom: window.innerHeight,
+      targetTop: lastRect.top,
+      targetBottom: lastRect.bottom,
+    });
+    window.scrollTo({ top, left: 0, behavior });
+  } else if (listScroll) {
+    const scrollRect = listScroll.getBoundingClientRect();
+    const top = computeJumpToLastChildScrollTop({
+      currentScrollTop: listScroll.scrollTop,
+      viewportTop: scrollRect.top,
+      viewportBottom: scrollRect.bottom,
+      targetTop: lastRect.top,
+      targetBottom: lastRect.bottom,
+    });
+    listScroll.scrollTo({ top, left: 0, behavior });
+  }
+  if (event?.detail === 0) {
+    lastChild.querySelector('[data-object-id]')?.focus({ preventScroll: true });
   }
   scheduleBackToParent();
 }
@@ -1085,6 +1148,7 @@ const ICON_PATHS = {
   chevronRight: 'M6 3.5l4.5 4.5-4.5 4.5',
   chevronDown: 'M3.5 6 8 10.5 12.5 6',
   arrowUp: 'M8 12.5v-9M4.2 7.2 8 3.5l3.8 3.7',
+  arrowDown: 'M8 3.5v9M4.2 8.8 8 12.5l3.8-3.7',
 };
 
 function makeIcon(name) {
@@ -2876,6 +2940,10 @@ listScroll?.addEventListener('scroll', scheduleBackToParent, { passive: true });
 if (backToParentButton) {
   backToParentButton.replaceChildren(makeIcon('arrowUp'));
   backToParentButton.addEventListener('click', scrollBackToParent);
+}
+if (jumpToLastChildButton) {
+  jumpToLastChildButton.replaceChildren(makeIcon('arrowDown'));
+  jumpToLastChildButton.addEventListener('click', scrollToLastChild);
 }
 restoreFontSizePreference();
 restoreThemePreference();
