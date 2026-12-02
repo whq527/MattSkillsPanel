@@ -1,8 +1,8 @@
 # Antigravity MCP Apps 插件化与双端并行支持
 
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
-Updated: 2026-12-01 23:44:23
+Status: closed
+Label: enhancement
+Updated: 2026-12-03 00:44:04
 ## Problem Statement
 
 Matt 本地任务面板最初面向 VS Code Copilot Canvas 构建。虽然面板已经具备完整的本地 Markdown 任务查看、文本筛选、正文搜索、提示词模板管理与技能目录能力，并补齐了独立浏览器启动入口与独立 MCP 工具服务，但维护者当前的主力工作环境已转向 Antigravity App，仍面临三项核心痛点：
@@ -150,3 +150,37 @@ Matt 本地任务面板最初面向 VS Code Copilot Canvas 构建。虽然面板
   2. **Antigravity App 左侧 `global`**：不进入任何会话直接打开「Matt Panel」，验证三级默认项目加载、工作区切换以及与 `aux_pane` 并开互不串台。
   3. **Antigravity 会话内工具联动**：在会话中确认模型仅看到 5 个工具（4 个票据工具 + `open_panel`），调用 `open_panel` 可切到当前项目，调用票据读写工具行为正常。
   4. **VS Code 回归核对**：打开 VS Code Copilot Canvas 与独立浏览器模式，确认面板打开、工作区加载、跳转 VS Code 打开文件、剪贴板复制、以及 Copilot 侧 `matt` MCP 4 工具全部与改造前完全一致。
+
+## Comments
+
+### agent — 2026-12-02T16:44:04.683Z
+
+### 验收核对与收尾结论
+
+本规格（`antigravity-mcp-app-plugin`）下属 9 张子票（01–08 为 `task` 已 `done`，09 为 `research` 已 `resolved`）均已完成并核对，口径以规格正文 User Stories（1–32）及各实施票验收判据之和为准。
+
+#### 1. 逐票核对记录
+- **#01**（`done`）：核对 `.github/extensions/matt-local-panel/panel-service.mjs`（传输无关服务与闲置实例清理）、`data-directory.mjs`（`MATT_PANEL_DATA_DIR` / `--data-dir` / 扩展目录）、`ui-preferences.mjs`、`prompt-templates.mjs`、`server.mjs`；测试 `tests/panel-service.test.mjs`。
+- **#02**（`done`）：核对 `.github/extensions/matt-local-panel/panel-host.mjs`、`http-host-adapter.mjs`、`http-entry.mjs`、`client.js`（`startPanel(adapter)`）；测试 `tests/host-adapter.test.mjs`、`tests/markdown-server.test.mjs`。
+- **#03**（`done`）：核对 `.github/extensions/matt-local-panel/mcp-apps.mjs`（`ui://matt-panel/app.html`、`MATT_PANEL_APP_HTML`、`open_panel` 双入口 `aux_pane`/`global`、5 个模型可见工具门控与 `visibility: ["app"]`）、`mcp-server.mjs`（`parseMcpServerArgs`、`createMcpSession`）、`panel-service.mjs`（`resolveStartupWorkspace` 三级回退、`openViewSession` 隔离）；测试 `tests/mcp-apps-server.test.mjs`。
+- **#04**（`done`）：核对 `package.json`（仅 `devDependencies` 含 `@modelcontextprotocol/ext-apps` 与 `esbuild`）、`.github/extensions/matt-local-panel/mcp-app-host-adapter.mjs`、`mcp-app-entry.mjs`、`scripts/build-mcp-app.mjs`；测试 `tests/mcp-app-adapter.test.mjs`。
+- **#05**（`done`）：核对 `mcp-apps.mjs` 11 个应用私有工具（`panel_search`、`panel_get_handoff`、`panel_open_workspace`、`panel_list_recent_workspaces`、`panel_remove_recent_workspace`、`panel_get_prompt_template_config`、`panel_get_prompt_templates`、`panel_preview_prompt_template`、`panel_save_prompt_template`、`panel_list_skills`、`panel_get_skill_detail`）与 `mcp-app-host-adapter.mjs`；测试 `tests/mcp-apps-server.test.mjs`、`tests/mcp-app-adapter.test.mjs`。
+- **#06**（`done`）：核对 `.github/extensions/matt-local-panel/system-clipboard.mjs`、`mcp-apps.mjs`（`panel_write_clipboard`、`panel_resolve_file`、`panel_get_ui_preferences`、`panel_save_ui_preferences`）、`mcp-app-host-adapter.mjs`（`com.google.antigravity/toggle-aux-pane` 与 `global`/`-32601` 回退）、`styles.css`（SEP-1865 宿主主题变量）；测试 `tests/system-clipboard.test.mjs`、`tests/mcp-app-adapter.test.mjs`。
+- **#07**（`done`）：核对 `antigravity-plugin/plugin.json`、`mcp_config.json`、`rules/AGENTS.md`、`assets/logo.svg`、`README.md`、`scripts/build-antigravity-plugin.mjs`、`scripts/sync-antigravity-plugin.mjs`；测试 `tests/antigravity-plugin-build.test.mjs`。
+- **#08**（`done`）：核对 `panel-service.mjs`（`openWorkspaceDirectory` Windows `explorer.exe` 修复）、`index.html`/`styles.css`/`client.js`（`.directory-control` 拆分 `#directory-actions-toggle` 与 `#recent-workspaces-menu`）、`prompt-templates.defaults.json`、`sync-antigravity-plugin.bat`；测试 `tests/panel-service.test.mjs`、`tests/antigravity-plugin-build.test.mjs`、`tests/prompt-templates.test.mjs`。
+- **#09**（`resolved`，调研）：已实测确认 Antigravity 宿主 `initialize` 未声明 `roots` 能力、进程 `cwd` 为插件目录；会话内同步项目由模型调用 `open_panel({ root })` 或用户在 UI 历史项目菜单切换。
+
+#### 2. 用户故事证据覆盖（1–32）
+- **故事 1–10（入口、启动与项目定位）**：`antigravity-plugin/plugin.json`、`mcp_config.json`、`rules/AGENTS.md`、`mcp-apps.mjs`（`open_panel` 声明 `aux_pane` 与 `global`，标题 `Matt Panel`）、`panel-service.mjs`（`resolveStartupWorkspace` 与 `openViewSession` 视图隔离）、`client.js`/`index.html`（顶栏路径与 `#recent-workspaces-menu`）；由 `tests/mcp-apps-server.test.mjs`、`tests/mcp-app-adapter.test.mjs`、`tests/panel-service.test.mjs`、`tests/antigravity-plugin-build.test.mjs` 验证。
+- **故事 11–16（提示词复制、文件打开与宿主交互）**：纯剪贴板交付无 `sendMessage`/`updateModelContext`；三段剪贴板降级（`mcp-app-host-adapter.mjs` + `system-clipboard.mjs` + `panel_write_clipboard`）；侧边栏 `com.google.antigravity/toggle-aux-pane`（`fileView`）及 `global`/`-32601` 回退内置预览；`openWorkspaceDirectory` 拉起系统文件管理器；由 `tests/host-adapter.test.mjs`、`tests/mcp-app-adapter.test.mjs`、`tests/system-clipboard.test.mjs`、`tests/panel-service.test.mjs` 验证。
+- **故事 17–21（全量功能对齐、外观与持久化）**：18 个应用私有 `panel_*` 工具复用 `panel-service.mjs`；`styles.css` 支持窄栏响应式与宿主主题实时跟随；`data-directory.mjs`（`MATT_PANEL_DATA_DIR` > `--data-dir` > 扩展目录）与 `ui-preferences.mjs` 持久化字号/主题/模板/最近工作区；由 `tests/mcp-apps-server.test.mjs`、`tests/panel-service.test.mjs`、`tests/recent-workspaces.test.mjs`、`tests/prompt-templates.test.mjs`、`tests/search-endpoint.test.mjs` 验证。
+- **故事 22–25（插件封装、工具命名与权限边界）**：单进程 `matt`（命名空间 `matt-panel_matt`）仅暴露 4 个 `issue_*` + `open_panel`（5 个模型可见工具），内部工具均为 `visibility: ["app"]`；`rules/AGENTS.md` 说明 `matt-panel_matt` 用法与写前确认 `root`；构建产物根目录不含工作流 `skills/`；由 `tests/antigravity-plugin-build.test.mjs`、`tests/mcp-apps-server.test.mjs` 验证。
+- **故事 26–32（双端并行与 VS Code 零影响）**：`.github/extensions/matt-local-panel/` 单源码真源；`http-host-adapter.mjs`/`server.mjs`/`launch-server.mjs` 保持 HTTP/Canvas 兼容；`mcp-server.mjs` 默认无 UI 参数仅暴露 4 个 `issue_*` 工具；`scripts/build-mcp-app.mjs`、`build-antigravity-plugin.mjs`、`sync-antigravity-plugin.mjs`、`sync-antigravity-plugin.bat` 与 `MATT_PANEL_APP_HTML` 热加载就绪；由全量 29 组单测验证。
+
+#### 3. 交付证明与仓库检查
+- **长期分支**：`master`（主实现提交 `bdf7da0d14bf49b0d2316250488e1b7001398626`，收尾与 #08/#09 增量提交 `9ce3824c8d01b3d59736a987d2ef5764b2f40f7d`）。
+- **干净提交 tree 检查结果**（于 `master` @ `9ce3824` 执行）：
+  - `node --test .github/extensions/matt-local-panel/tests/*.test.mjs`：29 个测试文件共 366 项用例，**365 passed，0 failed，1 skipped**（`tests/markdown-server.test.mjs:696` 既有 Windows POSIX 权限位跳过）。
+  - `npm.cmd run build:plugin`（`node scripts/build-antigravity-plugin.mjs`）：通过，生成 `dist/antigravity-plugin`（79 个文件，`app.html` 622.8 KiB）。
+- **遗留处置**：规格与子票无「待定/后续再说」未决事项；无临时 worktree（`git worktree list` 仅主工作区）；`/dist/` 与 `/node_modules/` 已由 `.gitignore` 忽略；工作区待提交改动已全部纳入 `9ce3824`（仅保留更早提交 `94e6a5d` 上的无关 `stash@{0}` 未动）。
+
