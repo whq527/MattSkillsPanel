@@ -429,3 +429,26 @@ test('buildAntigravityPlugin and syncAntigravityPlugin reject unsafe target or n
     /不能位于插件持久化数据目录内/,
   );
 });
+
+test('sync-antigravity-plugin.bat builds and syncs cleanly to a custom target directory on Windows', { skip: process.platform !== 'win32' }, async (t) => {
+  const tempRoot = await createTempDir(t, 'matt-plugin-bat-');
+  const buildDir = path.join(tempRoot, 'dist-plugin');
+  const targetDir = path.join(tempRoot, 'installed-plugin');
+  const batPath = path.join(REPO_ROOT, 'sync-antigravity-plugin.bat');
+
+  assert.equal(await exists(batPath), true);
+
+  const { stdout } = await execFileAsync(
+    'cmd.exe',
+    ['/d', '/c', batPath, '--out', buildDir, '--target', targetDir],
+    {
+      cwd: REPO_ROOT,
+      env: { ...process.env, MATT_SYNC_NO_PAUSE: '1' },
+    },
+  );
+
+  assert.match(stdout, /Synced Antigravity plugin "matt-panel"/);
+  const verifiedTarget = await verifyBuiltPluginDirectory(targetDir);
+  assert.equal(verifiedTarget.manifest.name, 'matt-panel');
+  assert.equal(await exists(path.join(targetDir, 'app.html')), true);
+});

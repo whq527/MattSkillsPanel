@@ -12,7 +12,9 @@
 
 ## 构建与本机一键同步
 
-在仓库根目录执行：
+- **Windows 双击一键同步**：直接双击仓库根目录的 `sync-antigravity-plugin.bat`，自动完成打包并镜像同步至本机 Antigravity 插件目录（`~/.gemini/config/plugins/matt-panel/`），完成后窗口会暂停以便查看结果。
+
+也可以在仓库根目录通过命令行执行：
 
 ```bash
 # 仅构建独立自包含插件目录（默认输出至 dist/antigravity-plugin/）

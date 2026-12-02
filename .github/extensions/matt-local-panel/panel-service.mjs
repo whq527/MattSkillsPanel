@@ -480,17 +480,24 @@ export async function scanWorkspace(root) {
   return { result, internals, bodies };
 }
 
-export function openWorkspaceDirectory(root) {
-  if (process.platform !== 'win32') {
+export function openWorkspaceDirectory(root, { spawnProcess = spawn, platform = process.platform } = {}) {
+  if (platform !== 'win32') {
     throw new Error('当前面板宿主不是 Windows，无法通过受支持的文件管理器打开目录。');
   }
+
+  const trimmedRoot = String(root ?? '').trim();
+  if (!trimmedRoot) {
+    throw new Error('目录路径不能为空，无法打开 Windows 文件资源管理器。');
+  }
+  const normalizedRoot = path.win32.normalize(trimmedRoot);
 
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn('explorer.exe', [root], {
+      child = spawnProcess('explorer.exe', [normalizedRoot], {
         shell: false,
-        windowsHide: true,
+        windowsHide: false,
+        detached: true,
         stdio: 'ignore',
       });
     } catch (error) {
@@ -500,7 +507,10 @@ export function openWorkspaceDirectory(root) {
     child.once('error', (error) => {
       reject(new Error(`无法启动 Windows 文件资源管理器：${error.message}`));
     });
-    child.once('spawn', () => resolve());
+    child.once('spawn', () => {
+      if (typeof child.unref === 'function') child.unref();
+      resolve();
+    });
   });
 }
 

@@ -75,6 +75,10 @@ test('issue prompts use the local Matt MCP tool names and supported operations',
   for (const name of ['matt-issue_create', 'matt-issue_get', 'matt-issue_list', 'matt-issue_patch']) {
     assert.ok(allText.includes(name), `missing local MCP tool ${name}`);
   }
+  for (const name of ['matt-panel_matt', 'issue_create', 'issue_get', 'issue_list', 'issue_patch']) {
+    assert.ok(templates.get('shared.sharedTools').includes(name), `missing Antigravity MCP tool ${name} in sharedTools`);
+    assert.ok(templates.get('setupRun').includes(name), `missing Antigravity MCP tool ${name} in setupRun`);
+  }
   assert.match(templates.get('specSplit'), /kind="ticket".*ticketType="task"/);
   assert.match(templates.get('specComplete'), /status="closed".*工具没有 `close` 参数/);
   assert.match(templates.get('shared.sharedTools'), /没有 issue_report 工具/);

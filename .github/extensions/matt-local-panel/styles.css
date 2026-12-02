@@ -122,6 +122,21 @@ button {
   flex: 1 1 180px;
   min-width: 150px;
 }
+.directory-actions-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  padding-inline: 8px;
+  border-right: 1px solid rgba(255,255,255,.35);
+  border-radius: 8px 0 0 8px;
+}
+.directory-actions-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
 .directory-button {
   display: inline-flex;
   flex: 1 1 auto;
@@ -129,7 +144,7 @@ button {
   justify-content: flex-start;
   gap: 8px;
   min-width: 0;
-  border-radius: 8px 0 0 8px;
+  border-radius: 0;
   text-align: left;
 }
 .directory-button #directory-name {
@@ -185,6 +200,58 @@ button {
   text-align: left;
 }
 .menu-action:hover { color: var(--hover-ink); background: var(--hover-bg); }
+.recent-workspaces-menu {
+  max-height: min(320px, calc(100vh - 96px));
+  overflow-y: auto;
+  min-width: 240px;
+}
+.recent-workspace-item {
+  display: grid;
+  gap: 2px;
+  padding: 7px 10px;
+  line-height: 1.35;
+}
+.recent-workspace-item.is-current {
+  background: var(--hover-bg);
+}
+.recent-workspace-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.recent-workspace-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.recent-workspace-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 600;
+  color: var(--info);
+  background: rgba(111, 168, 255, .14);
+}
+.recent-workspace-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .78rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+.menu-empty {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: .86rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
 .requirement-button {
   border-color: var(--info);
   color: var(--info);
@@ -197,6 +264,7 @@ button {
   background: transparent;
 }
 .bug-button:hover { color: var(--bug); background: var(--danger-bg); }
+.directory-actions-toggle[aria-expanded="true"],
 .directory-menu-toggle[aria-expanded="true"] { filter: brightness(.9); }
 
 .entry-chooser {

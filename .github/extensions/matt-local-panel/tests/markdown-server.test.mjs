@@ -642,7 +642,7 @@ test('setup prompt exactly matches the user-provided text regardless of root', a
 2. 初始化时按 setup-matt-pocock-skills 技能自身流程执行（issue tracker 选择 Local markdown；triage 标签保留默认五角色）；后续打标签严格遵循技能规则，不额外强制任何标签；
 3. 完成后核对技能真实产物：docs/agents/issue-tracker.md + triage-labels.md + domain.md 及 AGENTS.md 的 ## Agent skills 块；再复查环境检查（setup 变绿）。本仓库的域文档布局已在初始化时与用户确认为 single-context（一个仓库共用一份根目录的 GLOSSARY.md，架构决定放 docs/adr/）：请把 single-context 这一句结论写进 docs/agents/domain.md，并让 AGENTS.md 的 ## Agent skills 块里 Domain docs 那一行也用这同一个词（技能要求的写法是「一行布局摘要 ＋ See docs/agents/domain.md」）；本次初始化不创建 GLOSSARY-MAP.md 与各子项目的 GLOSSARY.md，留到第一次真正写下词条时再建。如果这个仓库里已经有旧名的 CONTEXT.md 或 CONTEXT-MAP.md（新版技能只认 GLOSSARY.md 与 GLOSSARY-MAP.md），请把它们改名为 GLOSSARY.md 与 GLOSSARY-MAP.md，并把 docs/agents/domain.md 里写着旧名的地方一起改过来。
 
-本次已选后端：Markdown — 生成 docs/agents/issue-tracker.md 时，把技能自带的本地模板（issue-tracker-local.md）逐字复制过去，模板里每一句做法说明都保持原样，不改写、不省略、不追加；仓库里票与规格的文件格式和位置，一律以这份模板为唯一依据。创建、读取和更新票据统一通过 matt-issue_create、matt-issue_get、matt-issue_list、matt-issue_patch 完成；遵循本项目工具参数和冲突检查，不手工改写票据文件。生成完读回这份文档，逐句核对与模板逐字相同。`;
+本次已选后端：Markdown — 生成 docs/agents/issue-tracker.md 时，把技能自带的本地模板（issue-tracker-local.md）逐字复制过去，模板里每一句做法说明都保持原样，不改写、不省略、不追加；仓库里票与规格的文件格式和位置，一律以这份模板为唯一依据。创建、读取和更新票据统一通过本地 Matt MCP 工具完成（VS Code / Copilot：matt-issue_create、matt-issue_get、matt-issue_list、matt-issue_patch；Antigravity：matt-panel_matt 下的 issue_create、issue_get、issue_list、issue_patch）；遵循本项目工具参数和冲突检查，不手工改写票据文件。生成完读回这份文档，逐句核对与模板逐字相同。`;
   const root = await createWorkspace(t);
   for (const selectedRoot of [undefined, '', root]) {
     assert.equal(buildCopyPrompt('setupRun', selectedRoot, defaultPromptConfiguration), expected);
@@ -1327,6 +1327,20 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.match(html, /id="skill-list"/);
   assert.match(html, /id="close-skill-view"/);
   assert.match(html, /id="manual-root"/);
+  assert.match(html, /id="directory-actions-toggle"[\s\S]*?aria-controls="directory-menu"/);
+  assert.match(html, /id="directory-menu-toggle"[\s\S]*?aria-controls="recent-workspaces-menu"/);
+  assert.match(html, /id="recent-workspaces-menu"/);
+  assert.ok(
+    html.indexOf('id="directory-actions-toggle"') < html.indexOf('id="directory-open"'),
+    '初始化/目录操作图标按钮位于项目按钮前方',
+  );
+  assert.ok(
+    html.indexOf('id="directory-open"') < html.indexOf('id="directory-menu-toggle"'),
+    '历史项目下拉按钮位于项目按钮后方',
+  );
+  assert.match(client, /function renderRecentWorkspacesMenu\(/);
+  assert.match(client, /function toggleRecentWorkspacesMenu\(/);
+  assert.match(client, /function switchWorkspaceRoot\(/);
   assert.ok(html.indexOf('id="skill-view"') > html.indexOf('id="prompt-template-view"'), '技能视图与任务视图分离');
 
   const copyStart = client.indexOf('async function copySkillCommand');

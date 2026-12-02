@@ -16,18 +16,31 @@
     <header class="toolbar" aria-label="画布工具栏">
       <div class="toolbar-row toolbar-primary-row">
         <div class="directory-control">
+          <button type="button" id="directory-actions-toggle" class="directory-actions-toggle"
+            aria-label="项目目录操作与初始化" title="手动输入项目目录或复制初始化提示词"
+            aria-haspopup="menu" aria-expanded="false" aria-controls="directory-menu">
+            <svg class="directory-actions-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+              <path d="M6.8 2.2h2.4l.4 1.6c.4.15.78.36 1.12.63l1.55-.52 1.2 2.08-1.18 1.08c.05.3.08.61.08.93s-.03.63-.08.93l1.18 1.08-1.2 2.08-1.55-.52c-.34.27-.72.48-1.12.63l-.4 1.6H6.8l-.4-1.6c-.4-.15-.78-.36-1.12-.63l-1.55.52-1.2-2.08 1.18-1.08a5.4 5.4 0 0 1 0-1.86L2.53 5.99l1.2-2.08 1.55.52c.34-.27.72-.48 1.12-.63z"
+                fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.25"/>
+              <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.25"/>
+            </svg>
+          </button>
           <button type="button" id="directory-open" class="directory-button" aria-haspopup="true" aria-expanded="false"
             aria-label="选择项目目录" title="选择或打开项目目录">
             <span class="toolbar-icon" aria-hidden="true">▰</span>
             <span id="directory-name">选择目录</span>
           </button>
           <button type="button" id="directory-menu-toggle" class="directory-menu-toggle"
-            aria-label="目录选项" aria-expanded="false" aria-controls="directory-menu">
+            aria-label="切换历史项目" title="切换历史项目"
+            aria-haspopup="menu" aria-expanded="false" aria-controls="recent-workspaces-menu">
             <span aria-hidden="true">▾</span>
           </button>
-          <div id="directory-menu" class="toolbar-menu" role="group" hidden aria-label="目录选项">
-            <button type="button" id="manual-root" class="menu-action">手动输入项目目录…</button>
-            <button type="button" id="initialize-project" class="menu-action">复制初始化提示词</button>
+          <div id="directory-menu" class="toolbar-menu" role="menu" hidden aria-label="项目目录操作与初始化">
+            <button type="button" id="manual-root" class="menu-action" role="menuitem">手动输入项目目录…</button>
+            <button type="button" id="initialize-project" class="menu-action" role="menuitem">复制初始化提示词</button>
+          </div>
+          <div id="recent-workspaces-menu" class="toolbar-menu recent-workspaces-menu" role="menu" hidden aria-label="历史项目列表">
+            <p class="menu-empty">暂无历史项目</p>
           </div>
         </div>
 

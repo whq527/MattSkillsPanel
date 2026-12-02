@@ -37,10 +37,12 @@ let preferenceCoordinator = null;
 let hostDisposers = [];
 let workspaceLoadSeq = 0;
 
+const directoryActionsToggle = document.getElementById('directory-actions-toggle');
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
 const directoryMenuToggle = document.getElementById('directory-menu-toggle');
 const directoryMenu = document.getElementById('directory-menu');
+const recentWorkspacesMenu = document.getElementById('recent-workspaces-menu');
 const manualRootButton = document.getElementById('manual-root');
 const initializeButton = document.getElementById('initialize-project');
 const refreshButton = document.getElementById('refresh-workspace');
@@ -178,6 +180,7 @@ let previewRequest = 0;
 let selectedPreviewMarkdown = null;
 let busy = false;
 let directoryMenuTrigger = null;
+let recentWorkspacesMenuOpen = false;
 let entryChooserOpen = false;
 const SKILL_DEFAULT_LANGUAGE = 'zh';
 let activeSkillDetail = null;
@@ -701,6 +704,7 @@ function updateDirectoryButton(nextSnapshot = snapshot) {
     refreshButton.title = nextSnapshot?.refreshAvailable
       ? '重新检查当前会话项目是否已初始化'
       : '重新检查；未识别目录时请先手动选择项目目录';
+    renderRecentWorkspacesMenu();
     return;
   }
   const label = workspaceLabel(root);
@@ -710,33 +714,66 @@ function updateDirectoryButton(nextSnapshot = snapshot) {
   directoryOpenButton.removeAttribute('aria-haspopup');
   directoryOpenButton.removeAttribute('aria-expanded');
   refreshButton.title = `重新扫描当前选中目录：${root}`;
+  renderRecentWorkspacesMenu();
+}
+
+function closeActionDirectoryMenu(restoreFocus = false) {
+  if (directoryMenu.hidden) return;
+  directoryMenu.hidden = true;
+  directoryActionsToggle?.setAttribute('aria-expanded', 'false');
+  if (!snapshot?.root) {
+    directoryOpenButton.setAttribute('aria-expanded', 'false');
+  }
+  if (restoreFocus) (directoryMenuTrigger || directoryActionsToggle || directoryOpenButton).focus();
+  directoryMenuTrigger = null;
+}
+
+function closeRecentWorkspacesMenu(restoreFocus = false) {
+  if (!recentWorkspacesMenu || recentWorkspacesMenu.hidden) return;
+  recentWorkspacesMenu.hidden = true;
+  recentWorkspacesMenuOpen = false;
+  directoryMenuToggle.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) directoryMenuToggle.focus();
 }
 
 function closeDirectoryMenu(restoreFocus = false) {
-  if (directoryMenu.hidden) return;
-  directoryMenu.hidden = true;
-  directoryMenuToggle.setAttribute('aria-expanded', 'false');
-  directoryOpenButton.setAttribute(
-    'aria-expanded',
-    String(!snapshot?.root && !directoryMenu.hidden && directoryMenuTrigger === directoryOpenButton),
-  );
-  if (restoreFocus) (directoryMenuTrigger || directoryOpenButton).focus();
-  directoryMenuTrigger = null;
+  const actionWasOpen = !directoryMenu.hidden;
+  const recentWasOpen = Boolean(recentWorkspacesMenu && !recentWorkspacesMenu.hidden);
+  if (actionWasOpen) closeActionDirectoryMenu(restoreFocus);
+  if (recentWasOpen) closeRecentWorkspacesMenu(restoreFocus && !actionWasOpen);
 }
 
 function toggleDirectoryMenu(trigger) {
   if (!directoryMenu.hidden && directoryMenuTrigger === trigger) {
-    closeDirectoryMenu(true);
+    closeActionDirectoryMenu(true);
     return;
   }
+  closeRecentWorkspacesMenu(false);
   closeEntryChooser(false);
   directoryMenuTrigger = trigger;
   directoryMenu.hidden = false;
-  directoryMenuToggle.setAttribute('aria-expanded', 'true');
+  directoryActionsToggle?.setAttribute('aria-expanded', String(trigger === directoryActionsToggle));
   if (!snapshot?.root && trigger === directoryOpenButton) {
     directoryOpenButton.setAttribute('aria-expanded', 'true');
   }
   manualRootButton.focus();
+}
+
+function toggleRecentWorkspacesMenu() {
+  if (!recentWorkspacesMenu) return;
+  if (recentWorkspacesMenuOpen) {
+    closeRecentWorkspacesMenu(true);
+    return;
+  }
+  closeActionDirectoryMenu(false);
+  closeEntryChooser(false);
+  renderRecentWorkspacesMenu();
+  recentWorkspacesMenu.hidden = false;
+  recentWorkspacesMenuOpen = true;
+  directoryMenuToggle.setAttribute('aria-expanded', 'true');
+  const firstItem = recentWorkspacesMenu.querySelector('[role="menuitem"]');
+  if (firstItem) firstItem.focus();
+  void refreshRecentWorkspaces();
 }
 
 function closeEntryChooser(restoreFocus = false) {
@@ -2413,6 +2450,7 @@ async function openSelectedDirectory() {
   }
   closeDirectoryMenu(false);
   await withBusy([
+    directoryActionsToggle,
     directoryOpenButton,
     directoryMenuToggle,
     refreshButton,
@@ -2453,6 +2491,7 @@ async function refreshWorkspace() {
   try {
     await withBusy([
       refreshButton,
+      directoryActionsToggle,
       directoryOpenButton,
       directoryMenuToggle,
       manualRootButton,
@@ -2501,27 +2540,30 @@ async function refreshWorkspace() {
   }
 }
 
-rootForm.addEventListener('submit', (event) => {
-  event.preventDefault();
-  const enteredRoot = rootInput.value;
-  if (!enteredRoot.trim()) {
+function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
+  if (busy) return;
+  const trimmed = String(enteredRoot ?? '').trim();
+  if (!trimmed) {
     setNotice('请先输入项目目录的本地绝对路径。', true);
-    rootInput.focus();
     return;
   }
   if (pathDialog.open) pathDialog.close();
+  closeDirectoryMenu(false);
   resetWorkspaceSelectionState();
   updateResponsiveView();
   snapshot = null;
   workspaceView.hidden = true;
   updateDirectoryButton(null);
-  preview.replaceChildren(makeElement('p', 'empty-note', '等待手动确认的目录…'));
-  setNotice('正在检查你手动输入的目录；不会推测工作区路径。');
+  preview.replaceChildren(makeElement('p', 'empty-note', source === 'recent' ? '正在切换历史项目目录…' : '等待手动确认的目录…'));
+  setNotice(source === 'recent'
+    ? `正在切换到历史项目：${trimmed}`
+    : '正在检查你手动输入的目录；不会推测工作区路径。');
   void withBusy([
     browseRootButton,
     confirmButton,
     cancelRootButton,
     closePathDialogButton,
+    directoryActionsToggle,
     directoryOpenButton,
     directoryMenuToggle,
     refreshButton,
@@ -2532,14 +2574,20 @@ rootForm.addEventListener('submit', (event) => {
   ], async () => {
     const loadSeq = ++workspaceLoadSeq;
     try {
-      const result = await host.transport.selectRoot(enteredRoot);
+      const result = await host.transport.selectRoot(trimmed);
       if (loadSeq !== workspaceLoadSeq) return;
       if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
       syncUrlRoot(result.root);
       renderSnapshot(result);
-      setNotice(result.errors.length
-        ? '目录已确认；扫描存在读取错误，请查看错误列表。'
-        : '目录已由你手动确认并只读扫描。');
+      if (source === 'recent') {
+        setNotice(result.errors.length
+          ? '已切换历史项目；扫描存在读取错误，请查看错误列表。'
+          : '已切换到历史项目并只读扫描。');
+      } else {
+        setNotice(result.errors.length
+          ? '目录已确认；扫描存在读取错误，请查看错误列表。'
+          : '目录已由你手动确认并只读扫描。');
+      }
     } catch (error) {
       if (loadSeq !== workspaceLoadSeq) return;
       syncUrlRoot(null);
@@ -2547,6 +2595,17 @@ rootForm.addEventListener('submit', (event) => {
       setNotice(error.message, true);
     }
   });
+}
+
+rootForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const enteredRoot = rootInput.value;
+  if (!enteredRoot.trim()) {
+    setNotice('请先输入项目目录的本地绝对路径。', true);
+    rootInput.focus();
+    return;
+  }
+  switchWorkspaceRoot(enteredRoot, { source: 'manual' });
 });
 
 let recentWorkspaces = [];
@@ -2565,6 +2624,42 @@ function setRecentWorkspaces(list) {
     ? list.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
     : [];
   renderRecentRoots();
+  renderRecentWorkspacesMenu();
+}
+
+function renderRecentWorkspacesMenu() {
+  if (!recentWorkspacesMenu) return;
+  if (!recentWorkspaces.length) {
+    recentWorkspacesMenu.replaceChildren(
+      makeElement('p', 'menu-empty', '暂无历史项目，可点击左侧图标手动选择目录。'),
+    );
+    return;
+  }
+  const currentKey = recentWorkspaceKey(snapshot?.root);
+  const items = recentWorkspaces.map((item) => {
+    const isCurrent = Boolean(currentKey && currentKey === recentWorkspaceKey(item));
+    const button = makeElement(
+      'button',
+      isCurrent ? 'menu-action recent-workspace-item is-current' : 'menu-action recent-workspace-item',
+    );
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    button.title = item;
+    if (isCurrent) button.setAttribute('aria-current', 'true');
+
+    const header = makeElement('span', 'recent-workspace-header');
+    header.append(makeElement('span', 'recent-workspace-name', workspaceLabel(item)));
+    if (isCurrent) header.append(makeElement('span', 'recent-workspace-badge', '当前'));
+
+    const pathLine = makeElement('span', 'recent-workspace-path', item);
+    button.append(header, pathLine);
+    button.addEventListener('click', () => {
+      closeRecentWorkspacesMenu(false);
+      switchWorkspaceRoot(item, { source: 'recent' });
+    });
+    return button;
+  });
+  recentWorkspacesMenu.replaceChildren(...items);
 }
 
 async function refreshRecentWorkspaces() {
@@ -2776,8 +2871,9 @@ syncSearchResetButton();
 syncSearchControls();
 updateResponsiveView();
 
+directoryActionsToggle?.addEventListener('click', () => toggleDirectoryMenu(directoryActionsToggle));
 directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
-directoryMenuToggle.addEventListener('click', () => toggleDirectoryMenu(directoryMenuToggle));
+directoryMenuToggle.addEventListener('click', () => toggleRecentWorkspacesMenu());
 manualRootButton.addEventListener('click', () => showPathDialog());
 initializeButton.addEventListener('click', () => {
   closeDirectoryMenu(true);
@@ -2875,9 +2971,15 @@ document.addEventListener('pointerdown', (event) => {
   const target = event.target;
   if (!directoryMenu.hidden
     && !directoryMenu.contains(target)
-    && !directoryOpenButton.contains(target)
+    && !directoryActionsToggle?.contains(target)
+    && !directoryOpenButton.contains(target)) {
+    closeActionDirectoryMenu(false);
+  }
+  if (recentWorkspacesMenu
+    && !recentWorkspacesMenu.hidden
+    && !recentWorkspacesMenu.contains(target)
     && !directoryMenuToggle.contains(target)) {
-    closeDirectoryMenu(false);
+    closeRecentWorkspacesMenu(false);
   }
   if (entryChooserOpen
     && !entryChooser.contains(target)
@@ -2900,9 +3002,12 @@ document.addEventListener('keydown', (event) => {
     } else if (entryChooserOpen) {
       event.preventDefault();
       closeEntryChooser(true);
+    } else if (recentWorkspacesMenuOpen) {
+      event.preventDefault();
+      closeRecentWorkspacesMenu(true);
     } else if (!directoryMenu.hidden) {
       event.preventDefault();
-      closeDirectoryMenu(true);
+      closeActionDirectoryMenu(true);
     }
     return;
   }
@@ -3158,8 +3263,8 @@ async function restoreSessionState() {
     const restored = await host.transport.getSession();
     if (loadSeq !== workspaceLoadSeq) return;
     promptConfiguration = restored.promptTemplates || null;
+    if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
     if (restored.root) {
-      if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
       renderSnapshot(restored);
       if (restored.workspaceSource === 'automatic' || restored.workspaceSource === 'cwd') {
         setNotice(restored.errors.length

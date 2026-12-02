@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { openWorkspaceDirectory } from '../panel-service.mjs';
 import {
   DATA_DIRECTORY_ENV_VAR,
   resolvePanelDataDirectory,
@@ -437,4 +439,41 @@ test('launch-server accepts --data-dir and forwards it without altering default 
     assert.notEqual(badExit.code, 0);
     assert.match(badStderr, /--data-dir/);
   }
+});
+
+test('openWorkspaceDirectory normalizes Windows paths and spawns visible detached explorer.exe', async () => {
+  const calls = [];
+  let unrefCalled = false;
+  const fakeSpawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    const child = new EventEmitter();
+    child.unref = () => { unrefCalled = true; };
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  };
+
+  await openWorkspaceDirectory('d:/git/ai/MattSkills', {
+    spawnProcess: fakeSpawn,
+    platform: 'win32',
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, 'explorer.exe');
+  assert.deepEqual(calls[0].args, ['d:\\git\\ai\\MattSkills']);
+  assert.deepEqual(calls[0].options, {
+    shell: false,
+    windowsHide: false,
+    detached: true,
+    stdio: 'ignore',
+  });
+  assert.equal(unrefCalled, true);
+
+  assert.throws(
+    () => openWorkspaceDirectory('d:\\git\\ai\\MattSkills', { spawnProcess: fakeSpawn, platform: 'linux' }),
+    /不是 Windows/,
+  );
+  assert.throws(
+    () => openWorkspaceDirectory('   ', { spawnProcess: fakeSpawn, platform: 'win32' }),
+    /不能为空/,
+  );
 });
