@@ -1152,6 +1152,7 @@ test('the prompt-template editor exposes explicit save, cancel and preview contr
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const httpAdapter = await (await fetch(new URL('/http-host-adapter.mjs', panel.url))).text();
 
   const promptTemplateView = html.slice(
     html.indexOf('<section id="prompt-template-view"'),
@@ -1168,7 +1169,8 @@ test('the prompt-template editor exposes explicit save, cancel and preview contr
   assert.match(html, /id="prompt-template-save"/);
   assert.match(html, /id="prompt-template-cancel"/);
   assert.doesNotMatch(promptTemplateView, /恢复默认/);
-  assert.match(client, /\/api\/prompt-templates\/preview/);
+  assert.match(client, /previewPromptTemplate/);
+  assert.match(httpAdapter, /\/api\/prompt-templates\/preview/);
   assert.match(client, /promptTemplateFilePath\.textContent = result\.filePath/);
   assert.match(client, /放弃草稿并切换条目/);
 });
@@ -1209,6 +1211,8 @@ test('settings expose persistent overall, card-title and card-label font sizes',
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const panelHost = await (await fetch(new URL('/panel-host.mjs', panel.url))).text();
+  const httpAdapter = await (await fetch(new URL('/http-host-adapter.mjs', panel.url))).text();
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
 
   assert.match(html, /id="panel-settings"[^>]*aria-haspopup="dialog"/);
@@ -1217,12 +1221,13 @@ test('settings expose persistent overall, card-title and card-label font sizes',
   assert.match(html, /id="card-title-font-size" type="range" min="11" max="20" step="1" value="13"/);
   assert.match(html, /id="card-label-font-size" type="range" min="9" max="16" step="1" value="10"/);
   assert.match(html, /id="panel-font-size-value"[^>]*>14 px<\/output>/);
-  assert.match(client, /localStorage\.getItem\(preference\.key\)/);
-  assert.match(client, /localStorage\.setItem\(preference\.key/);
-  assert.match(client, /matt-local-panel\.font-size/);
-  assert.match(client, /matt-local-panel\.card-title-font-size/);
-  assert.match(client, /matt-local-panel\.card-label-font-size/);
-  assert.match(client, /--base-font-size/);
+  assert.match(httpAdapter, /storage\.getItem\(storageKey\)/);
+  assert.match(httpAdapter, /storage\.setItem\(storageKey/);
+  assert.match(httpAdapter, /matt-local-panel\.font-size/);
+  assert.match(httpAdapter, /matt-local-panel\.card-title-font-size/);
+  assert.match(httpAdapter, /matt-local-panel\.card-label-font-size/);
+  assert.match(panelHost, /--base-font-size/);
+  assert.match(client, /FONT_SIZE_SPECS/);
   assert.match(styles, /--card-title-font-size:\s*13px/);
   assert.match(styles, /--card-label-font-size:\s*10px/);
   assert.match(styles, /font-size:\s*var\(--card-title-font-size\)/);
@@ -1239,6 +1244,7 @@ test('the page wires a copy-only action control for cards and shortcuts', async 
   assert.match(html, /id="checkup"/);
 
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const httpAdapter = await (await fetch(new URL('/http-host-adapter.mjs', panel.url))).text();
   assert.match(client, /buildActionPrompt/);
   assert.match(client, /buildShortcutPrompt/);
   assert.match(client, /createCardAction/);
@@ -1249,7 +1255,8 @@ test('the page wires a copy-only action control for cards and shortcuts', async 
   assert.match(client, /groupIndex % 2 \? ' object-group--alternate'/);
   assert.match(client, /function createCardTools/);
   assert.match(client, /function absoluteMarkdownPath/);
-  assert.match(client, /\/api\/open-file/);
+  assert.match(client, /openMarkdownFile/);
+  assert.match(httpAdapter, /\/api\/open-file/);
   assert.match(client, /复制「\$\{item\.title \|\| '当前对象'\}」Markdown 文件的绝对路径/);
   assert.match(client, /在 VS Code 中打开「\$\{item\.title \|\| '当前对象'\}」Markdown 文件/);
   const toolStart = client.indexOf('function createCardTools');
@@ -1257,7 +1264,8 @@ test('the page wires a copy-only action control for cards and shortcuts', async 
   const copyIndex = client.indexOf("makeIcon('copy')", toolStart);
   const openIndex = client.indexOf("makeIcon('openFile')", toolStart);
   assert.ok(progressIndex < copyIndex && copyIndex < openIndex, 'card tools are ordered progress, copy path, open file');
-  const copyCalls = [...client.matchAll(/navigator\.clipboard\.writeText\(/g)];
+  assert.equal([...client.matchAll(/\.writeText\(/g)].length, 0, 'core controller delegates clipboard to host adapter');
+  const copyCalls = [...httpAdapter.matchAll(/clipboard\.writeText\(/g)];
   assert.equal(copyCalls.length, 1, 'clipboard writes are centralised in one guarded helper');
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
   assert.match(styles, /\.card-tools\s*\{[^}]*position:\s*absolute/);
@@ -1296,6 +1304,7 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const httpAdapter = await (await fetch(new URL('/http-host-adapter.mjs', panel.url))).text();
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
 
   const primaryStart = html.indexOf('<div class="toolbar-row toolbar-primary-row">');
@@ -1327,10 +1336,11 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.doesNotMatch(copyBlock, /summary|detail|markdown/);
   const writeStart = client.indexOf('async function writeClipboard');
   const writeBlock = client.slice(writeStart, client.indexOf('\nasync function', writeStart + 10));
-  assert.match(writeBlock, /navigator\.clipboard\.writeText\(text\)/, '只允许写入传入文本');
-  assert.equal((client.match(/navigator\.clipboard\.writeText\(/g) || []).length, 1,
+  assert.match(writeBlock, /host\.writeClipboard\(text\)/, '只允许写入传入文本');
+  assert.equal((httpAdapter.match(/clipboard\.writeText\(/g) || []).length, 1,
     '剪贴板写入收敛到一处，避免各路径重复守卫');
-  assert.match(client, /\/api\/skills/);
+  assert.match(client, /listSkills\(\)/);
+  assert.match(httpAdapter, /\/api\/skills/);
   assert.doesNotMatch(client, /joinSession|createSession|switchSession|sessionDraft|insertText/, '技能浏览不触碰会话');
 
   assert.match(styles, /\.skill-view\s*\{/);
@@ -1359,7 +1369,7 @@ test('reports a missing skill catalog instead of an empty or invented list', asy
   assert.ok(html.slice(viewStart, viewEnd).includes('id="skill-error"'), '错误区位于技能视图内');
   const openBlock = client.slice(client.indexOf('async function openSkillView'),
     client.indexOf('\nfunction ', client.indexOf('async function openSkillView') + 10));
-  assert.ok(openBlock.indexOf('skillView.hidden = false') < openBlock.indexOf("getJson('/api/skills')"),
+  assert.ok(openBlock.indexOf('skillView.hidden = false') < openBlock.indexOf('host.transport.listSkills()'),
     '先显示视图再加载技能目录');
   assert.doesNotMatch(openBlock, /skillView\.hidden = true/, '加载失败不隐藏承载错误提示的视图');
 });
@@ -1464,6 +1474,7 @@ test('the skill detail exposes close, language toggle and section navigation', a
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const httpAdapter = await (await fetch(new URL('/http-host-adapter.mjs', panel.url))).text();
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
 
   assert.match(html, /<section id="skill-detail"[^>]*hidden[^>]*aria-labelledby="skill-detail-heading"/);
@@ -1485,7 +1496,8 @@ test('the skill detail exposes close, language toggle and section navigation', a
     '“详情”只打开说明');
   assert.match(client, /load\.addEventListener\('click', \(\) => void copySkillCommand\(skill\)\)/,
     '只有“加载”触发复制');
-  assert.match(client, /\/api\/skills\/\$\{[^}]+\}\/\$\{[^}]+\}/, '详情按技能名与语言请求正文');
+  assert.match(client, /getSkillDetail\(detail\.name, lang\)/, '详情按技能名与语言请求正文');
+  assert.match(httpAdapter, /\/api\/skills\/\$\{[^}]+\}\/\$\{[^}]+\}/, '详情按技能名与语言请求正文');
   assert.match(client, /skillList\.scrollTop/, '打开详情时记录目录滚动位置');
   assert.match(client, /skillList\.scrollTop = skillListScrollTop/, '关闭详情后恢复原列表位置');
   assert.match(client, /skillDetailTrigger\?\.isConnected\) skillDetailTrigger\.focus\(\{ preventScroll: true \}\)/,
@@ -1915,13 +1927,14 @@ test('panel settings expose light/dark/system theme switching with localStorage 
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const httpAdapter = await (await fetch(new URL('/http-host-adapter.mjs', panel.url))).text();
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
 
   assert.match(html, /id="panel-theme-options"/);
   assert.match(html, /data-theme-option="system"/);
   assert.match(html, /data-theme-option="light"/);
   assert.match(html, /data-theme-option="dark"/);
-  assert.match(client, /matt-local-panel\.theme/);
+  assert.match(httpAdapter, /matt-local-panel\.theme/);
   assert.match(client, /restoreThemePreference\(\)/);
   assert.match(styles, /:root\[data-theme="dark"\]/);
   assert.match(styles, /:root\[data-theme="light"\]/);

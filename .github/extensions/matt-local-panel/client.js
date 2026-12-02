@@ -17,14 +17,12 @@ import {
   TICK_ANCHOR_RATIO, resolveScrollbarRail, scrollExtent, tickPlacement, tickRatioForOffset, tickSamples,
 } from './scrollbar-metrics.mjs';
 import { tickRailWidth } from './tick-rail-state.mjs';
+import { formatDocumentTitle } from './tab-instance.mjs';
 import {
-  INSTANCE_HEADER_NAME,
-  buildRootUrl,
-  createTabInstanceId,
-  formatDocumentTitle,
-  isInstanceExpiredResponse,
-  readUrlRootParam,
-} from './tab-instance.mjs';
+  FONT_SIZE_SPECS,
+  createHostSession,
+  createPreferenceCoordinator,
+} from './panel-host.mjs';
 import {
   BACK_TO_PARENT_BUTTON_SIZE,
   BACK_TO_PARENT_STACK_GAP,
@@ -34,8 +32,10 @@ import {
   resolveScrollBehavior,
 } from './back-to-parent.mjs';
 
-const tabInstanceId = createTabInstanceId();
-let tabRecoveryPromise = null;
+let host = null;
+let preferenceCoordinator = null;
+let hostDisposers = [];
+let workspaceLoadSeq = 0;
 
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
@@ -132,41 +132,22 @@ const promptTemplatePreviewButton = document.getElementById('prompt-template-pre
 const promptTemplateSaveButton = document.getElementById('prompt-template-save');
 const promptTemplateCancelButton = document.getElementById('prompt-template-cancel');
 
-const THEME_STORAGE_KEY = 'matt-local-panel.theme';
-const THEME_OPTIONS = ['system', 'light', 'dark'];
-const FONT_SIZE_STORAGE_KEY = 'matt-local-panel.font-size';
-const FONT_SIZE_PREFERENCES = [
-  {
-    key: FONT_SIZE_STORAGE_KEY,
-    property: '--base-font-size',
-    defaultValue: 14,
-    min: 12,
-    max: 20,
-    input: panelFontSizeInput,
-    output: panelFontSizeValue,
-    label: '整体文字',
-  },
-  {
-    key: 'matt-local-panel.card-title-font-size',
-    property: '--card-title-font-size',
-    defaultValue: 13,
-    min: 11,
-    max: 20,
+const FONT_SIZE_ELEMENTS = {
+  baseFontSize: { input: panelFontSizeInput, output: panelFontSizeValue },
+  cardTitleFontSize: {
     input: document.getElementById('card-title-font-size'),
     output: document.getElementById('card-title-font-size-value'),
-    label: '卡片标题',
   },
-  {
-    key: 'matt-local-panel.card-label-font-size',
-    property: '--card-label-font-size',
-    defaultValue: 10,
-    min: 9,
-    max: 16,
+  cardLabelFontSize: {
     input: document.getElementById('card-label-font-size'),
     output: document.getElementById('card-label-font-size-value'),
-    label: '卡片标签',
   },
-];
+};
+const FONT_SIZE_PREFERENCES = FONT_SIZE_SPECS.map((spec) => ({
+  ...spec,
+  input: FONT_SIZE_ELEMENTS[spec.id].input,
+  output: FONT_SIZE_ELEMENTS[spec.id].output,
+}));
 let snapshot = null;
 let cardFilters = { status: 'unfinished', types: [], labels: [] };
 // 排序选择随刷新保留；重新打开面板、手动确认目录、切换工作区时回到默认（父票按更新倒序、子票按编号正序）。
@@ -643,121 +624,61 @@ function setNotice(message, isError = false) {
   notice.classList.toggle('error', isError);
 }
 
-function applyFontSize(preference, value) {
-  const fontSize = Number(value);
-  if (!Number.isInteger(fontSize) || fontSize < preference.min || fontSize > preference.max) {
-    throw new RangeError(`${preference.label}字号必须是 ${preference.min}–${preference.max} px 的整数。`);
-  }
+function applyFontSizeDom(spec, fontSize) {
+  const preference = FONT_SIZE_PREFERENCES.find((item) => item.id === spec.id);
+  if (!preference) return;
   document.documentElement.style.setProperty(preference.property, `${fontSize}px`);
   preference.input.value = String(fontSize);
   preference.output.textContent = `${fontSize} px`;
   scheduleBackToParent();
 }
 
-function restoreFontSizePreference() {
-  const errors = [];
-  for (const preference of FONT_SIZE_PREFERENCES) {
-    let stored = null;
-    try {
-      stored = localStorage.getItem(preference.key);
-    } catch (error) {
-      errors.push(`无法读取${preference.label}字号：${error instanceof Error ? error.message : String(error)}`);
-    }
-    if (stored === null) {
-      applyFontSize(preference, preference.defaultValue);
-      continue;
-    }
-    try {
-      applyFontSize(preference, stored);
-    } catch (error) {
-      applyFontSize(preference, preference.defaultValue);
-      errors.push(`已忽略无效的${preference.label}字号：${error instanceof Error ? error.message : String(error)}`);
+function applyThemeDom(selectedTheme, effectiveTheme) {
+  if (!effectiveTheme) delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = effectiveTheme;
+  if (panelThemeOptions) {
+    for (const button of panelThemeOptions.querySelectorAll('button[data-theme-option]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.themeOption === selectedTheme));
     }
   }
-  panelFontSizeError.textContent = errors.join(' ');
+}
+
+function createPanelPreferenceCoordinator() {
+  return createPreferenceCoordinator(host, {
+    applyFontSizeValue: applyFontSizeDom,
+    applyThemeSelection: applyThemeDom,
+    setHostCssVariable: (name, value) => document.documentElement.style.setProperty(name, value),
+    removeHostCssVariable: (name) => document.documentElement.style.removeProperty(name),
+    setError: (message) => {
+      panelFontSizeError.textContent = message;
+    },
+    getError: () => panelFontSizeError.textContent,
+  });
+}
+
+function restoreFontSizePreference() {
+  if (!preferenceCoordinator) return;
+  void preferenceCoordinator.restore();
 }
 
 function saveFontSizePreference(preference, value) {
-  try {
-    applyFontSize(preference, value);
-    panelFontSizeError.textContent = '';
-  } catch (error) {
-    panelFontSizeError.textContent = error instanceof Error ? error.message : String(error);
-    return;
-  }
-  try {
-    localStorage.setItem(preference.key, String(value));
-  } catch (error) {
-    panelFontSizeError.textContent = `${preference.label}字号已调整，但无法保存设置：${error instanceof Error ? error.message : String(error)}`;
-  }
-}
-
-function applyTheme(theme) {
-  if (!THEME_OPTIONS.includes(theme)) {
-    throw new RangeError('外观风格只支持跟随系统、亮色或暗色。');
-  }
-  if (theme === 'system') delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = theme;
-  if (panelThemeOptions) {
-    for (const button of panelThemeOptions.querySelectorAll('button[data-theme-option]')) {
-      button.setAttribute('aria-pressed', String(button.dataset.themeOption === theme));
-    }
-  }
+  if (!preferenceCoordinator) return;
+  void preferenceCoordinator.saveFontSize(preference, value);
 }
 
 function restoreThemePreference() {
-  let stored = null;
-  try {
-    stored = localStorage.getItem(THEME_STORAGE_KEY);
-  } catch (error) {
-    applyTheme('system');
-    panelFontSizeError.textContent = [panelFontSizeError.textContent, `无法读取外观风格：${error instanceof Error ? error.message : String(error)}`].filter(Boolean).join(' ');
-    return;
-  }
-  if (stored === null) {
-    applyTheme('system');
-    return;
-  }
-  try {
-    applyTheme(stored);
-  } catch (error) {
-    applyTheme('system');
-    panelFontSizeError.textContent = [panelFontSizeError.textContent, `已忽略无效的外观风格：${error instanceof Error ? error.message : String(error)}`].filter(Boolean).join(' ');
-  }
+  if (!preferenceCoordinator) return () => {};
+  return preferenceCoordinator.bindHostTheme();
 }
 
 function saveThemePreference(theme) {
-  try {
-    applyTheme(theme);
-    panelFontSizeError.textContent = '';
-  } catch (error) {
-    panelFontSizeError.textContent = error instanceof Error ? error.message : String(error);
-    return;
-  }
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch (error) {
-    panelFontSizeError.textContent = `外观风格已切换，但无法保存设置：${error instanceof Error ? error.message : String(error)}`;
-  }
+  if (!preferenceCoordinator) return;
+  void preferenceCoordinator.saveTheme(theme);
 }
 
 function resetFontSizePreferences() {
-  const errors = [];
-  applyTheme('system');
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, 'system');
-  } catch (error) {
-    errors.push(`无法保存默认外观风格：${error instanceof Error ? error.message : String(error)}`);
-  }
-  for (const preference of FONT_SIZE_PREFERENCES) {
-    applyFontSize(preference, preference.defaultValue);
-    try {
-      localStorage.setItem(preference.key, String(preference.defaultValue));
-    } catch (error) {
-      errors.push(`无法保存${preference.label}默认字号：${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  panelFontSizeError.textContent = errors.join(' ');
+  if (!preferenceCoordinator) return;
+  void preferenceCoordinator.reset();
 }
 
 function workspaceLabel(root) {
@@ -843,95 +764,17 @@ function positionEntryChooser() {
 }
 
 function syncUrlRoot(root) {
-  if (typeof history?.replaceState !== 'function') return;
-  const nextUrl = buildRootUrl(window.location.href, root);
-  if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
-    history.replaceState(null, '', nextUrl);
-  }
+  host?.syncUrlRoot(root);
 }
 
 function knownWorkspaceRoot() {
   if (snapshot?.root) return snapshot.root;
-  const urlRoot = readUrlRootParam(window.location.search);
+  const urlRoot = host ? host.readInitialRoot() : { present: false, value: '' };
   return urlRoot.present && urlRoot.value.trim() ? urlRoot.value.trim() : '';
 }
 
-async function remountWorkspace(root) {
-  if (!tabRecoveryPromise) {
-    tabRecoveryPromise = postJson('/api/select-root', { root }, { allowRecovery: false })
-      .finally(() => {
-        tabRecoveryPromise = null;
-      });
-  }
-  return tabRecoveryPromise;
-}
-
-function releaseTabInstance() {
-  if (typeof navigator?.sendBeacon !== 'function') return;
-  const payload = JSON.stringify({ instanceId: tabInstanceId });
-  navigator.sendBeacon('/api/instance/release', new Blob([payload], { type: 'application/json' }));
-}
-
-async function postJson(endpoint, value, { allowRecovery = true } = {}) {
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    mode: 'same-origin',
-    credentials: 'omit',
-    cache: 'no-store',
-    redirect: 'error',
-    headers: {
-      'Content-Type': 'application/json',
-      [INSTANCE_HEADER_NAME]: tabInstanceId,
-    },
-    body: JSON.stringify(value),
-  });
-  let result;
-  try {
-    result = await response.json();
-  } catch {
-    throw new Error('本地面板返回了无法识别的响应。');
-  }
-  if (!response.ok) {
-    if (allowRecovery && endpoint !== '/api/select-root' && isInstanceExpiredResponse(response.status, result)) {
-      const recoveryRoot = knownWorkspaceRoot();
-      if (recoveryRoot) {
-        try {
-          await remountWorkspace(recoveryRoot);
-        } catch (remountError) {
-          const detail = remountError instanceof Error ? remountError.message : String(remountError);
-          throw new Error(`工作区目录已不可用，无法自动恢复：${detail}`);
-        }
-        return postJson(endpoint, value, { allowRecovery: false });
-      }
-    }
-    throw new Error(result.error || `本地面板请求失败（${response.status}）。`);
-  }
-  return result;
-}
-
-async function getJson(endpoint) {
-  const response = await fetch(endpoint, {
-    method: 'GET',
-    mode: 'same-origin',
-    credentials: 'omit',
-    cache: 'no-store',
-    redirect: 'error',
-    headers: {
-      [INSTANCE_HEADER_NAME]: tabInstanceId,
-    },
-  });
-  let result;
-  try {
-    result = await response.json();
-  } catch {
-    throw new Error('本地面板返回了无法识别的响应。');
-  }
-  if (!response.ok) throw new Error(result.error || `本地面板请求失败（${response.status}）。`);
-  return result;
-}
-
 async function refreshPromptConfiguration() {
-  const result = await getJson('/api/prompt-template-config');
+  const result = await host.transport.getPromptTemplateConfig();
   promptConfiguration = result.config;
   return result.notice;
 }
@@ -1060,7 +903,7 @@ async function openPromptTemplateEditor() {
   promptTemplatesButton.disabled = true;
   setNotice('正在读取已保存的提示词模板…');
   try {
-    const result = await getJson('/api/prompt-templates');
+    const result = await host.transport.getPromptTemplates();
     if (typeof result.filePath !== 'string' || !result.filePath) {
       throw new Error('无法获取提示词模板配置文件路径。');
     }
@@ -1087,10 +930,7 @@ async function previewPromptDraft() {
   promptTemplatePreviewError.textContent = '';
   updatePromptEditorButtons();
   try {
-    const result = await postJson('/api/prompt-templates/preview', {
-      id: selectedPromptTemplate,
-      text: promptDraft,
-    });
+    const result = await host.transport.previewPromptTemplate(selectedPromptTemplate, promptDraft);
     if (request !== promptPreviewRequest) return;
     previewedDraft = promptDraft;
     promptTemplatePreview.replaceChildren(makeElement('pre', 'prompt-template-preview-text', result.text));
@@ -1114,10 +954,7 @@ async function savePromptDraft() {
   promptEditorBusy = true;
   updatePromptEditorButtons();
   try {
-    const result = await postJson('/api/prompt-templates/save', {
-      id: selectedPromptTemplate,
-      text: promptDraft,
-    });
+    const result = await host.transport.savePromptTemplate(selectedPromptTemplate, promptDraft);
     promptConfiguration = result.config;
     promptCatalog = result.items;
     promptBaseline = promptDraft;
@@ -1310,8 +1147,9 @@ function createCardTools(item) {
   const openButton = makeElement('button', 'card-tool-button');
   openButton.type = 'button';
   openButton.appendChild(makeIcon('openFile'));
-  openButton.setAttribute('aria-label', `在 VS Code 中打开「${item.title || '当前对象'}」Markdown 文件`);
-  openButton.title = '在 VS Code 中打开 Markdown 文件';
+  openButton.setAttribute('aria-label', host?.openFileActionLabel?.(item)
+    || `在 VS Code 中打开「${item.title || '当前对象'}」Markdown 文件`);
+  openButton.title = host?.openFileActionTitle?.(item) || '在 VS Code 中打开 Markdown 文件';
   openButton.addEventListener('click', () => void openObjectMarkdown(item, openButton));
   tools.appendChild(openButton);
   return tools;
@@ -2171,7 +2009,7 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
   }
   preview.replaceChildren(makeElement('p', 'empty-note', '正在只读读取文件…'));
   try {
-    const result = await postJson('/api/read', { id });
+    const result = await host.transport.readObject(id);
     if (requestId !== previewRequest || selectedId !== id) return false;
     if (result.object) {
       selectedPreviewRecord = result.object;
@@ -2284,7 +2122,7 @@ async function openSkillView() {
   document.getElementById('skill-heading').focus();
   try {
     setNotice('正在读取随扩展提供的 Matt 技能目录…');
-    const result = await getJson('/api/skills');
+    const result = await host.transport.listSkills();
     renderSkillList(result.skills);
     document.getElementById('skill-intro').textContent =
       `随扩展提供的 ${result.skills.length} 个 Matt Pocock 技能。点“详情”看完整说明（默认中文，可切英文原文），`
@@ -2355,7 +2193,7 @@ async function loadSkillDetailLanguage(lang) {
   const requested = detailRequest + 1;
   detailRequest = requested;
   try {
-    const result = await getJson(`/api/skills/${encodeURIComponent(detail.name)}/${lang}`);
+    const result = await host.transport.getSkillDetail(detail.name, lang);
     if (requested !== detailRequest) return;
     activeSkillDetail = { ...activeSkillDetail, lang, command: result.command };
     renderSkillDetailBody(result);
@@ -2417,10 +2255,7 @@ function closeSkillDetail(restoreFocus = true) {
 
 // 所有复制路径共用一处剪贴板能力检查；失败原因由调用方决定如何报告。
 async function writeClipboard(text) {
-  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-    throw new Error('此 Canvas 宿主未提供剪贴板写入能力');
-  }
-  await navigator.clipboard.writeText(text);
+  await host.writeClipboard(text);
 }
 
 async function copySkillCommand(skill) {
@@ -2515,7 +2350,12 @@ async function openObjectMarkdown(item, button) {
       return;
     }
     try {
-      const result = await postJson('/api/open-file', { id: item.id });
+      const result = await host.openMarkdownFile(item);
+      if (result?.fallback === 'preview' && item?.id) {
+        const loaded = await loadPreview(item.id, { enterPreview: true });
+        if (loaded !== false && result.message) setNotice(result.message);
+        return;
+      }
       setNotice(result.message);
     } catch (error) {
       setNotice(error.message, true);
@@ -2539,7 +2379,7 @@ async function copyShortcut(kind, extra = {}) {
   if (kind === 'handoff') {
     let found;
     try {
-      found = await postJson('/api/handoff', {});
+      found = await host.transport.getHandoff();
     } catch (error) {
       setNotice([
         configNotice,
@@ -2583,7 +2423,7 @@ async function openSelectedDirectory() {
   ], async () => {
     setNotice('正在请求 Windows 文件资源管理器打开当前已选目录。');
     try {
-      const result = await postJson('/api/open-workspace', {});
+      const result = await host.transport.openWorkspace();
       setNotice(`${result.message} ${result.root}`);
     } catch (error) {
       setNotice(error.message, true);
@@ -2621,7 +2461,7 @@ async function refreshWorkspace() {
       bugButton,
     ], async () => {
       try {
-        const result = await postJson('/api/refresh', {});
+        const result = await host.transport.refresh();
         const refreshedObject = selectedId
           ? [...result.parents, ...result.tickets].find((item) => item.id === selectedId)
           : null;
@@ -2670,26 +2510,9 @@ rootForm.addEventListener('submit', (event) => {
     return;
   }
   if (pathDialog.open) pathDialog.close();
-  selectedId = null;
-  selectedContentHash = null;
-  selectedPreviewRecord = null;
-  selectedPreviewMarkdown = null;
-  narrowPreviewOpen = false;
-  cardFilters = { status: 'unfinished', types: [], labels: [] };
-  cardSort = cardSortOf();
-  cardFilterSections = { extra: false, sort: false };
-  cardSearch = { text: '', mode: 'filter' };
-  bodySearchDebounce.cancel();
-  bodySearch = createBodySearchState();
-  setBodySearchStatus('');
-  cardSearchInput.value = '';
-  updateSearchModeButtons();
-  savedListScrollTop = 0;
-  savedWindowScrollY = 0;
+  resetWorkspaceSelectionState();
   updateResponsiveView();
-  previewRequest += 1;
   snapshot = null;
-  collapsedParents.clear();
   workspaceView.hidden = true;
   updateDirectoryButton(null);
   preview.replaceChildren(makeElement('p', 'empty-note', '等待手动确认的目录…'));
@@ -2707,8 +2530,10 @@ rootForm.addEventListener('submit', (event) => {
     requirementButton,
     bugButton,
   ], async () => {
+    const loadSeq = ++workspaceLoadSeq;
     try {
-      const result = await postJson('/api/select-root', { root: enteredRoot });
+      const result = await host.transport.selectRoot(enteredRoot);
+      if (loadSeq !== workspaceLoadSeq) return;
       if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
       syncUrlRoot(result.root);
       renderSnapshot(result);
@@ -2716,6 +2541,7 @@ rootForm.addEventListener('submit', (event) => {
         ? '目录已确认；扫描存在读取错误，请查看错误列表。'
         : '目录已由你手动确认并只读扫描。');
     } catch (error) {
+      if (loadSeq !== workspaceLoadSeq) return;
       syncUrlRoot(null);
       renderSnapshot(null);
       setNotice(error.message, true);
@@ -2744,7 +2570,7 @@ function setRecentWorkspaces(list) {
 async function refreshRecentWorkspaces() {
   const requestId = ++recentWorkspacesRequestId;
   try {
-    const result = await getJson('/api/recent-workspaces');
+    const result = await host.transport.listRecentWorkspaces();
     if (requestId !== recentWorkspacesRequestId) return;
     setRecentWorkspaces(result.workspaces);
   } catch (error) {
@@ -2759,7 +2585,7 @@ async function removeRecentRoot(root, removeButton) {
   removingRecentKeys.add(key);
   if (removeButton) removeButton.disabled = true;
   try {
-    const result = await postJson('/api/recent-workspaces/remove', { root });
+    const result = await host.transport.removeRecentWorkspace(root);
     setRecentWorkspaces(result.workspaces);
   } catch (error) {
     if (removeButton && removeButton.isConnected) removeButton.disabled = false;
@@ -2838,7 +2664,7 @@ async function loadDirectoryBrowser(targetPath, fallbackOnError = false) {
   browserUpButton.disabled = true;
   setBrowserStatus('正在读取本地目录…');
   try {
-    const listing = await postJson('/api/list-directories', { path: targetPath || '' });
+    const listing = await host.transport.listDirectories(targetPath || '');
     if (requestId !== browserRequestId) return;
     rootInput.value = listing.path;
     browserParentPath = listing.parent || null;
@@ -2945,8 +2771,6 @@ if (jumpToLastChildButton) {
   jumpToLastChildButton.replaceChildren(makeIcon('arrowDown'));
   jumpToLastChildButton.addEventListener('click', scrollToLastChild);
 }
-restoreFontSizePreference();
-restoreThemePreference();
 updateSearchModeButtons();
 syncSearchResetButton();
 syncSearchControls();
@@ -3164,7 +2988,7 @@ cardSearchInput.addEventListener('input', () => {
 
 async function fetchBodySearch(requestId, text) {
   try {
-    const result = await postJson('/api/search', { text });
+    const result = await host.transport.search(text);
     // 本次结算就是预览高亮的来源：只有「当前在途请求」的响应会被接受，晚到的旧词不会改写高亮。
     bodySearch = applyBodySearchResult(bodySearch, requestId, { ...result, text });
     // 成功与失败都重画预览：失败只是「没有新命中」，既有高亮该按当前状态收回。
@@ -3257,8 +3081,51 @@ function updateCopyCardHeading() {
 }
 updateCopyCardHeading();
 
+function resetWorkspaceSelectionState() {
+  selectedId = null;
+  selectedContentHash = null;
+  selectedPreviewRecord = null;
+  selectedPreviewMarkdown = null;
+  narrowPreviewOpen = false;
+  cardFilters = { status: 'unfinished', types: [], labels: [] };
+  cardSort = cardSortOf();
+  cardFilterSections = { extra: false, sort: false };
+  cardSearch = { text: '', mode: 'filter' };
+  bodySearchDebounce.cancel();
+  bodySearch = createBodySearchState();
+  setBodySearchStatus('');
+  cardSearchInput.value = '';
+  updateSearchModeButtons();
+  savedListScrollTop = 0;
+  savedWindowScrollY = 0;
+  collapsedParents.clear();
+  previewRequest += 1;
+}
+
+async function applyExternalRoot(nextRoot) {
+  if (typeof nextRoot !== 'string' || !nextRoot.trim()) return;
+  const loadSeq = ++workspaceLoadSeq;
+  try {
+    const result = await host.transport.selectRoot(nextRoot.trim(), { allowRecovery: false });
+    if (loadSeq !== workspaceLoadSeq) return;
+    if (snapshot?.root && result.root && snapshot.root.toLowerCase() !== result.root.toLowerCase()) {
+      resetWorkspaceSelectionState();
+    }
+    if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
+    syncUrlRoot(result.root);
+    renderSnapshot(result);
+    setNotice(result.errors.length
+      ? '已切换到指定目录；扫描存在读取错误，请查看错误列表。'
+      : '已切换到指定目录并只读扫描。');
+  } catch (error) {
+    if (loadSeq !== workspaceLoadSeq) return;
+    setNotice(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
 async function restoreSessionState() {
-  const urlRoot = readUrlRootParam(window.location.search);
+  const loadSeq = ++workspaceLoadSeq;
+  const urlRoot = host.readInitialRoot();
   if (urlRoot.present) {
     if (!urlRoot.value.trim()) {
       updateDirectoryButton(null);
@@ -3267,7 +3134,8 @@ async function restoreSessionState() {
       return;
     }
     try {
-      const restored = await postJson('/api/select-root', { root: urlRoot.value }, { allowRecovery: false });
+      const restored = await host.transport.selectRoot(urlRoot.value, { allowRecovery: false });
+      if (loadSeq !== workspaceLoadSeq) return;
       promptConfiguration = restored.promptTemplates || null;
       if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
       syncUrlRoot(restored.root);
@@ -3277,6 +3145,7 @@ async function restoreSessionState() {
         : '已按 URL 指定的目录只读加载。');
       if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
     } catch (error) {
+      if (loadSeq !== workspaceLoadSeq) return;
       renderSnapshot(null);
       const detail = error instanceof Error ? error.message : String(error);
       setNotice(`URL 指定的目录不可用：${detail} 请手动选择项目目录。`, true);
@@ -3286,29 +3155,66 @@ async function restoreSessionState() {
   }
 
   try {
-    const restored = await getJson('/api/session');
+    const restored = await host.transport.getSession();
+    if (loadSeq !== workspaceLoadSeq) return;
     promptConfiguration = restored.promptTemplates || null;
     if (restored.root) {
+      if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
       renderSnapshot(restored);
-      setNotice(restored.workspaceSource === 'automatic'
-        ? (restored.errors.length
+      if (restored.workspaceSource === 'automatic' || restored.workspaceSource === 'cwd') {
+        setNotice(restored.errors.length
           ? '已按当前会话工作目录下的 .scratch 规则自动只读加载；扫描存在读取错误，请查看错误列表。'
-          : '已按当前会话工作目录下的 .scratch 规则自动只读加载。')
-        : (restored.errors.length
+          : '已按当前会话工作目录下的 .scratch 规则自动只读加载。');
+      } else if (restored.workspaceSource === 'recent') {
+        setNotice(restored.errors.length
+          ? '已自动加载最近使用的工作区；扫描存在读取错误，请查看错误列表。'
+          : '已自动加载最近使用的工作区；可从顶栏随时切换目录。');
+      } else if (restored.workspaceSource === 'explicit') {
+        setNotice(restored.errors.length
+          ? '已加载指定工作区目录；扫描存在读取错误，请查看错误列表。'
+          : '已加载指定工作区目录并只读扫描。');
+      } else {
+        setNotice(restored.errors.length
           ? '显示此 Canvas 实例中人工选择的只读扫描；扫描存在读取错误，请查看错误列表。'
-          : '显示此 Canvas 实例中人工选择的只读扫描；如需更换目录，请手动重新确认。'));
+          : '显示此 Canvas 实例中人工选择的只读扫描；如需更换目录，请手动重新确认。');
+      }
     } else {
       updateDirectoryButton(null);
       setNotice(restored.workspaceMessage || '请手动选择并确认目录，包括空项目。');
     }
     if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
   } catch (error) {
+    if (loadSeq !== workspaceLoadSeq) return;
     setNotice(error.message, true);
   }
 }
 
-window.addEventListener('pagehide', releaseTabInstance);
-void restoreSessionState();
-applyScrollbarRailWidth();
+export function startPanel(adapter) {
+  for (const dispose of hostDisposers) dispose();
+  hostDisposers = [];
+
+  host = createHostSession(adapter);
+  host.setRecoveryRootProvider(knownWorkspaceRoot);
+  preferenceCoordinator = createPanelPreferenceCoordinator();
+
+  restoreFontSizePreference();
+  const unbindHostTheme = restoreThemePreference();
+  const unbindUnload = host.subscribeUnload(() => host.releaseInstance());
+  const unbindExternalRoot = host.subscribeExternalRootChange((nextRoot) => {
+    void applyExternalRoot(nextRoot);
+  });
+  hostDisposers = [unbindHostTheme, unbindUnload, unbindExternalRoot];
+
+  void restoreSessionState();
+  applyScrollbarRailWidth();
+
+  return {
+    host,
+    dispose() {
+      for (const dispose of hostDisposers) dispose();
+      hostDisposers = [];
+    },
+  };
+}
 window.matchMedia('(resolution: 1dppx)').addEventListener?.('change', applyScrollbarRailWidth);
 window.addEventListener('resize', applyScrollbarRailWidth, { passive: true });

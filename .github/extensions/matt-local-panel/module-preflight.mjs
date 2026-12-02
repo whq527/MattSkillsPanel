@@ -4,6 +4,9 @@
 // 只在开发/诊断期保留：定位完成后整份文件与 index.html 里的引用一起删掉。
 
 const MODULES = [
+  'http-entry.mjs',
+  'panel-host.mjs',
+  'http-host-adapter.mjs',
   'client.js',
   'actions.mjs',
   'action-templates.mjs',

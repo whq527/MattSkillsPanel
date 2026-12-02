@@ -4,7 +4,7 @@ import path from 'node:path';
 import { BLOCKED_BY_FIELD_PATTERN, STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, UPDATED_FIELD_PATTERN, blockedValues, fieldListBlock, formatUpdatedValue, normalized, parentKindForType, parseFieldLine, parseMattMarkdown, parseTicketNumber, parseUpdatedValue, resolveTicketParentKind, unownedReasonFor, valueOfFieldLine, withoutFencedCode } from './markdown.mjs';
 import { appendComment, atomicWrite, locateLine, readDocument, replaceHeaderField, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
 import { ensureDirectoryWithin, isWithin, MAX_MARKDOWN_BYTES, validateWorkspaceRoot } from './workspace.mjs';
-import { scanWorkspace } from './server.mjs';
+import { scanWorkspace } from './panel-service.mjs';
 
 const KINDS = new Set(['spec', 'map', 'ticket']);
 const TICKET_TYPES = new Set(['research', 'prototype', 'grilling', 'task']);

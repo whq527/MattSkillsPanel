@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "matt": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/mcp-server.mjs",
+        "--plugin-ui",
+        "--data-dir",
+        "${PLUGIN_DATA}",
+        "--app-html",
+        "${PLUGIN_ROOT}/app.html"
+      ]
+    }
+  }
+}

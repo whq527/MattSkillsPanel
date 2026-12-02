@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { copyFile, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   CONTAINER_TEMPLATES, OTHER_TEMPLATES, SHORTCUT_TEMPLATES, TICKET_TEMPLATES,
@@ -287,6 +287,7 @@ function configurationPath(directory) {
 }
 
 async function writeConfiguration(directory, configuration) {
+  await mkdir(directory, { recursive: true });
   const target = configurationPath(directory);
   const temporary = path.join(directory, `.prompt-templates-${process.pid}-${randomUUID()}.tmp`);
   const contents = `${JSON.stringify({
@@ -320,8 +321,8 @@ async function makeBackup(directory) {
   }
 }
 
-export async function loadPromptConfiguration(directory) {
-  const defaults = await loadDefaultTemplates(directory);
+export async function loadPromptConfiguration(directory, { defaultsDirectory = directory } = {}) {
+  const defaults = await loadDefaultTemplates(defaultsDirectory);
   const filePath = configurationPath(directory);
   let contents;
   try {
@@ -394,11 +395,11 @@ export function previewPromptTemplate(id, text, configuration) {
   });
 }
 
-export function savePromptTemplate(directory, id, text) {
+export function savePromptTemplate(directory, id, text, { defaultsDirectory = directory } = {}) {
   const key = path.resolve(directory);
   const previous = saveQueues.get(key) || Promise.resolve();
   const current = previous.catch(() => {}).then(async () => {
-    const stored = await loadPromptConfiguration(directory);
+    const stored = await loadPromptConfiguration(directory, { defaultsDirectory });
     if (stored.notice) {
       throw new Error(`模板配置已自动重置，请重新加载后再保存。${stored.notice}`);
     }

@@ -1,0 +1,675 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  DEFAULT_UI_PREFERENCES,
+  FONT_SIZE_SPECS,
+  REQUIRED_TRANSPORT_METHODS,
+  createHostSession,
+  createPreferenceCoordinator,
+} from '../panel-host.mjs';
+import {
+  HTTP_PREFERENCE_STORAGE_KEYS,
+  createHttpHostAdapter,
+} from '../http-host-adapter.mjs';
+import { createPanelServer } from '../server.mjs';
+import { INSTANCE_EXPIRED_CODE, INSTANCE_HEADER_NAME } from '../tab-instance.mjs';
+
+const extensionDirectory = path.resolve(import.meta.dirname, '..');
+
+function createMockAdapter(overrides = {}) {
+  const calls = [];
+  const transport = {};
+  for (const method of REQUIRED_TRANSPORT_METHODS) {
+    transport[method] = async (...args) => {
+      calls.push({ group: 'transport', method, args });
+      return { ok: true, method, args };
+    };
+  }
+  let recoveryProvider = null;
+  const recoveryListeners = new Set();
+  transport.setRecoveryRootProvider = (provider) => {
+    recoveryProvider = provider;
+  };
+  transport.onInstanceRecovered = (listener) => {
+    recoveryListeners.add(listener);
+    return () => recoveryListeners.delete(listener);
+  };
+
+  let unloadHandler = null;
+  let externalRootHandler = null;
+  let hostThemeListener = null;
+
+  const adapter = {
+    instanceId: 'mock-instance-1',
+    transport: { ...transport, ...(overrides.transport || {}) },
+    clipboard: {
+      writeText: async (text) => {
+        calls.push({ group: 'clipboard', method: 'writeText', args: [text] });
+      },
+      ...(overrides.clipboard || {}),
+    },
+    files: {
+      openMarkdown: async (item) => {
+        calls.push({ group: 'files', method: 'openMarkdown', args: [item] });
+        return { message: `opened ${item.id}` };
+      },
+      ...(overrides.files || {}),
+    },
+    preferences: {
+      load: () => ({ values: {}, errors: [] }),
+      save: (patch) => {
+        calls.push({ group: 'preferences', method: 'save', args: [patch] });
+      },
+      reset: () => {
+        calls.push({ group: 'preferences', method: 'reset', args: [] });
+        return { errors: [] };
+      },
+      getHostTheme: () => null,
+      subscribeHostTheme: (listener) => {
+        hostThemeListener = listener;
+        return () => {
+          if (hostThemeListener === listener) hostThemeListener = null;
+        };
+      },
+      ...(overrides.preferences || {}),
+    },
+    lifecycle: {
+      readInitialRoot: () => ({ present: false, value: '' }),
+      syncUrlRoot: (root) => {
+        calls.push({ group: 'lifecycle', method: 'syncUrlRoot', args: [root] });
+      },
+      releaseInstance: () => {
+        calls.push({ group: 'lifecycle', method: 'releaseInstance', args: [] });
+      },
+      subscribeUnload: (handler) => {
+        unloadHandler = handler;
+        return () => {
+          if (unloadHandler === handler) unloadHandler = null;
+        };
+      },
+      onExternalRootChange: (handler) => {
+        externalRootHandler = handler;
+        return () => {
+          if (externalRootHandler === handler) externalRootHandler = null;
+        };
+      },
+      ...(overrides.lifecycle || {}),
+    },
+  };
+
+  return {
+    adapter,
+    calls,
+    getRecoveryProvider: () => recoveryProvider,
+    emitRecovered: (payload) => {
+      for (const listener of recoveryListeners) listener(payload);
+    },
+    triggerUnload: () => unloadHandler?.(),
+    emitExternalRoot: (root) => externalRootHandler?.(root),
+    emitHostTheme: (theme) => hostThemeListener?.(theme),
+  };
+}
+
+function createFakeDomHooks() {
+  const fontSizes = {};
+  const cssVars = new Map();
+  let selectedTheme = null;
+  let effectiveTheme = null;
+  let error = '';
+  return {
+    fontSizes,
+    cssVars,
+    getSelectedTheme: () => selectedTheme,
+    getEffectiveTheme: () => effectiveTheme,
+    getError: () => error,
+    hooks: {
+      applyFontSizeValue: (spec, value) => {
+        fontSizes[spec.id] = value;
+      },
+      applyThemeSelection: (selected, effective) => {
+        selectedTheme = selected;
+        effectiveTheme = effective;
+      },
+      setHostCssVariable: (name, value) => {
+        cssVars.set(name, value);
+      },
+      removeHostCssVariable: (name) => {
+        cssVars.delete(name);
+      },
+      setError: (message) => {
+        error = message;
+      },
+      getError: () => error,
+    },
+  };
+}
+
+function createMemoryStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    map,
+    getItem(key) {
+      return map.has(key) ? map.get(key) : null;
+    },
+    setItem(key, value) {
+      map.set(key, String(value));
+    },
+  };
+}
+
+async function createSampleWorkspace(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'matt-host-adapter-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, '.scratch', 'demo', 'issues'), { recursive: true });
+  await writeFile(path.join(root, '.scratch', 'demo', 'spec.md'), '# Demo Spec\n\nStatus: open\n\nSpec keyword alpha.\n', 'utf8');
+  await writeFile(
+    path.join(root, '.scratch', 'demo', 'issues', '01-task.md'),
+    '# 1: Demo Task\n\nType: task\nStatus: ready-for-agent\n\nTask body needle.\n',
+    'utf8',
+  );
+  await mkdir(path.join(root, '.scratch', 'handoff'), { recursive: true });
+  await writeFile(path.join(root, '.scratch', 'handoff', '20261202-120000-001-demo.md'), '# Handoff\n', 'utf8');
+  return root;
+}
+
+test('createHostSession validates contract and routes all five capability groups through the injected adapter', async () => {
+  assert.throws(() => createHostSession(null), TypeError);
+  assert.throws(() => createHostSession({ instanceId: '' }), TypeError);
+
+  const mock = createMockAdapter();
+  const host = createHostSession(mock.adapter);
+  assert.equal(host.instanceId, 'mock-instance-1');
+
+  for (const method of REQUIRED_TRANSPORT_METHODS) {
+    const result = await host.transport[method]('arg1', 'arg2');
+    assert.equal(result.method, method);
+  }
+
+  await host.writeClipboard('/implement');
+  assert.deepEqual(mock.calls.at(-1), {
+    group: 'clipboard',
+    method: 'writeText',
+    args: ['/implement'],
+  });
+  await assert.rejects(() => host.writeClipboard(123), TypeError);
+
+  const opened = await host.openMarkdownFile({ id: 'obj-1', title: 'Demo' });
+  assert.equal(opened.message, 'opened obj-1');
+  assert.match(host.openFileActionLabel({ title: 'Demo' }), /在 VS Code 中打开「Demo」Markdown 文件/);
+  assert.equal(host.openFileActionTitle({ title: 'Demo' }), '在 VS Code 中打开 Markdown 文件');
+
+  const customLabelHost = createHostSession(createMockAdapter({
+    files: {
+      openMarkdown: async () => ({ message: 'opened in aux pane' }),
+      openActionLabel: (item) => `在侧边栏打开「${item.title}」`,
+      openActionTitle: () => '在侧边栏打开 Markdown 文件',
+    },
+  }).adapter);
+  assert.equal(customLabelHost.openFileActionLabel({ title: 'Demo' }), '在侧边栏打开「Demo」');
+  assert.equal(customLabelHost.openFileActionTitle({ title: 'Demo' }), '在侧边栏打开 Markdown 文件');
+
+  host.syncUrlRoot('D:\\work\\repo');
+  const unbindUnload = host.subscribeUnload(() => host.releaseInstance());
+  mock.triggerUnload();
+  unbindUnload();
+  assert.ok(mock.calls.some((call) => call.group === 'lifecycle' && call.method === 'syncUrlRoot'));
+  assert.ok(mock.calls.some((call) => call.group === 'lifecycle' && call.method === 'releaseInstance'));
+
+  const seenExternal = [];
+  const unbindExternal = host.subscribeExternalRootChange((root) => seenExternal.push(root));
+  mock.emitExternalRoot('D:\\work\\other');
+  unbindExternal();
+  mock.emitExternalRoot('D:\\work\\ignored');
+  assert.deepEqual(seenExternal, ['D:\\work\\other']);
+
+  const recovered = [];
+  const unbindRecovered = host.onInstanceRecovered((event) => recovered.push(event));
+  host.setRecoveryRootProvider(() => 'D:\\work\\repo');
+  assert.equal(mock.getRecoveryProvider()(), 'D:\\work\\repo');
+  mock.emitRecovered({ root: 'D:\\work\\repo' });
+  unbindRecovered();
+  assert.deepEqual(recovered, [{ root: 'D:\\work\\repo' }]);
+});
+
+test('clipboard contract strictly propagates failures without reporting success', async () => {
+  const failing = createMockAdapter({
+    clipboard: {
+      writeText: async () => {
+        throw new Error('沙箱禁止剪贴板写入');
+      },
+    },
+  });
+  const host = createHostSession(failing.adapter);
+  await assert.rejects(() => host.writeClipboard('prompt text'), /沙箱禁止剪贴板写入/);
+});
+
+test('preference coordinator preserves synchronous HTTP init and supports async persistence with race protection', async () => {
+  // 1. Synchronous load (HTTP mode): applies immediately without returning a Promise.
+  const syncDom = createFakeDomHooks();
+  const syncMock = createMockAdapter({
+    preferences: {
+      load: () => ({
+        values: {
+          theme: 'dark',
+          baseFontSize: '16',
+          cardTitleFontSize: '99', // invalid -> fallback to default + error
+          cardLabelFontSize: '12',
+        },
+        errors: [],
+      }),
+      save: () => {},
+    },
+  });
+  const syncCoordinator = createPreferenceCoordinator(createHostSession(syncMock.adapter), syncDom.hooks);
+  const syncReturn = syncCoordinator.restore();
+  assert.equal(syncReturn, null, 'HTTP 同步偏好读取不返回 Promise');
+  assert.equal(syncDom.getSelectedTheme(), 'dark');
+  assert.equal(syncDom.getEffectiveTheme(), 'dark');
+  assert.equal(syncDom.fontSizes.baseFontSize, 16);
+  assert.equal(syncDom.fontSizes.cardTitleFontSize, 13);
+  assert.equal(syncDom.fontSizes.cardLabelFontSize, 12);
+  assert.match(syncDom.getError(), /已忽略无效的卡片标题字号/);
+
+  // 2. Asynchronous load (MCP App mode): applies defaults synchronously, hydrates untouched fields on resolve.
+  let resolveLoad;
+  const loadPromise = new Promise((resolve) => { resolveLoad = resolve; });
+  const savedPatches = [];
+  let rejectFirstSave;
+  let saveCallCount = 0;
+
+  const asyncDom = createFakeDomHooks();
+  const asyncMock = createMockAdapter({
+    preferences: {
+      load: () => loadPromise,
+      save: (patch) => {
+        savedPatches.push(patch);
+        saveCallCount += 1;
+        if (saveCallCount === 1) {
+          return new Promise((_, reject) => { rejectFirstSave = reject; });
+        }
+        return Promise.resolve();
+      },
+    },
+  });
+  const asyncCoordinator = createPreferenceCoordinator(createHostSession(asyncMock.adapter), asyncDom.hooks);
+  const pendingRestore = asyncCoordinator.restore();
+  assert.ok(pendingRestore && typeof pendingRestore.then === 'function');
+  // Defaults applied immediately before async load completes.
+  assert.equal(asyncDom.getSelectedTheme(), DEFAULT_UI_PREFERENCES.theme);
+  assert.equal(asyncDom.fontSizes.baseFontSize, DEFAULT_UI_PREFERENCES.baseFontSize);
+
+  // User changes baseFontSize while async load is still in flight.
+  const firstSave = asyncCoordinator.saveFontSize('baseFontSize', 18);
+  assert.equal(asyncDom.fontSizes.baseFontSize, 18);
+
+  // Async load resolves with older baseFontSize=15 and theme='dark': must NOT clobber user's 18, MUST apply theme='dark'.
+  resolveLoad({ theme: 'dark', baseFontSize: 15, cardTitleFontSize: 15, cardLabelFontSize: 11 });
+  await pendingRestore;
+  assert.equal(asyncDom.fontSizes.baseFontSize, 18, '用户交互期间改动过的字号不被迟到的异步读取覆盖');
+  assert.equal(asyncDom.fontSizes.cardTitleFontSize, 15);
+  assert.equal(asyncDom.fontSizes.cardLabelFontSize, 11);
+  assert.equal(asyncDom.getSelectedTheme(), 'dark');
+
+  // Newer save succeeds before older save rejects -> stale rejection must not overwrite cleared error.
+  const secondSave = asyncCoordinator.saveFontSize('baseFontSize', 19);
+  await secondSave;
+  rejectFirstSave(new Error('network timeout'));
+  await firstSave;
+  assert.equal(asyncDom.getError(), '');
+
+  // Explicit async failure on latest save reports clear message.
+  const failingAsyncDom = createFakeDomHooks();
+  const failingAsyncMock = createMockAdapter({
+    preferences: {
+      load: () => Promise.resolve({}),
+      save: () => Promise.reject(new Error('disk full')),
+    },
+  });
+  const failingCoordinator = createPreferenceCoordinator(createHostSession(failingAsyncMock.adapter), failingAsyncDom.hooks);
+  await failingCoordinator.saveTheme('light');
+  assert.match(failingAsyncDom.getError(), /外观风格已切换，但无法保存设置：disk full/);
+
+  // Stale async reset rejection must not overwrite error cleared by a subsequent save.
+  let rejectReset;
+  const resetRaceDom = createFakeDomHooks();
+  const resetRaceMock = createMockAdapter({
+    preferences: {
+      load: () => ({ values: {}, errors: [] }),
+      reset: () => new Promise((_, reject) => { rejectReset = reject; }),
+      save: () => Promise.resolve(),
+    },
+  });
+  const resetRaceCoordinator = createPreferenceCoordinator(createHostSession(resetRaceMock.adapter), resetRaceDom.hooks);
+  const pendingReset = resetRaceCoordinator.reset();
+  await resetRaceCoordinator.saveTheme('dark');
+  rejectReset(new Error('stale reset timeout'));
+  await pendingReset;
+  assert.equal(resetRaceDom.getError(), '', '晚于后续保存结束的旧 reset 拒绝不得覆盖最新状态');
+});
+
+test('preference coordinator tracks host theme and safe CSS variables only in system mode', () => {
+  const dom = createFakeDomHooks();
+  const mock = createMockAdapter({
+    preferences: {
+      load: () => ({ values: { theme: 'system' }, errors: [] }),
+      save: () => {},
+      getHostTheme: () => ({
+        theme: 'dark',
+        styles: {
+          '--page': '#111111',
+          '--surface': 'url(https://evil.example/a.png)',     // unsafe url() -> must be rejected
+          '--ink': 'image-set(url(a.png) 1x)',                // unsafe image-set() -> must be rejected
+          '--accent': '#15803D; background: red',             // unsafe semicolon -> must be rejected
+          '--muted': '#666\u0000',                            // control char -> must be rejected
+          '--base-font-size': '99px',                         // reserved: must be ignored
+          'background-color': 'red',                          // non custom property: must be ignored
+        },
+      }),
+    },
+  });
+
+  const coordinator = createPreferenceCoordinator(createHostSession(mock.adapter), dom.hooks);
+  coordinator.restore();
+  const unbind = coordinator.bindHostTheme();
+
+  assert.equal(dom.getSelectedTheme(), 'system');
+  assert.equal(dom.getEffectiveTheme(), 'dark');
+  assert.equal(dom.cssVars.get('--page'), '#111111');
+  assert.equal(dom.cssVars.has('--surface'), false);
+  assert.equal(dom.cssVars.has('--ink'), false);
+  assert.equal(dom.cssVars.has('--accent'), false);
+  assert.equal(dom.cssVars.has('--muted'), false);
+  assert.equal(dom.cssVars.has('--base-font-size'), false);
+  assert.equal(dom.cssVars.has('background-color'), false);
+
+  // Host switches theme to light and swaps CSS variables.
+  mock.emitHostTheme({ theme: 'light', styles: { '--surface': '#ffffff' } });
+  assert.equal(dom.getEffectiveTheme(), 'light');
+  assert.equal(dom.cssVars.has('--page'), false, '宿主移除的旧变量应被清理');
+  assert.equal(dom.cssVars.get('--surface'), '#ffffff');
+
+  // User explicitly picks dark: overrides host theme and clears host CSS variables.
+  coordinator.saveTheme('dark');
+  assert.equal(dom.getSelectedTheme(), 'dark');
+  assert.equal(dom.getEffectiveTheme(), 'dark');
+  assert.equal(dom.cssVars.size, 0);
+
+  // Host changes while user has explicit dark: must stay dark without injecting host vars.
+  mock.emitHostTheme({ theme: 'light', styles: { '--page': '#eeeeee' } });
+  assert.equal(dom.getEffectiveTheme(), 'dark');
+  assert.equal(dom.cssVars.size, 0);
+
+  // Switching back to system immediately applies latest host theme and variables.
+  coordinator.saveTheme('system');
+  assert.equal(dom.getEffectiveTheme(), 'light');
+  assert.equal(dom.cssVars.get('--page'), '#eeeeee');
+
+  unbind();
+});
+
+test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance headers, localStorage, URL sync, clipboard and unload', async (t) => {
+  const root = await createSampleWorkspace(t);
+  const openedDirs = [];
+  const openedFiles = [];
+  const panel = await createPanelServer({
+    sessionWorkingDirectory: root,
+    openDirectory: async (dir) => { openedDirs.push(dir); },
+    openFile: async (filePath) => { openedFiles.push(filePath); },
+  });
+  t.after(() => panel.close());
+
+  const origin = new URL(panel.url).origin;
+  const recordedRequests = [];
+  const storage = createMemoryStorage({
+    [HTTP_PREFERENCE_STORAGE_KEYS.theme]: 'light',
+    [HTTP_PREFERENCE_STORAGE_KEYS.baseFontSize]: '15',
+  });
+  const clipboardWrites = [];
+  const historyCalls = [];
+  const beacons = [];
+  const pagehideListeners = [];
+
+  const locationObj = {
+    href: `${origin}/?root=${encodeURIComponent(root)}`,
+    pathname: '/',
+    search: `?root=${encodeURIComponent(root)}`,
+  };
+  const historyObj = {
+    replaceState(_state, _title, nextUrl) {
+      historyCalls.push(nextUrl);
+      const parsed = new URL(nextUrl, origin);
+      locationObj.href = parsed.href;
+      locationObj.pathname = parsed.pathname;
+      locationObj.search = parsed.search;
+    },
+  };
+  const navigatorObj = {
+    clipboard: {
+      writeText: async (text) => { clipboardWrites.push(text); },
+    },
+    sendBeacon: (endpoint, body) => {
+      beacons.push({ endpoint, body });
+      return true;
+    },
+  };
+  const windowObj = {
+    addEventListener(event, handler) {
+      if (event === 'pagehide') pagehideListeners.push(handler);
+    },
+    removeEventListener(event, handler) {
+      const idx = pagehideListeners.indexOf(handler);
+      if (idx >= 0) pagehideListeners.splice(idx, 1);
+    },
+  };
+
+  const adapter = createHttpHostAdapter({
+    instanceId: 'http-tab-test',
+    fetch: (endpoint, init) => {
+      recordedRequests.push({ endpoint, method: init.method, headers: init.headers, body: init.body });
+      return fetch(new URL(endpoint, origin), {
+        ...init,
+        headers: {
+          ...init.headers,
+          Origin: origin,
+          'Sec-Fetch-Site': 'same-origin',
+        },
+      });
+    },
+    storage,
+    location: locationObj,
+    history: historyObj,
+    navigator: navigatorObj,
+    window: windowObj,
+  });
+
+  const host = createHostSession(adapter);
+
+  // Initial URL root & sync
+  assert.deepEqual(host.readInitialRoot(), { present: true, value: root });
+  host.syncUrlRoot(null);
+  assert.deepEqual(historyCalls, ['/']);
+
+  // Core HTTP transport endpoints
+  const session = await host.transport.getSession();
+  assert.equal(session.root, root);
+
+  const selected = await host.transport.selectRoot(root);
+  assert.equal(selected.root, root);
+  assert.equal(selected.tickets.length, 1);
+
+  const refreshed = await host.transport.refresh();
+  assert.equal(refreshed.root, root);
+
+  const read = await host.transport.readObject(selected.tickets[0].id);
+  assert.match(read.markdown, /Task body needle/);
+
+  const searched = await host.transport.search('needle');
+  assert.equal(searched.totalHits, 1);
+
+  const dirs = await host.transport.listDirectories(root);
+  assert.equal(dirs.path, root);
+
+  const openedWs = await host.transport.openWorkspace();
+  assert.equal(openedWs.root, root);
+  assert.deepEqual(openedDirs, [root]);
+
+  const openedFile = await host.openMarkdownFile(selected.tickets[0]);
+  assert.ok(openedFile.message);
+  assert.equal(openedFiles.length, 1);
+
+  const handoff = await host.transport.getHandoff();
+  assert.equal(handoff.file, '20261202-120000-001-demo.md');
+
+  const recents = await host.transport.listRecentWorkspaces();
+  assert.ok(Array.isArray(recents.workspaces));
+
+  const templateCfg = await host.transport.getPromptTemplateConfig();
+  assert.ok(templateCfg.config);
+
+  const templates = await host.transport.getPromptTemplates();
+  assert.ok(Array.isArray(templates.items) && templates.items.length > 0);
+
+  const previewed = await host.transport.previewPromptTemplate(templates.items[0].id, templates.items[0].text);
+  assert.equal(typeof previewed.text, 'string');
+
+  const skills = await host.transport.listSkills();
+  assert.ok(skills.skills.length > 0);
+
+  const skillDetail = await host.transport.getSkillDetail('implement', 'zh');
+  assert.equal(skillDetail.lang, 'zh');
+
+  // All requests carried the exact X-Panel-Instance header.
+  assert.ok(recordedRequests.length >= 14);
+  for (const req of recordedRequests) {
+    assert.equal(req.headers[INSTANCE_HEADER_NAME], 'http-tab-test', `${req.method} ${req.endpoint}`);
+  }
+
+  // Clipboard success & unavailable error
+  await host.writeClipboard('/implement');
+  assert.deepEqual(clipboardWrites, ['/implement']);
+
+  const noClipboardHost = createHostSession(createHttpHostAdapter({
+    instanceId: 'no-clip',
+    navigator: {},
+    storage,
+  }));
+  await assert.rejects(() => noClipboardHost.writeClipboard('abc'), /未提供剪贴板写入能力/);
+
+  // Preferences sync load/save/reset
+  const loadedPrefs = host.preferences.load();
+  assert.equal(loadedPrefs.values.theme, 'light');
+  assert.equal(loadedPrefs.values.baseFontSize, '15');
+  host.preferences.save({ theme: 'dark', cardLabelFontSize: 12 });
+  assert.equal(storage.getItem(HTTP_PREFERENCE_STORAGE_KEYS.theme), 'dark');
+  assert.equal(storage.getItem(HTTP_PREFERENCE_STORAGE_KEYS.cardLabelFontSize), '12');
+  const resetResult = host.preferences.reset();
+  assert.deepEqual(resetResult.errors, []);
+  assert.equal(storage.getItem(HTTP_PREFERENCE_STORAGE_KEYS.theme), 'system');
+  for (const spec of FONT_SIZE_SPECS) {
+    assert.equal(storage.getItem(HTTP_PREFERENCE_STORAGE_KEYS[spec.id]), String(spec.defaultValue));
+  }
+
+  // Unload lifecycle releases instance via sendBeacon
+  const unbindUnload = host.subscribeUnload(() => host.releaseInstance());
+  assert.equal(pagehideListeners.length, 1);
+  pagehideListeners[0]();
+  assert.equal(beacons.length, 1);
+  assert.equal(beacons[0].endpoint, '/api/instance/release');
+  const beaconText = await beacons[0].body.text();
+  assert.deepEqual(JSON.parse(beaconText), { instanceId: 'http-tab-test' });
+  unbindUnload();
+  assert.equal(pagehideListeners.length, 0);
+});
+
+test('HTTP host adapter deduplicates INSTANCE_EXPIRED recovery, notifies listeners, and surfaces remount failures', async () => {
+  let selectRootCalls = 0;
+  let refreshExpiredOnce = true;
+  let searchExpiredOnce = true;
+
+  const mockFetch = async (endpoint, init) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (endpoint === '/api/select-root') {
+      selectRootCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (body.root === 'D:\\broken') {
+        return { ok: false, status: 400, json: async () => ({ error: '目录不存在' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ root: body.root, parents: [], tickets: [], errors: [] }) };
+    }
+    if (endpoint === '/api/refresh' && refreshExpiredOnce) {
+      refreshExpiredOnce = false;
+      return { ok: false, status: 409, json: async () => ({ code: INSTANCE_EXPIRED_CODE, error: 'expired' }) };
+    }
+    if (endpoint === '/api/search' && searchExpiredOnce) {
+      searchExpiredOnce = false;
+      return { ok: false, status: 409, json: async () => ({ code: INSTANCE_EXPIRED_CODE, error: 'expired' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ endpoint, ok: true }) };
+  };
+
+  let currentRoot = 'D:\\valid-project';
+  const recoveredEvents = [];
+  const host = createHostSession(createHttpHostAdapter({
+    instanceId: 'recover-tab',
+    fetch: mockFetch,
+    storage: createMemoryStorage(),
+    location: { href: 'http://127.0.0.1/', pathname: '/', search: '' },
+    history: { replaceState() {} },
+    navigator: {},
+    window: {},
+  }));
+  host.setRecoveryRootProvider(() => currentRoot);
+  host.onInstanceRecovered(() => {
+    throw new Error('observer error must not fail recovery');
+  });
+  host.onInstanceRecovered((event) => recoveredEvents.push(event));
+
+  // Two concurrent expired requests trigger only ONE deduplicated select-root remount, then both succeed.
+  const [refreshRes, searchRes] = await Promise.all([
+    host.transport.refresh(),
+    host.transport.search('hello'),
+  ]);
+  assert.equal(selectRootCalls, 1, '并发实例过期只触发一次去重重挂');
+  assert.equal(refreshRes.endpoint, '/api/refresh');
+  assert.equal(searchRes.endpoint, '/api/search');
+  assert.equal(recoveredEvents.length, 1);
+  assert.equal(recoveredEvents[0].root, 'D:\\valid-project');
+
+  // Inaccessible storage produces a single clear error without throwing uncaught.
+  const noStorageAdapter = createHttpHostAdapter({
+    instanceId: 'no-storage',
+    storage: null,
+    navigator: {},
+    window: {},
+  });
+  const loadedNoStorage = noStorageAdapter.preferences.load();
+  assert.equal(loadedNoStorage.errors.length, 1);
+  assert.match(loadedNoStorage.errors[0], /本地存储不可用/);
+  const resetNoStorage = noStorageAdapter.preferences.reset();
+  assert.equal(resetNoStorage.errors.length, 1);
+  assert.match(resetNoStorage.errors[0], /本地存储不可用/);
+
+  // When remount fails, throws explicit recovery failure message without infinite retry.
+  currentRoot = 'D:\\broken';
+  refreshExpiredOnce = true;
+  await assert.rejects(
+    () => host.transport.refresh(),
+    /工作区目录已不可用，无法自动恢复：目录不存在/,
+  );
+  assert.equal(selectRootCalls, 2);
+});
+
+test('client.js core controller contains no direct browser network, storage, clipboard, URL or unload calls', async () => {
+  const clientSource = await readFile(path.join(extensionDirectory, 'client.js'), 'utf8');
+  assert.doesNotMatch(clientSource, /\bfetch\s*\(/, 'client.js 不得直接调用 fetch');
+  assert.doesNotMatch(clientSource, /\blocalStorage\b/, 'client.js 不得直接访问 localStorage');
+  assert.doesNotMatch(clientSource, /navigator\.clipboard/, 'client.js 不得直接调用 navigator.clipboard');
+  assert.doesNotMatch(clientSource, /history\.replaceState/, 'client.js 不得直接修改地址栏 history');
+  assert.doesNotMatch(clientSource, /window\.location/, 'client.js 不得直接读取 window.location');
+  assert.doesNotMatch(clientSource, /sendBeacon/, 'client.js 不得直接调用 sendBeacon');
+  assert.doesNotMatch(clientSource, /'pagehide'|"pagehide"/, 'client.js 不得直接绑定 pagehide 释放逻辑');
+  assert.doesNotMatch(clientSource, /\/api\//, 'client.js 不得硬编码 HTTP /api/ 路径');
+});

@@ -1,0 +1,440 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  DATA_DIRECTORY_ENV_VAR,
+  resolvePanelDataDirectory,
+} from '../data-directory.mjs';
+import {
+  DEFAULT_UI_PREFERENCES,
+  UI_PREFERENCES_FILENAME,
+  loadUiPreferences,
+  saveUiPreferences,
+} from '../ui-preferences.mjs';
+
+async function createTempDir(t, prefix) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('resolvePanelDataDirectory follows env override > explicit option > fallback directory', async (t) => {
+  const fallback = await createTempDir(t, 'matt-data-fallback-');
+  const explicit = await createTempDir(t, 'matt-data-explicit-');
+  const envDir = await createTempDir(t, 'matt-data-env-');
+
+  assert.equal(
+    resolvePanelDataDirectory({ fallbackDirectory: fallback, env: {} }),
+    path.resolve(fallback),
+  );
+  assert.equal(
+    resolvePanelDataDirectory({ dataDirectory: explicit, fallbackDirectory: fallback, env: {} }),
+    path.resolve(explicit),
+  );
+  assert.equal(
+    resolvePanelDataDirectory({
+      dataDirectory: explicit,
+      fallbackDirectory: fallback,
+      env: { [DATA_DIRECTORY_ENV_VAR]: `  ${envDir}  ` },
+    }),
+    path.resolve(envDir),
+  );
+  assert.equal(
+    resolvePanelDataDirectory({
+      dataDirectory: explicit,
+      fallbackDirectory: fallback,
+      env: { [DATA_DIRECTORY_ENV_VAR]: '   ' },
+    }),
+    path.resolve(explicit),
+  );
+  assert.throws(
+    () => resolvePanelDataDirectory({ dataDirectory: '   ', fallbackDirectory: fallback, env: {} }),
+    TypeError,
+  );
+  assert.throws(
+    () => resolvePanelDataDirectory({ dataDirectory: 123, fallbackDirectory: fallback, env: {} }),
+    TypeError,
+  );
+});
+
+test('ui-preferences loads defaults, persists partial and concurrent updates, rejects invalid input, and recovers from corrupt JSON', async (t) => {
+  const baseDir = await createTempDir(t, 'matt-ui-prefs-');
+  const nestedDir = path.join(baseDir, 'nested', 'plugin-data');
+
+  // Missing file returns defaults without creating files.
+  assert.deepEqual(await loadUiPreferences(nestedDir), DEFAULT_UI_PREFERENCES);
+
+  // Partial update creates directory and retains untouched defaults.
+  const afterTheme = await saveUiPreferences(nestedDir, { theme: 'dark' });
+  assert.deepEqual(afterTheme, { ...DEFAULT_UI_PREFERENCES, theme: 'dark' });
+
+  // Concurrent updates preserve both fields.
+  await Promise.all([
+    saveUiPreferences(nestedDir, { baseFontSize: 16 }),
+    saveUiPreferences(nestedDir, { cardTitleFontSize: 15, cardLabelFontSize: 12 }),
+  ]);
+  const loaded = await loadUiPreferences(nestedDir);
+  assert.deepEqual(loaded, {
+    theme: 'dark',
+    baseFontSize: 16,
+    cardTitleFontSize: 15,
+    cardLabelFontSize: 12,
+  });
+
+  // Invalid values are rejected and do not clobber existing persisted preferences.
+  const prefsPath = path.join(nestedDir, UI_PREFERENCES_FILENAME);
+  const beforeInvalid = await readFile(prefsPath, 'utf8');
+  await assert.rejects(() => saveUiPreferences(nestedDir, { theme: 'sepia' }), /外观风格/);
+  await assert.rejects(() => saveUiPreferences(nestedDir, { baseFontSize: 99 }), /整体文字/);
+  await assert.rejects(() => saveUiPreferences(nestedDir, { cardTitleFontSize: 13.5 }), /卡片标题/);
+  await assert.rejects(() => saveUiPreferences(nestedDir, { cardLabelFontSize: 4 }), /卡片标签/);
+  await assert.rejects(() => saveUiPreferences(nestedDir, { unknownKey: 1 }), /不支持的界面偏好/);
+  assert.equal(await readFile(prefsPath, 'utf8'), beforeInvalid);
+
+  // Corrupt JSON on disk safely falls back to defaults.
+  await writeFile(prefsPath, '{corrupt json', 'utf8');
+  assert.deepEqual(await loadUiPreferences(nestedDir), DEFAULT_UI_PREFERENCES);
+});
+
+import { access } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { createPanelService } from '../panel-service.mjs';
+import { PROMPT_CONFIGURATION_FILENAME, PROMPT_DEFAULTS_FILENAME } from '../prompt-templates.mjs';
+import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
+
+const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
+
+async function createSampleWorkspace(t, prefix, { feature = 'demo', title = 'Sample', body = 'default body', handoff } = {}) {
+  const root = await createTempDir(t, prefix);
+  await mkdir(path.join(root, '.scratch', feature, 'issues'), { recursive: true });
+  await writeFile(path.join(root, '.scratch', feature, 'spec.md'), `# ${feature}\n\nStatus: open\n\nSpec text.\n`, 'utf8');
+  await writeFile(
+    path.join(root, '.scratch', feature, 'issues', '01-task.md'),
+    `# 1: ${title}\n\nType: task\nStatus: ready-for-agent\n\n${body}\n`,
+    'utf8',
+  );
+  if (handoff) {
+    await mkdir(path.join(root, '.scratch', 'handoff'), { recursive: true });
+    await writeFile(path.join(root, '.scratch', 'handoff', `20261202-120000-001-${feature}.md`), handoff, 'utf8');
+  }
+  return root;
+}
+
+async function fileExists(target) {
+  try {
+    await access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('createPanelService exposes all core panel operations without HTTP transport', async (t) => {
+  const root = await createSampleWorkspace(t, 'matt-svc-ws-', {
+    feature: 'core',
+    title: 'Core Ticket',
+    body: 'initial-needle',
+    handoff: '# Latest handoff\n',
+  });
+  const dataDir = await createTempDir(t, 'matt-svc-data-');
+  const openedDirs = [];
+  const openedFiles = [];
+
+  const service = await createPanelService({
+    sessionWorkingDirectory: root,
+    dataDirectory: dataDir,
+    env: {},
+    openDirectory: async (dir) => { openedDirs.push(dir); },
+    openFile: async (filePath) => { openedFiles.push(filePath); },
+  });
+  t.after(() => service.dispose());
+
+  // Session & scan
+  const session = await service.getSession();
+  assert.equal(session.root, root);
+  assert.equal(session.workspaceSource, 'automatic');
+  assert.equal(session.tickets.length, 1);
+  const ticketId = session.tickets[0].id;
+
+  // Read updates body cache and search observes updated body
+  const beforeSearch = await service.search('updated-needle');
+  assert.equal(beforeSearch.totalHits, 0);
+
+  await writeFile(
+    path.join(root, '.scratch', 'core', 'issues', '01-task.md'),
+    '# 1: Core Ticket\n\nType: task\nStatus: ready-for-agent\n\nupdated-needle\n',
+    'utf8',
+  );
+  const readResult = await service.readObject(ticketId);
+  assert.match(readResult.markdown, /updated-needle/);
+  const afterSearch = await service.search('updated-needle');
+  assert.equal(afterSearch.totalHits, 1);
+  assert.equal(afterSearch.hits[ticketId], 1);
+
+  // Directories, handoff, openWorkspace, openFile, resolveSafeFilePath
+  const listing = await service.listDirectories(root);
+  assert.equal(listing.path, root);
+  const handoff = await service.getHandoff();
+  assert.equal(handoff.file, '20261202-120000-001-core.md');
+  const openDirResult = await service.openWorkspace();
+  assert.equal(openDirResult.requested, true);
+  assert.deepEqual(openedDirs, [root]);
+  const safePath = await service.resolveSafeFilePath(ticketId);
+  assert.ok(safePath.filePath.startsWith(root));
+  const openFileResult = await service.openFile(ticketId);
+  assert.equal(openFileResult.requested, true);
+  assert.equal(openedFiles.length, 1);
+
+  // Skills catalog & bilingual detail
+  const skills = await service.listSkills();
+  assert.ok(skills.skills.length > 0);
+  const detail = await service.getSkillDetail(skills.skills[0].name, 'zh');
+  assert.ok(detail.body.length > 0);
+
+  // Prompt templates preview & save into dataDirectory (not extension or workspace)
+  const templates = await service.getPromptTemplates();
+  assert.equal(templates.filePath, path.resolve(dataDir, PROMPT_CONFIGURATION_FILENAME));
+  const targetTemplate = templates.items.find(({ id }) => id === 'newWayfinder');
+  const customized = `${targetTemplate.text}\n服务层自定义`;
+  const preview = await service.previewPromptTemplate(targetTemplate.id, customized);
+  assert.match(preview.text, /服务层自定义/);
+  const savedTemplate = await service.savePromptTemplate(targetTemplate.id, customized);
+  assert.equal(savedTemplate.config.overrides[targetTemplate.id], customized);
+
+  // Recent workspaces record & remove
+  const selected = await service.selectRoot(root);
+  assert.ok(selected.recentWorkspaces.includes(root));
+  const recentAfterSelect = await service.listRecentWorkspaces();
+  assert.ok(recentAfterSelect.workspaces.includes(root));
+  const recentAfterRemove = await service.removeRecentWorkspace(root);
+  assert.equal(recentAfterRemove.workspaces.includes(root), false);
+
+  // UI preferences read & write
+  assert.deepEqual(await service.getUiPreferences(), DEFAULT_UI_PREFERENCES);
+  const savedPrefs = await service.saveUiPreferences({ theme: 'light', baseFontSize: 16 });
+  assert.deepEqual(savedPrefs, { ...DEFAULT_UI_PREFERENCES, theme: 'light', baseFontSize: 16 });
+  assert.deepEqual(await service.getUiPreferences(), savedPrefs);
+});
+
+test('multi-instance isolation and idle eviction reclaim stale instances without affecting active or default instances', async (t) => {
+  const rootA = await createSampleWorkspace(t, 'matt-iso-a-', { feature: 'fa', body: 'alpha-only' });
+  const rootB = await createSampleWorkspace(t, 'matt-iso-b-', { feature: 'fb', body: 'beta-only' });
+  const dataDir = await createTempDir(t, 'matt-iso-data-');
+
+  let currentTime = 1_000_000;
+  const service = await createPanelService({
+    sessionWorkingDirectory: rootA,
+    dataDirectory: dataDir,
+    env: {},
+    idleInstanceTtlMs: 60_000,
+    idleSweepIntervalMs: 0,
+    now: () => currentTime,
+  });
+  t.after(() => service.dispose());
+
+  await service.selectRoot(rootA, 'view-active');
+  await service.selectRoot(rootB, 'view-idle');
+
+  // Both instances hold isolated caches.
+  assert.equal((await service.search('alpha-only', undefined, 'view-active')).totalHits, 1);
+  assert.equal((await service.search('alpha-only', undefined, 'view-idle')).totalHits, 0);
+  assert.equal((await service.search('beta-only', undefined, 'view-idle')).totalHits, 1);
+
+  // Advance 40s and touch view-active only.
+  currentTime += 40_000;
+  assert.equal((await service.refresh('view-active')).root, rootA);
+
+  // Advance another 30s (view-idle idle 70s > 60s TTL; view-active idle 30s < 60s TTL).
+  currentTime += 30_000;
+  assert.equal((await service.refresh('view-active')).root, rootA);
+
+  await assert.rejects(
+    () => service.refresh('view-idle'),
+    (error) => error && error.status === 409 && error.code === 'INSTANCE_EXPIRED',
+  );
+
+  // Default instance is never evicted by idle timeout.
+  currentTime += 500_000;
+  assert.equal((await service.refresh()).root, rootA);
+
+  // Explicit release still works and reports false on repeat.
+  await service.selectRoot(rootB, 'view-manual');
+  assert.deepEqual(service.releaseInstance('view-manual'), { released: true });
+  assert.deepEqual(service.releaseInstance('view-manual'), { released: false });
+  await assert.rejects(
+    () => service.search('beta-only', undefined, 'view-manual'),
+    (error) => error && error.status === 409 && error.code === 'INSTANCE_EXPIRED',
+  );
+});
+
+test('custom dataDirectory and MATT_PANEL_DATA_DIR isolate all writable files from workspace and install directory', async (t) => {
+  const workspaceRoot = await createSampleWorkspace(t, 'matt-bound-ws-', { feature: 'bound' });
+  const installDir = await createTempDir(t, 'matt-bound-install-');
+  const configuredDataDir = path.join(await createTempDir(t, 'matt-bound-cfg-'), 'plugin-data');
+  const envOverrideDir = path.join(await createTempDir(t, 'matt-bound-env-'), 'shared-data');
+
+  // Seed only read-only defaults into simulated installDir.
+  const defaultsContent = await readFile(path.join(extensionDirectory, PROMPT_DEFAULTS_FILENAME), 'utf8');
+  await writeFile(path.join(installDir, PROMPT_DEFAULTS_FILENAME), defaultsContent, 'utf8');
+
+  // 1) Explicit dataDirectory (without env override) writes only to configuredDataDir.
+  const serviceA = await createPanelService({
+    dataDirectory: configuredDataDir,
+    promptDefaultsDirectory: installDir,
+    env: {},
+  });
+  t.after(() => serviceA.dispose());
+
+  await serviceA.selectRoot(workspaceRoot);
+  const templatesA = await serviceA.getPromptTemplates();
+  const tplA = templatesA.items.find(({ id }) => id === 'setupRun');
+  await serviceA.savePromptTemplate(tplA.id, `${tplA.text}\n自定义数据目录`);
+  await serviceA.saveUiPreferences({ theme: 'dark', cardLabelFontSize: 13 });
+
+  for (const filename of [PROMPT_CONFIGURATION_FILENAME, RECENT_WORKSPACES_FILENAME, UI_PREFERENCES_FILENAME]) {
+    assert.equal(await fileExists(path.join(configuredDataDir, filename)), true, `expected ${filename} in dataDirectory`);
+    assert.equal(await fileExists(path.join(workspaceRoot, filename)), false, `unexpected ${filename} in workspace`);
+    assert.equal(await fileExists(path.join(installDir, filename)), false, `unexpected ${filename} in installDir`);
+  }
+
+  // 2) MATT_PANEL_DATA_DIR overrides dataDirectory and writes only to envOverrideDir.
+  const serviceB = await createPanelService({
+    dataDirectory: configuredDataDir,
+    promptDefaultsDirectory: installDir,
+    env: { [DATA_DIRECTORY_ENV_VAR]: envOverrideDir },
+  });
+  t.after(() => serviceB.dispose());
+
+  await serviceB.selectRoot(workspaceRoot);
+  const templatesB = await serviceB.getPromptTemplates();
+  assert.equal(templatesB.filePath, path.resolve(envOverrideDir, PROMPT_CONFIGURATION_FILENAME));
+  const tplB = templatesB.items.find(({ id }) => id === 'setupRun');
+  await serviceB.savePromptTemplate(tplB.id, `${tplB.text}\n环境变量覆盖目录`);
+  await serviceB.saveUiPreferences({ theme: 'light', baseFontSize: 18 });
+
+  for (const filename of [PROMPT_CONFIGURATION_FILENAME, RECENT_WORKSPACES_FILENAME, UI_PREFERENCES_FILENAME]) {
+    assert.equal(await fileExists(path.join(envOverrideDir, filename)), true, `expected ${filename} in envOverrideDir`);
+    assert.equal(await fileExists(path.join(workspaceRoot, filename)), false, `unexpected ${filename} in workspace`);
+    assert.equal(await fileExists(path.join(installDir, filename)), false, `unexpected ${filename} in installDir`);
+  }
+
+  // Confirm configuredDataDir kept its own independent theme rather than being overwritten by serviceB.
+  assert.equal((await loadUiPreferences(configuredDataDir)).theme, 'dark');
+  assert.equal((await loadUiPreferences(envOverrideDir)).theme, 'light');
+});
+
+import { spawn } from 'node:child_process';
+import { createPanelServer } from '../server.mjs';
+import { loadPromptConfiguration } from '../prompt-templates.mjs';
+
+const launcherPath = fileURLToPath(new URL('../launch-server.mjs', import.meta.url));
+
+test('prompt template version upgrade writes backup into dataDirectory rather than install directory', async (t) => {
+  const installDir = await createTempDir(t, 'matt-upg-install-');
+  const dataDir = await createTempDir(t, 'matt-upg-data-');
+  const defaults = JSON.parse(await readFile(path.join(extensionDirectory, PROMPT_DEFAULTS_FILENAME), 'utf8'));
+
+  await writeFile(
+    path.join(dataDir, PROMPT_CONFIGURATION_FILENAME),
+    `${JSON.stringify({ templateSetVersion: defaults.templateSetVersion, overrides: {} }, null, 2)}\n`,
+    'utf8',
+  );
+  defaults.templateSetVersion += 1;
+  await writeFile(
+    path.join(installDir, PROMPT_DEFAULTS_FILENAME),
+    `${JSON.stringify(defaults, null, 2)}\n`,
+    'utf8',
+  );
+
+  const loaded = await loadPromptConfiguration(dataDir, { defaultsDirectory: installDir });
+  const backupPath = loaded.notice?.match(/备份：(.+)$/)?.[1];
+  assert.ok(backupPath, loaded.notice);
+  assert.equal(path.dirname(backupPath), dataDir);
+  assert.equal(await fileExists(path.join(installDir, PROMPT_CONFIGURATION_FILENAME)), false);
+});
+
+test('createPanelServer defaults to ADR 0004 extension directory and forwards custom dataDirectory', async (t) => {
+  const defaultPanel = await createPanelServer({ env: {} });
+  t.after(() => defaultPanel.close());
+  const defaultTemplates = await (await fetch(new URL('/api/prompt-templates', defaultPanel.url))).json();
+  assert.equal(defaultTemplates.filePath, path.resolve(extensionDirectory, PROMPT_CONFIGURATION_FILENAME));
+
+  const customDataDir = path.join(await createTempDir(t, 'matt-srv-data-'), 'custom');
+  const workspaceRoot = await createSampleWorkspace(t, 'matt-srv-ws-');
+  const customPanel = await createPanelServer({ dataDirectory: customDataDir, env: {} });
+  t.after(() => customPanel.close());
+
+  const customTemplates = await (await fetch(new URL('/api/prompt-templates', customPanel.url))).json();
+  assert.equal(customTemplates.filePath, path.resolve(customDataDir, PROMPT_CONFIGURATION_FILENAME));
+
+  const origin = new URL(customPanel.url).origin;
+  const selectRes = await fetch(new URL('/api/select-root', customPanel.url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
+    body: JSON.stringify({ root: workspaceRoot }),
+  });
+  assert.equal(selectRes.status, 200);
+  assert.equal(await fileExists(path.join(customDataDir, RECENT_WORKSPACES_FILENAME)), true);
+  assert.equal(await fileExists(path.join(workspaceRoot, RECENT_WORKSPACES_FILENAME)), false);
+});
+
+test('launch-server accepts --data-dir and forwards it without altering default behavior', async (t) => {
+  const workspaceRoot = await createSampleWorkspace(t, 'matt-launch-ws-');
+  const customDataDir = path.join(await createTempDir(t, 'matt-launch-data-'), 'runtime-data');
+
+  const child = spawn(process.execPath, [launcherPath, '--root', workspaceRoot, '--data-dir', customDataDir, '--no-open'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+    env: { ...process.env, [DATA_DIRECTORY_ENV_VAR]: '' },
+  });
+  let stdout = '';
+  let stderr = '';
+  let exited = false;
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const exitPromise = new Promise((resolve) => {
+    child.once('exit', (code, signal) => {
+      exited = true;
+      resolve({ code, signal });
+    });
+  });
+  t.after(() => { if (!exited) child.kill(); });
+
+  const deadline = Date.now() + 8000;
+  let url = null;
+  while (Date.now() < deadline && !exited) {
+    const match = /http:\/\/127\.0\.0\.1:\d+\//.exec(stdout);
+    if (match) {
+      url = match[0];
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(url, `launcher did not start with --data-dir. stdout=${stdout} stderr=${stderr}`);
+
+  const templates = await (await fetch(new URL('/api/prompt-templates', url))).json();
+  assert.equal(templates.filePath, path.resolve(customDataDir, PROMPT_CONFIGURATION_FILENAME));
+
+  child.kill('SIGTERM');
+  await exitPromise;
+
+  // Reject blank/whitespace --data-dir values instead of falling back to cwd.
+  for (const badArgs of [['--data-dir', '   ', '--no-open'], ['--data-dir=', '--no-open']]) {
+    const badChild = spawn(process.execPath, [launcherPath, ...badArgs], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let badStderr = '';
+    badChild.stderr.setEncoding('utf8');
+    badChild.stderr.on('data', (chunk) => { badStderr += chunk; });
+    const badExit = await new Promise((resolve) => {
+      badChild.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+    assert.notEqual(badExit.code, 0);
+    assert.match(badStderr, /--data-dir/);
+  }
+});

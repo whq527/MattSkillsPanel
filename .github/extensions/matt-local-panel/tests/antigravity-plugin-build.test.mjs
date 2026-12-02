@@ -1,0 +1,431 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import {
+  DEFAULT_PLUGIN_SOURCE_DIR,
+  EXTENSION_SOURCE_DIR,
+  FORBIDDEN_PLUGIN_FILES,
+  MAX_APP_HTML_BYTES,
+  REPO_ROOT,
+  buildAntigravityPlugin,
+  verifyBuiltPluginDirectory,
+} from '../../../../scripts/build-antigravity-plugin.mjs';
+import { syncAntigravityPlugin } from '../../../../scripts/sync-antigravity-plugin.mjs';
+import { DATA_DIRECTORY_ENV_VAR } from '../data-directory.mjs';
+import { APP_HTML_ENV_VAR, APP_RESOURCE_MIME_TYPE, APP_RESOURCE_URI } from '../mcp-apps.mjs';
+import { PROMPT_CONFIGURATION_FILENAME } from '../prompt-templates.mjs';
+import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
+import { UI_PREFERENCES_FILENAME } from '../ui-preferences.mjs';
+
+const execFileAsync = promisify(execFile);
+
+async function createTempDir(t, prefix = 'matt-plugin-test-') {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function exists(targetPath) {
+  try {
+    await access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function listAllPaths(rootDir, currentDir = rootDir, acc = []) {
+  const entries = await readdir(currentDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(currentDir, entry.name);
+    const relative = path.relative(rootDir, fullPath).split(path.sep).join('/');
+    acc.push({ relative, name: entry.name, isDir: entry.isDirectory() });
+    if (entry.isDirectory()) {
+      await listAllPaths(rootDir, fullPath, acc);
+    }
+  }
+  return acc;
+}
+
+async function createScratchWorkspace(t, feature = 'plugin-smoke') {
+  const root = await createTempDir(t, 'matt-plugin-ws-');
+  const featureDir = path.join(root, '.scratch', feature);
+  await mkdir(path.join(featureDir, 'issues'), { recursive: true });
+  await writeFile(
+    path.join(featureDir, 'spec.md'),
+    `# ${feature}\n\nStatus: ready-for-agent\n\nSmoke spec for built plugin.\n`,
+    'utf8',
+  );
+  await writeFile(
+    path.join(featureDir, 'issues', '01-smoke.md'),
+    `# 01: Smoke task\n\nType: task\nStatus: ready-for-agent\nBlocked by: —\n\nTask body.\n`,
+    'utf8',
+  );
+  return root;
+}
+
+async function runStdioSession({ command, args, cwd, env, requests }) {
+  const child = spawn(command, args, {
+    cwd,
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString('utf8');
+  });
+
+  const responses = new Map();
+  let buffer = '';
+  const waiters = new Map();
+
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk.toString('utf8');
+    let newlineIndex;
+    while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, newlineIndex).trim();
+      buffer = buffer.slice(newlineIndex + 1);
+      if (!line) continue;
+      const parsed = JSON.parse(line);
+      if (Object.hasOwn(parsed, 'id') && parsed.id !== null) {
+        responses.set(parsed.id, parsed);
+        const resolve = waiters.get(parsed.id);
+        if (resolve) {
+          waiters.delete(parsed.id);
+          resolve(parsed);
+        }
+      }
+    }
+  });
+
+  const send = (message) => {
+    const hasId = Object.hasOwn(message, 'id') && message.id !== null;
+    const promise = hasId
+      ? new Promise((resolve, reject) => {
+        if (responses.has(message.id)) {
+          resolve(responses.get(message.id));
+          return;
+        }
+        const timer = setTimeout(() => {
+          waiters.delete(message.id);
+          reject(new Error(`等待响应超时（id=${message.id}, method=${message.method}）；stderr=${stderr}`));
+        }, 10_000);
+        waiters.set(message.id, (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        });
+      })
+      : Promise.resolve(null);
+
+    child.stdin.write(`${JSON.stringify(message)}\n`, 'utf8');
+    return promise;
+  };
+
+  try {
+    const results = [];
+    for (const request of requests) {
+      results.push(await send(request));
+    }
+    return { results, stderr };
+  } finally {
+    child.stdin.end();
+    await new Promise((resolve) => {
+      const killTimer = setTimeout(() => {
+        child.kill();
+        resolve();
+      }, 3000);
+      child.once('exit', () => {
+        clearTimeout(killTimer);
+        resolve();
+      });
+    });
+  }
+}
+
+test('buildAntigravityPlugin outputs a clean, valid, self-contained plugin bundle without Copilot files or node_modules', async (t) => {
+  const tempRoot = await createTempDir(t, 'matt-plugin-build-');
+  const outDir = path.join(tempRoot, 'matt-panel');
+
+  const built = await buildAntigravityPlugin({ outDir });
+  assert.equal(built.outDir, outDir);
+  assert.ok(built.appHtmlBytes > 0 && built.appHtmlBytes < MAX_APP_HTML_BYTES);
+  assert.ok(built.runtimeModules.includes('mcp-server.mjs'));
+  assert.equal(built.runtimeModules.includes('server.mjs'), false);
+
+  const verified = await verifyBuiltPluginDirectory(outDir);
+  assert.equal(verified.manifest.name, 'matt-panel');
+  assert.equal(verified.manifest.displayName, 'Matt Panel');
+  assert.equal(verified.manifest.logo, 'assets/logo.svg');
+  assert.equal(verified.manifest.suggestedPrompts.length, 3);
+
+  const rulesText = await readFile(path.join(outDir, 'rules', 'AGENTS.md'), 'utf8');
+  assert.equal(rulesText.startsWith('---'), false, '插件 rules/AGENTS.md 不应包含 YAML frontmatter');
+  assert.match(rulesText, /matt-panel_matt/);
+  assert.match(rulesText, /open_panel/);
+  assert.match(rulesText, /root/);
+
+  const readmeText = await readFile(path.join(outDir, 'README.md'), 'utf8');
+  assert.match(readmeText, /MATT_PANEL_DATA_DIR/);
+  assert.match(readmeText, /MATT_PANEL_APP_HTML/);
+  assert.match(readmeText, /sync:plugin/);
+  assert.match(readmeText, /mcp_config\.json/);
+
+  const allEntries = await listAllPaths(outDir);
+  const forbiddenSet = new Set(FORBIDDEN_PLUGIN_FILES);
+  assert.equal(allEntries.some((entry) => entry.relative.split('/').includes('node_modules')), false);
+  assert.equal(allEntries.some((entry) => entry.relative.split('/').includes('tests')), false);
+  assert.equal(allEntries.some((entry) => entry.relative === 'skills' || entry.relative.startsWith('skills/')), false);
+  assert.equal(allEntries.some((entry) => !entry.isDir && entry.name.toUpperCase() === 'SKILL.MD'), false);
+  assert.equal(allEntries.some((entry) => !entry.isDir && forbiddenSet.has(entry.name)), false);
+
+  assert.equal(await exists(path.join(outDir, 'server', 'prompt-templates.defaults.json')), true);
+  assert.equal(await exists(path.join(outDir, 'server', 'skills', 'index.json')), true);
+  assert.equal(await exists(path.join(outDir, 'server', 'skills', 'zh', 'implement.md')), true);
+  assert.equal(await exists(path.join(outDir, 'server', 'skills', 'en', 'implement.md')), true);
+});
+
+test('built plugin starts standalone outside the repository and passes MCP initialize, tools/list, resources/read, and data isolation', async (t) => {
+  const tempRoot = await createTempDir(t, 'matt-plugin-standalone-');
+  const pluginDir = path.join(tempRoot, 'matt-panel');
+  const dataDir = path.join(tempRoot, 'plugin-data');
+  const emptyCwd = path.join(tempRoot, 'empty-cwd');
+  await mkdir(dataDir, { recursive: true });
+  await mkdir(emptyCwd, { recursive: true });
+
+  await buildAntigravityPlugin({ outDir: pluginDir });
+  const workspaceRoot = await createScratchWorkspace(t, 'standalone-e2e');
+
+  const mcpConfig = JSON.parse(await readFile(path.join(pluginDir, 'mcp_config.json'), 'utf8'));
+  const serverSpec = mcpConfig.mcpServers.matt;
+  const expandedArgs = serverSpec.args.map((arg) => arg
+    .replaceAll('${PLUGIN_ROOT}', pluginDir)
+    .replaceAll('${PLUGIN_DATA}', dataDir));
+
+  const { results } = await runStdioSession({
+    command: process.execPath,
+    args: expandedArgs,
+    cwd: emptyCwd,
+    env: { ...process.env, [DATA_DIRECTORY_ENV_VAR]: '', [APP_HTML_ENV_VAR]: '' },
+    requests: [
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: {} },
+      },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 3, method: 'resources/list' },
+      { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: APP_RESOURCE_URI } },
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'open_panel', arguments: { root: workspaceRoot } } },
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'issue_list', arguments: { root: workspaceRoot } } },
+      { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'panel_list_skills', arguments: {} } },
+      { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'panel_get_prompt_templates', arguments: {} } },
+      {
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: { name: 'panel_save_ui_preferences', arguments: { theme: 'dark', baseFontSize: 15 } },
+      },
+    ],
+  });
+
+  const [initRes, , listRes, resListRes, resReadRes, openRes, issueListRes, skillsRes, templatesRes, prefsRes] = results;
+
+  assert.deepEqual(initRes.result.capabilities, { tools: {}, resources: {} });
+
+  const allTools = listRes.result.tools;
+  const modelTools = allTools.filter((tool) => !tool._meta?.ui?.visibility?.includes('app'));
+  const appTools = allTools.filter((tool) => tool._meta?.ui?.visibility?.includes('app'));
+  assert.deepEqual(
+    modelTools.map((tool) => tool.name),
+    ['issue_create', 'issue_get', 'issue_list', 'issue_patch', 'open_panel'],
+  );
+  assert.ok(appTools.length >= 15);
+  const openPanelTool = modelTools.find((tool) => tool.name === 'open_panel');
+  assert.equal(openPanelTool._meta.ui.resourceUri, APP_RESOURCE_URI);
+  assert.deepEqual(
+    openPanelTool._meta['com.google.antigravity/ui'].entrypoints,
+    [
+      { type: 'aux_pane', title: 'Matt Panel' },
+      { type: 'global', title: 'Matt Panel' },
+    ],
+  );
+
+  assert.equal(resListRes.result.resources.length, 1);
+  assert.equal(resListRes.result.resources[0].uri, APP_RESOURCE_URI);
+
+  const htmlContent = resReadRes.result.contents[0];
+  assert.equal(htmlContent.mimeType, APP_RESOURCE_MIME_TYPE);
+  assert.ok(htmlContent._meta?.ui?.permissions?.clipboardWrite);
+  assert.equal(htmlContent.text.includes('单文件前端尚未构建'), false, '应加载真实构建的单文件 HTML 而非占位页');
+
+  assert.equal(openRes.result.isError, false);
+  assert.equal(openRes.result.structuredContent.status, 'ready');
+  assert.equal(openRes.result.structuredContent.counts.parents, 1);
+  assert.equal(openRes.result.structuredContent.counts.tickets, 1);
+
+  const issuePayload = JSON.parse(issueListRes.result.content[0].text);
+  assert.equal(issuePayload.status, 'saved');
+  assert.equal(issuePayload.data.items.length, 2);
+
+  assert.equal(skillsRes.result.isError, false);
+  assert.ok(skillsRes.result.structuredContent.skills.length > 0);
+
+  assert.equal(templatesRes.result.isError, false);
+  assert.ok(templatesRes.result.structuredContent.items.length > 0);
+  assert.equal(
+    path.resolve(templatesRes.result.structuredContent.filePath),
+    path.resolve(dataDir, PROMPT_CONFIGURATION_FILENAME),
+  );
+
+  assert.equal(prefsRes.result.isError, false);
+  assert.equal(prefsRes.result.structuredContent.theme, 'dark');
+  assert.equal(prefsRes.result.structuredContent.baseFontSize, 15);
+
+  // Persistent files must live ONLY inside dataDir, never inside pluginDir or pluginDir/server
+  assert.equal(await exists(path.join(dataDir, RECENT_WORKSPACES_FILENAME)), true);
+  assert.equal(await exists(path.join(dataDir, UI_PREFERENCES_FILENAME)), true);
+  assert.equal(await exists(path.join(pluginDir, RECENT_WORKSPACES_FILENAME)), false);
+  assert.equal(await exists(path.join(pluginDir, UI_PREFERENCES_FILENAME)), false);
+  assert.equal(await exists(path.join(pluginDir, 'server', RECENT_WORKSPACES_FILENAME)), false);
+  assert.equal(await exists(path.join(pluginDir, 'server', UI_PREFERENCES_FILENAME)), false);
+
+  // Launching without --app-html must still auto-discover ../app.html inside the plugin bundle,
+  // while MATT_PANEL_APP_HTML & MATT_PANEL_DATA_DIR env vars override defaults cleanly.
+  const overrideHtmlPath = path.join(tempRoot, 'hot-reload.html');
+  const overrideDataDir = path.join(tempRoot, 'override-data');
+  await mkdir(overrideDataDir, { recursive: true });
+  await writeFile(overrideHtmlPath, '<!DOCTYPE html><html><body>hot-reload-marker</body></html>', 'utf8');
+
+  const withoutAppHtml = await runStdioSession({
+    command: process.execPath,
+    args: [path.join(pluginDir, 'server', 'mcp-server.mjs'), '--plugin-ui', '--data-dir', dataDir],
+    cwd: emptyCwd,
+    env: { ...process.env, [DATA_DIRECTORY_ENV_VAR]: '', [APP_HTML_ENV_VAR]: '' },
+    requests: [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } },
+      { jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: APP_RESOURCE_URI } },
+    ],
+  });
+  assert.equal(withoutAppHtml.results[1].result.contents[0].text.includes('单文件前端尚未构建'), false);
+
+  const withEnvOverride = await runStdioSession({
+    command: process.execPath,
+    args: expandedArgs,
+    cwd: emptyCwd,
+    env: {
+      ...process.env,
+      [APP_HTML_ENV_VAR]: overrideHtmlPath,
+      [DATA_DIRECTORY_ENV_VAR]: overrideDataDir,
+    },
+    requests: [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {} } },
+      { jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: APP_RESOURCE_URI } },
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'panel_save_ui_preferences', arguments: { theme: 'light' } },
+      },
+    ],
+  });
+  assert.match(withEnvOverride.results[1].result.contents[0].text, /hot-reload-marker/);
+  assert.equal(await exists(path.join(overrideDataDir, UI_PREFERENCES_FILENAME)), true);
+});
+
+test('syncAntigravityPlugin cleanly mirrors to temp target, removes stale files, and preserves repo source and existing plugin data', async (t) => {
+  const tempRoot = await createTempDir(t, 'matt-plugin-sync-');
+  const buildDir = path.join(tempRoot, 'dist-plugin');
+  const targetDir = path.join(tempRoot, 'installed-plugin');
+  const dataDir = path.join(tempRoot, 'plugin-data');
+  await mkdir(path.join(targetDir, 'skills', 'legacy'), { recursive: true });
+  await mkdir(path.join(targetDir, 'server'), { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+
+  await writeFile(path.join(targetDir, 'stale-obsolete.txt'), 'remove me', 'utf8');
+  await writeFile(path.join(targetDir, 'skills', 'legacy', 'SKILL.md'), '# stale skill', 'utf8');
+  await writeFile(path.join(targetDir, 'server', 'obsolete-helper.mjs'), 'export {};', 'utf8');
+
+  const promptData = JSON.stringify({ templateSetVersion: 1, overrides: { setupRun: 'keep me' } }, null, 2);
+  const recentData = JSON.stringify({ recentWorkspaces: ['D:\\example\\repo'] }, null, 2);
+  const prefsData = JSON.stringify({ theme: 'dark', baseFontSize: 16 }, null, 2);
+  await writeFile(path.join(dataDir, PROMPT_CONFIGURATION_FILENAME), promptData, 'utf8');
+  await writeFile(path.join(dataDir, RECENT_WORKSPACES_FILENAME), recentData, 'utf8');
+  await writeFile(path.join(dataDir, UI_PREFERENCES_FILENAME), prefsData, 'utf8');
+
+  const sourceBefore = (await listAllPaths(EXTENSION_SOURCE_DIR)).map((entry) => entry.relative).sort();
+  const pluginSrcBefore = (await listAllPaths(DEFAULT_PLUGIN_SOURCE_DIR)).map((entry) => entry.relative).sort();
+
+  const { stdout } = await execFileAsync(process.execPath, [
+    path.join(REPO_ROOT, 'scripts', 'sync-antigravity-plugin.mjs'),
+    '--out',
+    buildDir,
+    '--target',
+    targetDir,
+  ], { cwd: REPO_ROOT });
+
+  assert.match(stdout, /Synced Antigravity plugin "matt-panel"/);
+  assert.equal(await exists(path.join(targetDir, 'stale-obsolete.txt')), false);
+  assert.equal(await exists(path.join(targetDir, 'skills')), false);
+  assert.equal(await exists(path.join(targetDir, 'server', 'obsolete-helper.mjs')), false);
+
+  const verifiedTarget = await verifyBuiltPluginDirectory(targetDir);
+  assert.equal(verifiedTarget.manifest.name, 'matt-panel');
+
+  // Repository source directories remain completely unchanged
+  const sourceAfter = (await listAllPaths(EXTENSION_SOURCE_DIR)).map((entry) => entry.relative).sort();
+  const pluginSrcAfter = (await listAllPaths(DEFAULT_PLUGIN_SOURCE_DIR)).map((entry) => entry.relative).sort();
+  assert.deepEqual(sourceAfter, sourceBefore);
+  assert.deepEqual(pluginSrcAfter, pluginSrcBefore);
+
+  // Existing plugin data files remain byte-for-byte intact
+  assert.equal(await readFile(path.join(dataDir, PROMPT_CONFIGURATION_FILENAME), 'utf8'), promptData);
+  assert.equal(await readFile(path.join(dataDir, RECENT_WORKSPACES_FILENAME), 'utf8'), recentData);
+  assert.equal(await readFile(path.join(dataDir, UI_PREFERENCES_FILENAME), 'utf8'), prefsData);
+});
+
+test('buildAntigravityPlugin and syncAntigravityPlugin reject unsafe target or nested source directories', async (t) => {
+  const tempRoot = await createTempDir(t, 'matt-plugin-unsafe-');
+  const buildDir = path.join(tempRoot, 'dist-plugin');
+
+  await assert.rejects(
+    () => buildAntigravityPlugin({ outDir: path.join(DEFAULT_PLUGIN_SOURCE_DIR, 'nested') }),
+    /不能与源码目录重叠或嵌套/,
+  );
+  await assert.rejects(
+    () => buildAntigravityPlugin({ outDir: path.join(EXTENSION_SOURCE_DIR, 'nested') }),
+    /不能与源码目录重叠或嵌套/,
+  );
+  await assert.rejects(
+    () => syncAntigravityPlugin({ targetDir: REPO_ROOT, outDir: buildDir }),
+    /拒绝同步到受保护目录/,
+  );
+  await assert.rejects(
+    () => syncAntigravityPlugin({ targetDir: EXTENSION_SOURCE_DIR, outDir: buildDir }),
+    /拒绝同步到受保护目录/,
+  );
+  await assert.rejects(
+    () => syncAntigravityPlugin({ targetDir: path.join(DEFAULT_PLUGIN_SOURCE_DIR, 'assets'), outDir: buildDir }),
+    /拒绝同步到受保护目录或其子目录/,
+  );
+  await assert.rejects(
+    () => syncAntigravityPlugin({ targetDir: path.join(EXTENSION_SOURCE_DIR, 'tmp'), outDir: buildDir }),
+    /拒绝同步到受保护目录或其子目录/,
+  );
+  await assert.rejects(
+    () => syncAntigravityPlugin({ targetDir: path.join(os.homedir(), '.gemini', 'config', 'plugins'), outDir: buildDir }),
+    /拒绝同步到受保护目录/,
+  );
+  await assert.rejects(
+    () => syncAntigravityPlugin({ targetDir: path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'matt-panel'), outDir: buildDir }),
+    /不能位于插件持久化数据目录内/,
+  );
+});

@@ -10,12 +10,13 @@ import { validateWorkspaceRoot } from './workspace.mjs';
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 
 const USAGE = [
-  '用法：launch-server.cmd [工作区根目录] [--root 目录] [--port 端口] [--no-open]',
+  '用法：launch-server.cmd [工作区根目录] [--root 目录] [--port 端口] [--data-dir 目录] [--no-open]',
   '',
-  '  工作区根目录   本地工作区目录；省略时默认尝试本扩展所在仓库，无法识别时仍会启动并在页面中手动选择。',
-  '  --root 目录    同上，供需要显式指明时使用。',
-  '  --port 端口    指定监听端口（0-65535 的整数；0 或省略时使用随机端口），也支持 --port=端口。',
-  '  --no-open      只起服务并打印地址，不自动打开浏览器。',
+  '  工作区根目录      本地工作区目录；省略时默认尝试本扩展所在仓库，无法识别时仍会启动并在页面中手动选择。',
+  '  --root 目录       同上，供需要显式指明时使用。',
+  '  --port 端口       指定监听端口（0-65535 的整数；0 或省略时使用随机端口），也支持 --port=端口。',
+  '  --data-dir 目录   指定持久化数据目录（提示词覆盖、最近工作区与界面偏好），也支持 --data-dir=目录。',
+  '  --no-open         只起服务并打印地址，不自动打开浏览器。',
 ].join('\n');
 
 function fail(message) {
@@ -35,7 +36,7 @@ function parsePortValue(raw) {
 }
 
 function parseArguments(argv) {
-  const options = { root: '', open: true, port: 0, portSpecified: false };
+  const options = { root: '', dataDirectory: '', open: true, port: 0, portSpecified: false };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === '--no-open') options.open = false;
@@ -48,6 +49,17 @@ function parseArguments(argv) {
       if (options.root) fail('只接受一个工作区根目录。');
       options.root = value;
       index += 1;
+    } else if (argument === '--data-dir') {
+      const value = argv[index + 1];
+      if (!value || !value.trim() || value.startsWith('-')) fail('--data-dir 后面必须紧跟一个目录。');
+      if (options.dataDirectory) fail('只接受一个 --data-dir 参数。');
+      options.dataDirectory = value.trim();
+      index += 1;
+    } else if (argument.startsWith('--data-dir=')) {
+      const value = argument.slice('--data-dir='.length).trim();
+      if (!value) fail('--data-dir= 后面必须紧跟一个目录。');
+      if (options.dataDirectory) fail('只接受一个 --data-dir 参数。');
+      options.dataDirectory = value;
     } else if (argument === '--port') {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('-')) fail('--port 后面必须紧跟 0 到 65535 之间的整数端口。');
@@ -94,7 +106,10 @@ const candidateRoot = explicitRoot ?? path.resolve(path.join(extensionDirectory,
 
 let panel;
 try {
-  panel = await createPanelServer({ port: options.port });
+  panel = await createPanelServer({
+    port: options.port,
+    ...(options.dataDirectory ? { dataDirectory: path.resolve(options.dataDirectory) } : {}),
+  });
 } catch (error) {
   if (error?.code === 'EADDRINUSE') {
     fail(`端口 ${options.port} 已被占用，请更换 --port 参数或省略 --port 使用随机端口。`);

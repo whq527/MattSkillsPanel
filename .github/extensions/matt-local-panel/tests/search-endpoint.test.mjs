@@ -263,6 +263,7 @@ test('every browser module the panel serves is importable and exports what clien
   const panel = await createPanel(t);
   const origin = new URL(panel.url).origin;
   const modules = [
+    'http-entry.mjs', 'panel-host.mjs', 'http-host-adapter.mjs',
     'client.js', 'actions.mjs', 'action-templates.mjs', 'prompts.mjs', 'prompt-overrides.mjs',
     'refresh-change.mjs', 'card-filter.mjs', 'group-order.mjs', 'card-search.mjs',
     'card-search-state.mjs', 'card-search-debounce.mjs', 'card-search-keyboard.mjs',

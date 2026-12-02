@@ -195,8 +195,13 @@ test('server persists /api/select-root history across restarts on different port
 
 test('client.js uses server recent-workspaces API instead of localStorage', async () => {
   const clientPath = path.resolve(import.meta.dirname, '..', 'client.js');
-  const source = await readFile(clientPath, 'utf8');
-  assert.equal(source.includes('matt-local-panel.recent-roots'), false);
-  assert.equal(source.includes('/api/recent-workspaces'), true);
-  assert.equal(source.includes('/api/recent-workspaces/remove'), true);
+  const httpAdapterPath = path.resolve(import.meta.dirname, '..', 'http-host-adapter.mjs');
+  const clientSource = await readFile(clientPath, 'utf8');
+  const httpAdapterSource = await readFile(httpAdapterPath, 'utf8');
+  assert.equal(clientSource.includes('matt-local-panel.recent-roots'), false);
+  assert.equal(httpAdapterSource.includes('matt-local-panel.recent-roots'), false);
+  assert.equal(clientSource.includes('listRecentWorkspaces'), true);
+  assert.equal(clientSource.includes('removeRecentWorkspace'), true);
+  assert.equal(httpAdapterSource.includes('/api/recent-workspaces'), true);
+  assert.equal(httpAdapterSource.includes('/api/recent-workspaces/remove'), true);
 });

@@ -1,14 +1,14 @@
 :root {
   color-scheme: light dark;
-  --page: #DFD5C0;
-  --surface: #FCF9F0;
-  --surface-muted: #EFE7D6;
+  --page: var(--color-background-secondary, #DFD5C0);
+  --surface: var(--color-background-primary, #FCF9F0);
+  --surface-muted: var(--color-background-tertiary, #EFE7D6);
   --paper-deep: #E5DAC4;
-  --ink: #221D15;
-  --muted: #6F6252;
+  --ink: var(--color-text-primary, #221D15);
+  --muted: var(--color-text-secondary, #6F6252);
   --frame: #3A2C14;
-  --line: #B6A587;
-  --line-strong: #7A6B57;
+  --line: var(--color-border-primary, #B6A587);
+  --line-strong: var(--color-border-secondary, #7A6B57);
   --shadow: #241A0C;
   --on-accent: #FFFDF6;
   --accent: #15803D;
@@ -37,7 +37,7 @@
   --hit-soft: #FDE3D0;
   --hit-line: #F3A574;
   --bug: #A3231A;
-  --focus-ring: #15803D;
+  --focus-ring: var(--color-ring-primary, #15803D);
   /* 滚动条：#09 把列表与预览两条滚动链统一到同一套轨道/滑块，暗色各自覆盖一次；
      轨道内描边留给 #10 的命中刻度当对齐参考，本票不画任何标记。 */
   --scrollbar-track: #E4DAC6;
@@ -58,7 +58,7 @@
   --shadow-pop: 4px 4px 0 var(--shadow);
   --shadow-dialog: 8px 8px 0 var(--shadow);
   --ease: 120ms steps(2, end);
-  font: var(--base-font-size)/1.6 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  font: var(--base-font-size)/1.6 var(--font-sans, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif);
   color: var(--ink);
   background: var(--page);
   -webkit-font-smoothing: antialiased;
@@ -1700,15 +1700,15 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --page: #1E1D1A;
-  --surface: #2A2723;
-  --surface-muted: #332F29;
+  --page: var(--color-background-secondary, #1E1D1A);
+  --surface: var(--color-background-primary, #2A2723);
+  --surface-muted: var(--color-background-tertiary, #332F29);
   --paper-deep: #3A352E;
-  --ink: #F2EBDD;
-  --muted: #BFB49E;
+  --ink: var(--color-text-primary, #F2EBDD);
+  --muted: var(--color-text-secondary, #BFB49E);
   --frame: #0E0C09;
-  --line: #5A5246;
-  --line-strong: #8A7F6C;
+  --line: var(--color-border-primary, #5A5246);
+  --line-strong: var(--color-border-secondary, #8A7F6C);
   --shadow: #000000;
   --on-accent: #161411;
   --accent: #6CC48A;
@@ -1734,7 +1734,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   /* 深色纸面上浅灰悬停几乎看不出变化：换成偏青蓝的饱和底配亮青绿文字，对比度 8.5:1。 */
   --hover-bg: #1F3A46;
   --hover-ink: #9BE8D8;
-  --focus-ring: #6CC48A;
+  --focus-ring: var(--color-ring-primary, #6CC48A);
   --scrollbar-track: #1A1815;
   --scrollbar-rail-edge: #4A4338;
   --scrollbar-thumb: #6C6353;
@@ -1763,15 +1763,15 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --page: #1E1D1A;
-    --surface: #2A2723;
-    --surface-muted: #332F29;
+    --page: var(--color-background-secondary, #1E1D1A);
+    --surface: var(--color-background-primary, #2A2723);
+    --surface-muted: var(--color-background-tertiary, #332F29);
     --paper-deep: #3A352E;
-    --ink: #F2EBDD;
-    --muted: #BFB49E;
+    --ink: var(--color-text-primary, #F2EBDD);
+    --muted: var(--color-text-secondary, #BFB49E);
     --frame: #0E0C09;
-    --line: #5A5246;
-    --line-strong: #8A7F6C;
+    --line: var(--color-border-primary, #5A5246);
+    --line-strong: var(--color-border-secondary, #8A7F6C);
     --shadow: #000000;
     --on-accent: #161411;
     --accent: #6CC48A;
@@ -1797,7 +1797,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
     /* 深色纸面上浅灰悬停几乎看不出变化：换成偏青蓝的饱和底配亮青绿文字，对比度 8.5:1。 */
     --hover-bg: #1F3A46;
     --hover-ink: #9BE8D8;
-    --focus-ring: #6CC48A;
+    --focus-ring: var(--color-ring-primary, #6CC48A);
     --scrollbar-track: #1A1815;
     --scrollbar-rail-edge: #4A4338;
     --scrollbar-thumb: #6C6353;
