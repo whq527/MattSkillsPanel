@@ -15,11 +15,25 @@ if errorlevel 1 (
   goto :finish
 )
 
-if not exist "%~dp0node_modules\esbuild" (
-  echo [错误] 缺少构建依赖（node_modules\esbuild）。
-  echo 请先在仓库根目录执行 npm install 后重试。
-  set "EXIT_CODE=1"
-  goto :finish
+set "NEED_INSTALL=0"
+if not exist "%~dp0node_modules\esbuild" set "NEED_INSTALL=1"
+if not exist "%~dp0node_modules\@modelcontextprotocol\ext-apps" set "NEED_INSTALL=1"
+
+if "%NEED_INSTALL%"=="1" (
+  echo [提示] 缺少构建依赖，正在自动执行 npm install ...
+  where npm >nul 2>nul
+  if errorlevel 1 (
+    echo [错误] 未检测到 npm，请先安装 Node.js / npm 后重试。
+    set "EXIT_CODE=1"
+    goto :finish
+  )
+  call npm install
+  if errorlevel 1 (
+    echo [错误] 依赖安装失败，请检查网络或 npm 配置后重试。
+    set "EXIT_CODE=1"
+    goto :finish
+  )
+  echo.
 )
 
 echo 正在打包并同步到本机 Antigravity 插件目录...
