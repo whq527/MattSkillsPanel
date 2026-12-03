@@ -594,6 +594,8 @@ async function createIssue(root, args, now = () => new Date()) {
         if (failure) return receipt('rejected', failure.message, failure.data);
       }
       const markdown = createMarkdown({ kind, title, status, blockedBy, body: args.body, updated });
+      const parsed = await parseRecord(root, { feature, kind, relativePath, markdown });
+      if (parsed.recognition === '格式冲突') return receipt('rejected', '文件存在格式冲突，未执行写入。', { findings: parsed.findings });
       const writeFailure = await writeTargetFile(absolutePath, relativePath, markdown);
       if (writeFailure) return writeFailure;
       const written = readDocument(await readSafeBuffer(root, relativePath));
@@ -630,6 +632,7 @@ async function createIssue(root, args, now = () => new Date()) {
     const parsed = await parseRecord(root, {
       feature, kind: 'ticket', relativePath, markdown, number, entries, parentKindHint: parentKindForType(ticketType),
     });
+    if (parsed.recognition === '格式冲突') return receipt('rejected', '文件存在格式冲突，未执行写入。', { findings: parsed.findings });
     if (parsed.parentKind === null && parsed.typeIssue) {
       return receipt('rejected', '票据类型无法写入父级，未创建文件。', { typeIssue: parsed.typeIssue, findings: parsed.findings });
     }

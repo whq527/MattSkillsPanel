@@ -1368,3 +1368,34 @@ test('standalone MCP stdio server uses its configured root and keeps stdout prot
   assert.match(await readFile(path.join(root, '.scratch', 'mcp', 'issues', '01-via-mcp.md'), 'utf8'), /Via MCP/);
   assert.equal(stderr, '');
 });
+
+test('issue_create rejects body content that introduces format conflicts without writing files', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+
+  const ticketResult = await call(tools, 'create', {
+    feature: 'conflict-create',
+    kind: 'ticket',
+    ticketType: 'task',
+    title: 'Duplicate label in body',
+    status: 'needs-triage',
+    labels: ['enhancement'],
+    body: '**Label:** enhancement\n\nBody.\n',
+  }, root);
+  assert.equal(ticketResult.status, 'rejected', JSON.stringify(ticketResult));
+  assert.match(ticketResult.message, /格式冲突/);
+  assert.ok(ticketResult.data.findings.some((finding) => /Label/.test(finding)));
+  assert.deepEqual(await fileNames(path.join(root, '.scratch', 'conflict-create', 'issues')), []);
+
+  const specResult = await call(tools, 'create', {
+    feature: 'conflict-create',
+    kind: 'spec',
+    title: 'Duplicate status in body',
+    status: 'needs-triage',
+    body: '**Status:** open\n\nSpec body.\n',
+  }, root);
+  assert.equal(specResult.status, 'rejected', JSON.stringify(specResult));
+  assert.match(specResult.message, /格式冲突/);
+  assert.ok(specResult.data.findings.some((finding) => /Status/.test(finding)));
+  assert.deepEqual(await fileNames(path.join(root, '.scratch', 'conflict-create')), ['issues']);
+});
