@@ -96,10 +96,17 @@ function ownershipUnconfirmed(item) {
   return item.kind === 'ticket' && (item.ownershipConfirmed === false || item.parentKind === null);
 }
 
-function triageValues(item) {
+// 提示词里的票链接用绝对路径（正斜杠）；拿不到工作区根时退回相对路径。
+function absoluteUrl(item, root) {
+  const relative = item.relativePath || '';
+  if (!relative || typeof root !== 'string' || !root.trim()) return relative;
+  return `${root.trim().replace(/\\/g, '/').replace(/\/+$/, '')}/${relative}`;
+}
+
+function triageValues(item, root) {
   const findings = (item.findings || []).filter((finding) => typeof finding === 'string' && finding.trim());
   return {
-    url: item.relativePath || '',
+    url: absoluteUrl(item, root),
     findings: findings.length ? findings.map((finding) => `- ${finding}`).join('\n') : '- （解析器没有给出额外线索）',
   };
 }
@@ -124,11 +131,11 @@ function containerActionKind(item) {
 }
 
 // mapInspect 的模板明确要求编号、标题与关联方式，属「模板明确要求时才提供的其他参数」。
-function containerValues(item, kind) {
+function containerValues(item, kind, root) {
   const total = item.progress?.total ?? 0;
   const done = item.progress?.done ?? 0;
   const values = {
-    url: item.relativePath || '',
+    url: absoluteUrl(item, root),
     total: String(total),
     closed: String(done),
   };
@@ -185,7 +192,7 @@ function describeActionText(kind, label, commandId, textId, values, configuratio
   };
 }
 
-export function buildActionPrompt(item, configuration) {
+export function buildActionPrompt(item, configuration, root = '') {
   if (!item || typeof item !== 'object') throw new TypeError('需要一个已解析的本地 Markdown 对象。');
   if (isUnreadable(item)) {
     return unavailable('这个文件当前无法读取；没有以缓存内容生成提示词。修复读取原因后再试。');
@@ -199,7 +206,7 @@ export function buildActionPrompt(item, configuration) {
       ACTION_LABELS.triage,
       TICKET_TEMPLATES.triage.template,
       TICKET_TEMPLATES.triage.template,
-      triageValues(item),
+      triageValues(item, root),
       configuration,
     );
   }
@@ -215,7 +222,7 @@ export function buildActionPrompt(item, configuration) {
       CONTAINER_LABELS[container.kind],
       template.template,
       template.template,
-      containerValues(item, container.kind),
+      containerValues(item, container.kind, root),
       configuration,
     );
   }
@@ -231,7 +238,7 @@ export function buildActionPrompt(item, configuration) {
     kind,
     ACTION_LABELS[kind],
     template.template,
-    { url: item.relativePath || '' },
+    { url: absoluteUrl(item, root) },
     configuration,
   );
 }

@@ -1197,7 +1197,7 @@ function createCardAction(item) {
   const row = makeElement('div', 'card-actions');
   let prepared;
   try {
-    prepared = buildActionPrompt(item, promptConfiguration);
+    prepared = buildActionPrompt(item, promptConfiguration, snapshot?.root);
   } catch (error) {
     prepared = { actionKind: null, label: null, text: undefined, unavailableReason: error.message };
   }
@@ -2343,7 +2343,7 @@ async function copyObjectAction(item) {
   let configNotice;
   try {
     configNotice = await refreshPromptConfiguration();
-    await copyPreparedPrompt(buildActionPrompt(item, promptConfiguration), item.title || '该对象', configNotice || '');
+    await copyPreparedPrompt(buildActionPrompt(item, promptConfiguration, snapshot?.root), item.title || '该对象', configNotice || '');
   } catch (error) {
     setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
   }

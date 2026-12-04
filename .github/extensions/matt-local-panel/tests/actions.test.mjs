@@ -89,6 +89,15 @@ test('a ready-for-agent implementation ticket gets the implement action with its
   assertFullyExpanded(result.text);
 });
 
+test('with a workspace root the ticket link is absolute and the prompt hints a session title', () => {
+  const result = generateActionPrompt(ticket(), defaultPromptConfiguration, 'D:\\git\\ai\\MattSkills\\');
+  const [first, second] = result.text.split('\n');
+  assert.equal(first, '/implement');
+  assert.equal(second, 'D:/git/ai/MattSkills/.scratch/demo/issues/20-example.md');
+  assert.match(result.text, /会话标题/);
+  assertFullyExpanded(result.text);
+});
+
 test('saved prompt overrides affect generated text without changing action selection', () => {
   const configuration = {
     ...defaultPromptConfiguration,

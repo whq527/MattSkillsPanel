@@ -379,7 +379,7 @@ export function previewPromptTemplate(id, text, configuration) {
   );
   const sampleValues = {
     repo: 'C:\\example\\project',
-    url: '.scratch/example/issues/01-example.md',
+    url: 'C:/example/project/.scratch/example/issues/01-example.md',
     total: '3',
     closed: '1',
     n: '01',
