@@ -1,0 +1,15 @@
+{
+  "name": "matt-skills-workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:app": "node scripts/build-mcp-app.mjs",
+    "build:plugin": "node scripts/build-antigravity-plugin.mjs",
+    "sync:plugin": "node scripts/sync-antigravity-plugin.mjs",
+    "test:panel": "node --test .github/extensions/matt-local-panel/tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "esbuild": "^0.25.0"
+  }
+}

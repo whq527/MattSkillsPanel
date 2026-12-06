@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadSkillBody } from '../skills.mjs';
+import { splitTextByTerms as splitSearchSegments } from '../markdown-highlight.mjs';
+
+const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
+
+// 只实现 renderMarkdown 用到的那几个 DOM API：够核对结构与文本，不为测试引入浏览器引擎。
+class FakeElement {
+  constructor(tagName) {
+    this.tagName = tagName.toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.dataset = {};
+    this.className = '';
+    this.textContent = '';
+  }
+
+  appendChild(child) {
+    this.children.push(child);
+    return child;
+  }
+
+  append(...children) {
+    for (const child of children) this.appendChild(child);
+  }
+
+  replaceChildren(...children) {
+    this.children = [];
+    for (const child of children) this.appendChild(child);
+  }
+
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+    if (name.startsWith('data-')) {
+      this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = String(value);
+    }
+  }
+
+  get lastElementChild() {
+    return this.children.at(-1) ?? null;
+  }
+}
+
+globalThis.document = {
+  createElement: (tagName) => new FakeElement(tagName),
+  createTextNode: (text) => {
+    const node = new FakeElement('#text');
+    node.textContent = text;
+    return node;
+  },
+};
+
+const clientSource = await readFile(path.join(extensionDirectory, 'client.js'), 'utf8');
+const slice = (name, nextName) => clientSource.slice(
+  clientSource.indexOf(`function ${name}`),
+  clientSource.indexOf(`function ${nextName}`),
+);
+// client.js 是给浏览器用的脚本，不能直接 import；只抽取渲染用到的函数来验证行为。
+// 行内文本的切分来自独立模块，这里以同名参数注入，避免把整个模块图拖进测试。
+const { renderMarkdown } = new Function(
+  'splitSearchSegments',
+  `${slice('makeElement', 'promptTemplateIsDirty')}\n`
+  + `${slice('appendTokenText', 'renderInline')}\n`
+  + `${slice('renderInline', 'renderPreviewSearchHighlight')}\n`
+  + 'return { renderMarkdown };',
+)(splitSearchSegments);
+
+function render(markdown, headings = null) {
+  const host = new FakeElement('div');
+  renderMarkdown(host, markdown, headings);
+  return host;
+}
+
+function collect(node, predicate, found = []) {
+  if (predicate(node)) found.push(node);
+  for (const child of node.children ?? []) collect(child, predicate, found);
+  return found;
+}
+
+function text(node) {
+  return node.textContent + (node.children ?? []).map((child) => text(child)).join('');
+}
+
+test('renders every bundled skill body with anchors matching the served headings', async () => {
+  const catalog = JSON.parse(await readFile(path.join(extensionDirectory, 'skills', 'index.json'), 'utf8'));
+  assert.equal(catalog.skills.length, 27);
+
+  for (const { name } of catalog.skills) {
+    for (const lang of ['zh', 'en']) {
+      const detail = await loadSkillBody(extensionDirectory, name, lang);
+      const host = render(detail.body, detail.headings);
+
+      assert.ok(host.children.length > 0, `${name}/${lang} 渲染出内容`);
+      const anchors = collect(host, (node) => typeof node.dataset?.skillHeading === 'string')
+        .map((node) => node.dataset.skillHeading);
+      assert.deepEqual(anchors, detail.headings.map((heading) => heading.id),
+        `${name}/${lang} 每个章节标题都带上了服务端派生的锚点`);
+
+      const headingNodes = collect(host, (node) => /^H[1-6]$/.test(node.tagName));
+      assert.equal(headingNodes.length, detail.headings.length,
+        `${name}/${lang} 标题层级数量与章节一致`);
+      for (const [index, node] of headingNodes.entries()) {
+        const heading = detail.headings[index];
+        assert.equal(Number(node.tagName.slice(1)), heading.level, `${name}/${lang} 第 ${index + 1} 个标题层级`);
+        assert.equal(node.id, heading.id);
+      }
+    }
+  }
+});
+
+test('keeps raw HTML inert and preserves list and code structure', () => {
+  const markdown = [
+    '## Section',
+    '',
+    'Text with <script>alert(1)</script> and <img src=x onerror=alert(1)> inline.',
+    '',
+    '1. first',
+    '   - nested a',
+    '   - nested b',
+    '2. second',
+    '',
+    '```js',
+    'const value = "<b>not markup</b>";',
+    '```',
+    '',
+    '| a | b |',
+    '| --- | --- |',
+    '| 1 | 2 |',
+  ].join('\n');
+
+  const host = render(markdown);
+
+  // 原始 HTML 只能作为文本出现，绝不会变成元素。
+  assert.equal(collect(host, (node) => node.tagName === 'SCRIPT').length, 0);
+  assert.equal(collect(host, (node) => node.tagName === 'IMG').length, 0);
+  assert.match(text(host), /<script>alert\(1\)<\/script>/, '原始 HTML 按字面文本呈现');
+
+  const ordered = collect(host, (node) => node.tagName === 'OL');
+  assert.equal(ordered.length, 1);
+  assert.equal(ordered[0].children.length, 2, '有序列表保留两项');
+  const nested = collect(ordered[0], (node) => node.tagName === 'UL');
+  assert.equal(nested.length, 1, '缩进项成为子列表');
+  assert.equal(nested[0].children.length, 2, '子列表保留两项');
+
+  const code = collect(host, (node) => node.tagName === 'CODE');
+  assert.ok(code.some((node) => text(node).includes('<b>not markup</b>')), '代码块内容按文本保留');
+  assert.equal(collect(host, (node) => node.tagName === 'TABLE').length, 1, '表格渲染为表格节点');
+});
+
+test('renders without anchors when no headings are supplied', () => {
+  const host = render('# Title\n\nBody\n');
+  assert.equal(collect(host, (node) => typeof node.dataset?.skillHeading === 'string').length, 0);
+  assert.equal(collect(host, (node) => node.tagName === 'H1').length, 1);
+});

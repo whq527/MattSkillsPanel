@@ -1,0 +1,3693 @@
+import { buildActionPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
+import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
+import { classifyRefreshChange } from './refresh-change.mjs';
+import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
+import {
+  applyBodySearchResult, applySnapshotStale, beginBodySearch, bodyHitHits, bodySearchBusy,
+  bodySearchSummary, createBodySearchState, searchControlsUsable, switchToAllResults,
+} from './card-search-state.mjs';
+import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.mjs';
+import { splitSearchTerms } from './card-search.mjs';
+import {
+  CARD_SORT_BY_OPTIONS, CARD_SORT_DIRECTION_OPTIONS, CARD_SORT_GROUP_KEYS, cardSortOf, sortNote, updateCardSort,
+} from './group-order.mjs';
+import { previewRetained, primarySearchHitId } from './card-search-keyboard.mjs';
+import { splitTextByTerms } from './markdown-highlight.mjs';
+import {
+  TICK_ANCHOR_RATIO, resolveScrollbarRail, scrollExtent, tickPlacement, tickRatioForOffset, tickSamples,
+} from './scrollbar-metrics.mjs';
+import { tickRailWidth } from './tick-rail-state.mjs';
+import {
+  buildDocReferencePrompt, createDocsViewState, docDirectory, docPreviewMarkdown, docsFilteredSummaryText,
+  docsSummaryText, filterDocGroups, findDocByPath, formatDocMtime, formatDocSize, resetDocsViewState,
+} from './docs-view-state.mjs';
+import { formatDocumentTitle } from './tab-instance.mjs';
+import {
+  FONT_SIZE_SPECS,
+  createHostSession,
+  createPreferenceCoordinator,
+} from './panel-host.mjs';
+import {
+  BACK_TO_PARENT_BUTTON_SIZE,
+  BACK_TO_PARENT_STACK_GAP,
+  computeBackToParentScrollTop,
+  computeJumpToLastChildScrollTop,
+  resolveBackToParentTarget,
+  resolveScrollBehavior,
+} from './back-to-parent.mjs';
+
+let host = null;
+let preferenceCoordinator = null;
+let hostDisposers = [];
+let workspaceLoadSeq = 0;
+
+const directoryActionsToggle = document.getElementById('directory-actions-toggle');
+const directoryOpenButton = document.getElementById('directory-open');
+const directoryName = document.getElementById('directory-name');
+const directoryMenuToggle = document.getElementById('directory-menu-toggle');
+const directoryMenu = document.getElementById('directory-menu');
+const recentWorkspacesMenu = document.getElementById('recent-workspaces-menu');
+const manualRootButton = document.getElementById('manual-root');
+const initializeButton = document.getElementById('initialize-project');
+const refreshButton = document.getElementById('refresh-workspace');
+const promptTemplatesButton = document.getElementById('prompt-templates');
+const skillsButton = document.getElementById('skills');
+const skillView = document.getElementById('skill-view');
+const skillList = document.getElementById('skill-list');
+const skillError = document.getElementById('skill-error');
+const closeSkillViewButton = document.getElementById('close-skill-view');
+const skillDetail = document.getElementById('skill-detail');
+const skillDetailHeading = document.getElementById('skill-detail-heading');
+const skillDetailCommand = document.getElementById('skill-detail-command');
+const skillDetailError = document.getElementById('skill-detail-error');
+const skillDetailToc = document.getElementById('skill-detail-toc');
+const skillDetailBody = document.getElementById('skill-detail-body');
+const skillDetailLang = document.getElementById('skill-detail-lang');
+const closeSkillDetailButton = document.getElementById('close-skill-detail');
+const panelSettingsButton = document.getElementById('panel-settings');
+const panelSettingsDialog = document.getElementById('panel-settings-dialog');
+const closePanelSettingsButton = document.getElementById('close-panel-settings');
+const closePanelSettingsBottomButton = document.getElementById('close-panel-settings-bottom');
+const resetPanelFontSizeButton = document.getElementById('reset-panel-font-size');
+const panelFontSizeInput = document.getElementById('panel-font-size');
+const panelFontSizeValue = document.getElementById('panel-font-size-value');
+const panelFontSizeError = document.getElementById('panel-font-size-error');
+const panelThemeOptions = document.getElementById('panel-theme-options');
+const requirementButton = document.getElementById('new-requirement');
+const bugButton = document.getElementById('new-bug');
+const handoffButton = document.getElementById('handoff');
+const fixateButton = document.getElementById('fixate');
+const checkupButton = document.getElementById('checkup');
+const entryChooser = document.getElementById('entry-chooser');
+const closeEntryChooserButton = document.getElementById('close-entry-chooser');
+const pathDialog = document.getElementById('path-dialog');
+const rootForm = document.getElementById('root-form');
+const rootInput = document.getElementById('root-path');
+const browseRootButton = document.getElementById('browse-root');
+const directoryBrowser = document.getElementById('directory-browser');
+const browserRecent = document.getElementById('browser-recent');
+const browserRoots = document.getElementById('browser-roots');
+const browserUpButton = document.getElementById('browser-up');
+const browserBreadcrumbs = document.getElementById('browser-breadcrumbs');
+const browserStatus = document.getElementById('browser-status');
+const browserList = document.getElementById('browser-list');
+const confirmButton = document.getElementById('confirm-root');
+const closePathDialogButton = document.getElementById('close-path-dialog');
+const cancelRootButton = document.getElementById('cancel-root');
+const notice = document.getElementById('notice');
+const workspaceView = document.getElementById('workspace-view');
+const snapshotStale = document.getElementById('snapshot-stale');
+const objectList = document.getElementById('object-list');
+// 宽版面把药丸与卡片收进同一个滚动容器；窄版面它不滚动，整页滚动照旧。
+const listScroll = document.querySelector('#workspace-view .list-scroll');
+// 刻度浮层挂在这两层上（滚动容器的上级），因此不会被滚走。
+const listPanel = listScroll?.closest('.list-panel') ?? listScroll;
+const childNavControls = document.getElementById('child-nav-controls');
+const backToParentButton = document.getElementById('back-to-parent');
+const jumpToLastChildButton = document.getElementById('jump-to-last-child');
+const listScrollTop = () => (listScroll ? listScroll.scrollTop : objectList.scrollTop);
+const setListScrollTop = (value) => {
+  if (listScroll) listScroll.scrollTop = value;
+  objectList.scrollTop = value;
+};
+const readErrors = document.getElementById('read-errors');
+const listSummary = document.getElementById('list-summary');
+const cardFilterControls = document.getElementById('card-filter-controls');
+const cardSearchInput = document.getElementById('card-search-input');
+const cardSearchModes = document.getElementById('card-search-modes');
+const cardSearchClear = document.getElementById('card-search-clear');
+const bodySearchStatusLine = document.getElementById('body-search-status');
+const bodySearchResult = document.getElementById('body-search-result');
+const bodySearchCounts = document.getElementById('body-search-counts');
+const bodySearchSwitchAll = document.getElementById('body-search-switch-all');
+const preview = document.getElementById('preview');
+const previewPanel = preview.closest('.preview-panel');
+const previewActions = document.getElementById('preview-actions');
+const columns = document.querySelector('#workspace-view .columns');
+const previewHeading = document.getElementById('preview-heading');
+const returnToListButton = document.getElementById('return-to-list');
+const promptTemplateView = document.getElementById('prompt-template-view');
+const promptTemplateList = document.getElementById('prompt-template-list');
+const promptTemplateName = document.getElementById('prompt-template-name');
+const promptTemplateImpact = document.getElementById('prompt-template-impact');
+const promptTemplateFilePath = document.getElementById('prompt-template-file-path');
+const promptTemplateEditor = document.getElementById('prompt-template-editor');
+const promptTemplatePreview = document.getElementById('prompt-template-preview');
+const promptTemplatePreviewError = document.getElementById('prompt-template-preview-error');
+const promptTemplatePreviewButton = document.getElementById('prompt-template-preview-button');
+const promptTemplateSaveButton = document.getElementById('prompt-template-save');
+const promptTemplateCancelButton = document.getElementById('prompt-template-cancel');
+
+const primaryTabs = document.getElementById('primary-tabs');
+const primaryTabButtons = [...primaryTabs.querySelectorAll('[data-primary-view]')];
+const docsView = document.getElementById('docs-view');
+const docsError = document.getElementById('docs-error');
+const docsColumns = document.getElementById('docs-columns');
+const docsSummary = document.getElementById('docs-summary');
+const docsFilterForm = document.getElementById('docs-filter');
+const docsFilterInput = document.getElementById('docs-filter-input');
+const docsFilterClear = document.getElementById('docs-filter-clear');
+const docsListScroll = document.getElementById('docs-list-scroll');
+const docsTree = document.getElementById('docs-tree');
+const docsPreview = document.getElementById('docs-preview');
+const docsPreviewHeading = document.getElementById('docs-preview-heading');
+const docsReturnButton = document.getElementById('docs-return-to-list');
+
+const FONT_SIZE_ELEMENTS = {
+  baseFontSize: { input: panelFontSizeInput, output: panelFontSizeValue },
+  cardTitleFontSize: {
+    input: document.getElementById('card-title-font-size'),
+    output: document.getElementById('card-title-font-size-value'),
+  },
+  cardLabelFontSize: {
+    input: document.getElementById('card-label-font-size'),
+    output: document.getElementById('card-label-font-size-value'),
+  },
+};
+const FONT_SIZE_PREFERENCES = FONT_SIZE_SPECS.map((spec) => ({
+  ...spec,
+  input: FONT_SIZE_ELEMENTS[spec.id].input,
+  output: FONT_SIZE_ELEMENTS[spec.id].output,
+}));
+let snapshot = null;
+let cardFilters = { status: 'unfinished', types: [], labels: [] };
+// 排序选择随刷新保留；重新打开面板、手动确认目录、切换工作区时回到默认（父票按更新倒序、子票按编号正序）。
+const DEFAULT_CARD_SORT = cardSortOf();
+let cardSort = cardSortOf();
+// 状态胶囊常驻；其余筛选（Type / Label）与排序默认折叠，排序在展开区中再独立折叠一层。
+let cardFilterSections = { extra: false, sort: false };
+// 检索词与模式随刷新保留，寿命与折叠状态一致；重新打开面板、手动确认目录、切换工作区时清空回到筛选。
+let cardSearch = { text: '', mode: 'filter' };
+// 正文检索的命中与在途请求序号；命中标记由 bodyHitHits 决定是否展示。
+let bodySearch = createBodySearchState();
+let promptConfiguration = null;
+let promptCatalog = [];
+let selectedPromptTemplate = null;
+let promptDraft = '';
+let promptBaseline = '';
+let previewedDraft = null;
+let promptPreviewRequest = 0;
+let promptEditorBusy = false;
+const collapsedParents = new Set();
+let selectedId = null;
+let selectedContentHash = null;
+let narrowPreviewOpen = false;
+let savedListScrollTop = 0;
+let savedWindowScrollY = 0;
+let previewRequest = 0;
+// 预览重画要拿上次读到的正文：高亮是「同一份正文的另一种呈现」，不重新读盘。
+let selectedPreviewMarkdown = null;
+let busy = false;
+let directoryMenuTrigger = null;
+let recentWorkspacesMenuOpen = false;
+let entryChooserOpen = false;
+const SKILL_DEFAULT_LANGUAGE = 'zh';
+let activeSkillDetail = null;
+let skillDetailTrigger = null;
+let skillListScrollTop = 0;
+let detailRequest = 0;
+// 一级视图：「任务」与「文档」各自的状态互不影响；切换只改可见性，不重置任何一侧。
+let primaryView = 'tasks';
+const docsState = createDocsViewState();
+let tasksViewScroll = { list: 0, preview: 0, window: 0 };
+let docsViewScroll = { preview: 0 };
+
+function isNarrowCanvas() {
+  return window.matchMedia('(max-width: 800px)').matches;
+}
+
+function updateResponsiveView() {
+  const showPreviewOnly = isNarrowCanvas() && narrowPreviewOpen;
+  columns.classList.toggle('preview-view', showPreviewOnly);
+  returnToListButton.hidden = !showPreviewOnly;
+  scheduleBackToParent();
+}
+
+function returnToList() {
+  narrowPreviewOpen = false;
+  updateResponsiveView();
+  const selectedButton = [...objectList.querySelectorAll('[data-object-id]')]
+    .find((button) => button.dataset.objectId === selectedId);
+  if (selectedButton && !selectedButton.closest('[hidden]')) selectedButton.focus({ preventScroll: true });
+  else objectList.focus({ preventScroll: true });
+  setListScrollTop(savedListScrollTop);
+  if (isNarrowCanvas()) window.scrollTo(0, savedWindowScrollY);
+}
+
+// #09：轨道宽度取一次系统滚动条宽度。自定义滚动条常驻，所以「滚动条出现/消失」
+// 不再改变内容区宽度；换缩放或系统设置时重新量一次，保证与同屏其它原生滚动条同粗细。
+// #10 的刻度浮层要量位置：缺 ResizeObserver 的环境直接不画，正文与卡片照常可用。
+const canPaintTicks = typeof window.ResizeObserver === 'function';
+
+function systemScrollbarWidth() {
+  const probe = document.createElement('div');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText = 'position:absolute;top:-100px;left:-100px;width:100px;height:100px;'
+    + 'overflow:scroll;visibility:hidden;pointer-events:none;';
+  document.body.appendChild(probe);
+  const width = probe.offsetWidth - probe.clientWidth;
+  probe.remove();
+  return width > 0 ? width : null;
+}
+
+function applyScrollbarRailWidth() {
+  const { width } = resolveScrollbarRail({ systemWidth: systemScrollbarWidth() });
+  tickRailWidth.px = width;
+  document.documentElement.style.setProperty('--scrollbar-rail-size', `${width}px`);
+}
+
+// #10 命中刻度：#09 的轨道是原生滚动条，画不进 DOM，所以在轨道左边叠一条只画刻度的浮层。
+// 浮层挂在滚动容器外面那一层（面板 / 页面根），所以不会被内容滚走；它用 absolute 定位到轨道位置，
+// 浮层本身 pointer-events: none，只有刻度自己接点击，正文与卡片的点击区域一点没变。
+// 刻度是纯指示层：aria-hidden、无 tabindex、无 role，读屏仍只读到正文命中与卡片命中标记。
+const TICK_RAIL_CLASS = 'tick-rail';
+// 预览与列表面板各挂一块浮层，按各自的滚动容器登记：互不覆盖，点击也各走各的。
+const tickRails = new Map();
+// 一帧只重算一次：滚动、改尺寸、重画都走同一个排队口。
+let tickFrame = 0;
+
+function makeTickLayer(className = TICK_RAIL_CLASS) {
+  const layer = makeElement('div', className);
+  layer.setAttribute('aria-hidden', 'true');
+  layer.hidden = true;
+  return layer;
+}
+
+// 一块浮层记住自己的滚动容器与点击换算：位置、刻度、点击都只认这两个值，不再按名字分支。
+function tickRail(host, scroller, { fixed = false } = {}) {
+  if (!canPaintTicks || !host || !scroller) return null;
+  let rail = tickRails.get(scroller);
+  if (rail) return rail;
+  const layer = makeTickLayer(fixed ? `${TICK_RAIL_CLASS} ${TICK_RAIL_CLASS}--window` : TICK_RAIL_CLASS);
+  rail = { host, scroller, layer, marks: [], context: null };
+  layer.addEventListener('click', (event) => {
+    const mark = event.target.closest('[data-tick-ratio]');
+    if (!mark || !layer.contains(mark)) return;
+    pickTick(mark, rail);
+  });
+  host.appendChild(layer);
+  tickRails.set(scroller, rail);
+  return rail;
+}
+
+// 浮层位置 = 滚动容器在 host 里的位置：宽度取 #09 量到的轨道宽度，正好盖住滚动条，
+// 纵向与滚动容器的可视区对齐；滚动只移动内容，浮层不动。
+function placeTickLayer(rail) {
+  const { layer, scroller } = rail;
+  layer.style.top = `${scroller.offsetTop}px`;
+  layer.style.left = `${scroller.offsetLeft + scroller.clientLeft + scroller.clientWidth}px`;
+  layer.style.width = `${tickRailWidth.px}px`;
+  layer.style.height = `${scroller.clientHeight}px`;
+}
+
+// 刻度浮层只有在「有容器、有 scroller、有可写 layer」时才可用。
+// tickRail 在 canPaintTicks 为假或 host/scroller 缺失时返回 null，但缓存里也可能留下不完整的记录。
+function usableRail(rail) {
+  return rail && rail.layer && typeof rail.layer.replaceChildren === 'function' ? rail : null;
+}
+
+// 刻度只描述位置：每块是一个带 data-tick-ratio 的 span，点击后由 pickTick 换算回滚动位置。
+function paintTicks(rail, samples, railHeight) {
+  if (!usableRail(rail)) return;
+  const marks = samples.map((sample) => {
+    const { top, size } = tickPlacement({ ratio: sample.ratio, railHeight, more: sample.more });
+    const mark = makeElement('span', 'tick-mark');
+    mark.dataset.tickRatio = String(sample.ratio);
+    if (sample.more) mark.classList.add('tick-mark--more');
+    mark.style.top = `${top}px`;
+    mark.style.height = `${size}px`;
+    return mark;
+  });
+  rail.marks = marks;
+  rail.layer.replaceChildren(...marks);
+  rail.layer.hidden = marks.length === 0;
+}
+
+function clearTicks(rail) {
+  if (!rail) return;
+  rail.marks = [];
+  rail.context = null;
+  rail.layer.replaceChildren();
+  rail.layer.hidden = true;
+}
+
+function clearAllTickRails() {
+  for (const rail of tickRails.values()) clearTicks(rail);
+}
+
+// 一处内容位置 → 轨道比例。内容总高为 0 的容器没有可画的刻度，返回 null 由调用方丢掉。
+function tickRatios(offsets, contentHeight) {
+  if (!(contentHeight > 0)) return [];
+  return offsets.map((offset) => tickRatioForOffset({ offset, contentHeight }));
+}
+
+// 宽版面：预览刻度贴在预览内部滚动条的左侧，纵向覆盖可视区。
+function paintPreviewRail(scroller) {
+  const rail = usableRail(tickRail(previewPanel, scroller));
+  const marks = activeHitMarks();
+  if (!rail || !marks.length) {
+    clearTicks(rail);
+    return;
+  }
+  const contentTop = scroller.getBoundingClientRect().top - scroller.scrollTop;
+  const ratios = tickRatios(
+    marks.map((mark) => mark.getBoundingClientRect().top - contentTop),
+    scroller.scrollHeight,
+  );
+  if (!ratios.length) {
+    clearTicks(rail);
+    return;
+  }
+  placeTickLayer(rail);
+  rail.context = { scroller, extent: scrollExtent(scroller) };
+  paintTicks(rail, toSamples(ratios), scroller.clientHeight);
+}
+
+// 窄版面：预览随整页滚动，沿窗口右侧给出同一组刻度，位置按整页文档比例换算。
+// 只有窄版面的预览视图才显示：列表视图里预览已不可见，刻度跟着收起。
+function paintWindowRail() {
+  const rail = usableRail(tickRail(document.body, window, { fixed: true }));
+  const marks = narrowPreviewOpen && rail ? activeHitMarks() : [];
+  if (!rail || !marks.length) {
+    clearTicks(rail);
+    return;
+  }
+  const viewport = { scrollHeight: document.documentElement.scrollHeight, clientHeight: window.innerHeight };
+  const ratios = tickRatios(marks.map((mark) => mark.getBoundingClientRect().top + window.scrollY), viewport.scrollHeight);
+  if (!ratios.length) {
+    clearTicks(rail);
+    return;
+  }
+  const { layer } = rail;
+  layer.style.top = `${window.scrollY}px`;
+  layer.style.left = `${Math.max(0, document.documentElement.clientWidth)}px`;
+  layer.style.width = `${tickRailWidth.px}px`;
+  layer.style.height = `${viewport.clientHeight}px`;
+  rail.context = { scroller: window, extent: scrollExtent(viewport) };
+  paintTicks(rail, toSamples(ratios), viewport.clientHeight);
+}
+
+// tickSamples 只做抽样，比例本来就跟着样本走：这里把样本的位置还原成比例。
+function toSamples(ratios) {
+  return tickSamples(ratios).map((sample) => ({ ratio: sample.offset, more: sample.more }));
+}
+
+// 列表面板刻度：只给带命中标记的卡片画，位置取卡片相对滚动内容的偏移，列表重排后重算。
+function paintListRail() {
+  const rail = usableRail(listScroll ? tickRail(listPanel, listScroll) : null);
+  const cards = [...objectList.querySelectorAll('.object-card--hit[data-object-id]')];
+  if (!rail || !cards.length) {
+    clearTicks(rail);
+    return;
+  }
+  const contentTop = listScroll.getBoundingClientRect().top - listScroll.scrollTop;
+  const ratios = tickRatios(
+    cards.map((card) => card.getBoundingClientRect().top - contentTop),
+    listScroll.scrollHeight,
+  );
+  if (!ratios.length) {
+    clearTicks(rail);
+    return;
+  }
+  placeTickLayer(rail);
+  rail.context = { scroller: listScroll, extent: scrollExtent(listScroll) };
+  paintTicks(rail, toSamples(ratios), listScroll.clientHeight);
+}
+
+function refreshTickRails() {
+  try {
+    paintListRail();
+    const scroller = previewTarget();
+    if (scroller === window) {
+      clearTicks(tickRails.get(preview));
+      paintWindowRail();
+    } else {
+      clearTicks(tickRails.get(window));
+      paintPreviewRail(scroller);
+    }
+  } catch (error) {
+    // 刻度只是指示层：量位置失败就当作没有刻度，正文与卡片照常可用。
+    if (window.__mlpDiag) console.debug('[mlp-diag] tick rails failed', error);
+    clearAllTickRails();
+  }
+}
+
+// 滚动与改尺寸都只排队一帧：刻度跟着位置重算，但不进键盘路径。
+function scheduleTickRails() {
+  if (tickFrame) return;
+  tickFrame = requestAnimationFrame(() => {
+    tickFrame = 0;
+    refreshTickRails();
+  });
+}
+
+// 点击刻度：按比例滚到对应位置。预览、列表、整页共用同一条换算，
+// 于是「点完」的那一刻刻度正落在指针下方，选中卡片与预览内容都不变。
+function pickTick(mark, rail) {
+  const ratio = Number(mark.dataset.tickRatio);
+  if (!Number.isFinite(ratio) || !rail.context) return;
+  rail.context.scroller.scrollTo({ top: ratio * rail.context.extent, left: 0 });
+}
+
+// 展开子票左侧「回到父票」浮动按钮：单按钮按当前可视区所处的展开子票范围动态定位与切换目标。
+let activeBackToParentId = null;
+let backToParentFrame = 0;
+
+function hideBackToParent() {
+  activeBackToParentId = null;
+  if (childNavControls) {
+    childNavControls.hidden = true;
+    childNavControls.classList.remove('child-nav-controls--fixed');
+    delete childNavControls.dataset.parentId;
+  }
+  if (backToParentButton) {
+    backToParentButton.hidden = true;
+    delete backToParentButton.dataset.parentId;
+  }
+  if (jumpToLastChildButton) {
+    jumpToLastChildButton.hidden = true;
+    delete jumpToLastChildButton.dataset.parentId;
+  }
+}
+
+function collectExpandedGroupMetrics() {
+  const metrics = [];
+  for (const group of objectList.querySelectorAll('section.object-group[data-parent-id]')) {
+    const childList = group.querySelector(':scope > .child-list');
+    if (!childList || childList.hidden || !childList.children.length) continue;
+    const parentCard = [...group.children].find((node) => node.classList.contains('object-entry'));
+    const heading = group.querySelector(':scope > .object-group-heading');
+    const anchor = parentCard || heading || group;
+    const groupRect = group.getBoundingClientRect();
+    const anchorRect = anchor.getBoundingClientRect();
+    const childListRect = childList.getBoundingClientRect();
+    const firstChild = childList.firstElementChild;
+    const childContentLeft = firstChild
+      ? firstChild.getBoundingClientRect().left
+      : childListRect.left + 11;
+    metrics.push({
+      parentId: group.dataset.parentId,
+      parentTitle: group.dataset.parentTitle || '',
+      expanded: true,
+      childCount: childList.children.length,
+      groupTop: groupRect.top,
+      parentBottom: anchorRect.bottom,
+      childListTop: childListRect.top,
+      childListBottom: childListRect.bottom,
+      childContentLeft,
+    });
+  }
+  return metrics;
+}
+
+function refreshBackToParent() {
+  if (!childNavControls || !snapshot?.root || workspaceView.hidden) {
+    hideBackToParent();
+    return;
+  }
+  const narrow = isNarrowCanvas();
+  if (narrow && columns.classList.contains('preview-view')) {
+    hideBackToParent();
+    return;
+  }
+  const container = narrow ? listPanel : listScroll;
+  const listRect = container?.getBoundingClientRect();
+  if (!listRect || listRect.width <= 0 || listRect.height <= 0) {
+    hideBackToParent();
+    return;
+  }
+  const viewport = narrow
+    ? {
+      top: Math.max(0, listRect.top),
+      bottom: Math.min(window.innerHeight, listRect.bottom),
+      left: listRect.left,
+      right: listRect.right,
+    }
+    : {
+      top: listRect.top,
+      bottom: listRect.bottom,
+      left: listRect.left,
+      right: listRect.right,
+    };
+  const target = resolveBackToParentTarget({
+    viewport,
+    groups: collectExpandedGroupMetrics(),
+    buttonSize: BACK_TO_PARENT_BUTTON_SIZE,
+    buttonGap: BACK_TO_PARENT_STACK_GAP,
+  });
+  if (!target) {
+    hideBackToParent();
+    return;
+  }
+  activeBackToParentId = target.parentId;
+  childNavControls.dataset.parentId = target.parentId;
+  childNavControls.classList.toggle('child-nav-controls--fixed', narrow);
+  if (narrow) {
+    childNavControls.style.top = `${Math.round(target.top)}px`;
+    childNavControls.style.left = `${Math.round(target.left)}px`;
+  } else if (listPanel) {
+    const panelRect = listPanel.getBoundingClientRect();
+    childNavControls.style.top = `${Math.round(target.top - panelRect.top - listPanel.clientTop)}px`;
+    childNavControls.style.left = `${Math.round(target.left - panelRect.left - listPanel.clientLeft)}px`;
+  }
+  if (backToParentButton) {
+    backToParentButton.hidden = !target.showUp;
+    backToParentButton.dataset.parentId = target.parentId;
+    backToParentButton.setAttribute('aria-label', target.label);
+    backToParentButton.title = target.label;
+  }
+  if (jumpToLastChildButton) {
+    jumpToLastChildButton.hidden = !target.showDown;
+    jumpToLastChildButton.dataset.parentId = target.parentId;
+    jumpToLastChildButton.setAttribute('aria-label', target.bottomLabel);
+    jumpToLastChildButton.title = target.bottomLabel;
+  }
+  childNavControls.hidden = false;
+}
+
+function scheduleBackToParent() {
+  if (backToParentFrame) return;
+  backToParentFrame = requestAnimationFrame(() => {
+    backToParentFrame = 0;
+    refreshBackToParent();
+  });
+}
+
+function scrollBackToParent(event) {
+  if (!activeBackToParentId) return;
+  const group = [...objectList.querySelectorAll('section.object-group[data-parent-id]')]
+    .find((node) => node.dataset.parentId === activeBackToParentId);
+  if (!group) {
+    hideBackToParent();
+    return;
+  }
+  const prefersReducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  const behavior = resolveScrollBehavior(prefersReducedMotion);
+  const groupTop = group.getBoundingClientRect().top;
+  if (isNarrowCanvas()) {
+    const top = computeBackToParentScrollTop({
+      currentScrollTop: window.scrollY,
+      viewportTop: 0,
+      groupTop,
+    });
+    window.scrollTo({ top, left: 0, behavior });
+  } else if (listScroll) {
+    const top = computeBackToParentScrollTop({
+      currentScrollTop: listScroll.scrollTop,
+      viewportTop: listScroll.getBoundingClientRect().top,
+      groupTop,
+    });
+    listScroll.scrollTo({ top, left: 0, behavior });
+  }
+  if (event?.detail === 0) {
+    const focusTarget = group.querySelector(':scope > .object-group-heading [data-collapse-parent]')
+      || group.querySelector(':scope > .object-entry [data-object-id]');
+    focusTarget?.focus({ preventScroll: true });
+  }
+  scheduleBackToParent();
+}
+
+function scrollToLastChild(event) {
+  if (!activeBackToParentId) return;
+  const group = [...objectList.querySelectorAll('section.object-group[data-parent-id]')]
+    .find((node) => node.dataset.parentId === activeBackToParentId);
+  const childList = group?.querySelector(':scope > .child-list');
+  const lastChild = childList && !childList.hidden ? childList.lastElementChild : null;
+  if (!lastChild) {
+    hideBackToParent();
+    return;
+  }
+  const prefersReducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  const behavior = resolveScrollBehavior(prefersReducedMotion);
+  const lastRect = lastChild.getBoundingClientRect();
+  if (isNarrowCanvas()) {
+    const top = computeJumpToLastChildScrollTop({
+      currentScrollTop: window.scrollY,
+      viewportTop: 0,
+      viewportBottom: window.innerHeight,
+      targetTop: lastRect.top,
+      targetBottom: lastRect.bottom,
+    });
+    window.scrollTo({ top, left: 0, behavior });
+  } else if (listScroll) {
+    const scrollRect = listScroll.getBoundingClientRect();
+    const top = computeJumpToLastChildScrollTop({
+      currentScrollTop: listScroll.scrollTop,
+      viewportTop: scrollRect.top,
+      viewportBottom: scrollRect.bottom,
+      targetTop: lastRect.top,
+      targetBottom: lastRect.bottom,
+    });
+    listScroll.scrollTo({ top, left: 0, behavior });
+  }
+  if (event?.detail === 0) {
+    lastChild.querySelector('[data-object-id]')?.focus({ preventScroll: true });
+  }
+  scheduleBackToParent();
+}
+
+function setNotice(message, isError = false) {
+  notice.textContent = message;
+  notice.classList.toggle('error', isError);
+}
+
+function applyFontSizeDom(spec, fontSize) {
+  const preference = FONT_SIZE_PREFERENCES.find((item) => item.id === spec.id);
+  if (!preference) return;
+  document.documentElement.style.setProperty(preference.property, `${fontSize}px`);
+  preference.input.value = String(fontSize);
+  preference.output.textContent = `${fontSize} px`;
+  scheduleBackToParent();
+}
+
+function applyThemeDom(selectedTheme, effectiveTheme) {
+  if (!effectiveTheme) delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = effectiveTheme;
+  if (panelThemeOptions) {
+    for (const button of panelThemeOptions.querySelectorAll('button[data-theme-option]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.themeOption === selectedTheme));
+    }
+  }
+}
+
+function createPanelPreferenceCoordinator() {
+  return createPreferenceCoordinator(host, {
+    applyFontSizeValue: applyFontSizeDom,
+    applyThemeSelection: applyThemeDom,
+    setHostCssVariable: (name, value) => document.documentElement.style.setProperty(name, value),
+    removeHostCssVariable: (name) => document.documentElement.style.removeProperty(name),
+    setError: (message) => {
+      panelFontSizeError.textContent = message;
+    },
+    getError: () => panelFontSizeError.textContent,
+  });
+}
+
+function restoreFontSizePreference() {
+  if (!preferenceCoordinator) return;
+  void preferenceCoordinator.restore();
+}
+
+function saveFontSizePreference(preference, value) {
+  if (!preferenceCoordinator) return;
+  void preferenceCoordinator.saveFontSize(preference, value);
+}
+
+function restoreThemePreference() {
+  if (!preferenceCoordinator) return () => {};
+  return preferenceCoordinator.bindHostTheme();
+}
+
+function saveThemePreference(theme) {
+  if (!preferenceCoordinator) return;
+  void preferenceCoordinator.saveTheme(theme);
+}
+
+function resetFontSizePreferences() {
+  if (!preferenceCoordinator) return;
+  void preferenceCoordinator.reset();
+}
+
+function workspaceLabel(root) {
+  const parts = String(root || '').split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) || root || '选择目录';
+}
+
+function updateDirectoryButton(nextSnapshot = snapshot) {
+  const root = nextSnapshot?.root;
+  document.title = formatDocumentTitle(root);
+  refreshButton.disabled = false;
+  if (!root) {
+    directoryName.textContent = '选择目录';
+    directoryOpenButton.title = '选择或打开项目目录';
+    directoryOpenButton.setAttribute('aria-label', '选择项目目录');
+    directoryOpenButton.setAttribute('aria-haspopup', 'true');
+    directoryOpenButton.setAttribute('aria-expanded', String(
+      !directoryMenu.hidden && directoryMenuTrigger === directoryOpenButton,
+    ));
+    refreshButton.title = nextSnapshot?.refreshAvailable
+      ? '重新检查当前会话项目是否已初始化'
+      : '重新检查；未识别目录时请先手动选择项目目录';
+    renderRecentWorkspacesMenu();
+    return;
+  }
+  const label = workspaceLabel(root);
+  directoryName.textContent = label;
+  directoryOpenButton.title = `打开已选项目目录：${root}`;
+  directoryOpenButton.setAttribute('aria-label', `在文件管理器中打开项目目录：${label}`);
+  directoryOpenButton.removeAttribute('aria-haspopup');
+  directoryOpenButton.removeAttribute('aria-expanded');
+  refreshButton.title = `重新扫描当前选中目录：${root}`;
+  renderRecentWorkspacesMenu();
+}
+
+function closeActionDirectoryMenu(restoreFocus = false) {
+  if (directoryMenu.hidden) return;
+  directoryMenu.hidden = true;
+  directoryActionsToggle?.setAttribute('aria-expanded', 'false');
+  if (!snapshot?.root) {
+    directoryOpenButton.setAttribute('aria-expanded', 'false');
+  }
+  if (restoreFocus) (directoryMenuTrigger || directoryActionsToggle || directoryOpenButton).focus();
+  directoryMenuTrigger = null;
+}
+
+function closeRecentWorkspacesMenu(restoreFocus = false) {
+  if (!recentWorkspacesMenu || recentWorkspacesMenu.hidden) return;
+  recentWorkspacesMenu.hidden = true;
+  recentWorkspacesMenuOpen = false;
+  directoryMenuToggle.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) directoryMenuToggle.focus();
+}
+
+function closeDirectoryMenu(restoreFocus = false) {
+  const actionWasOpen = !directoryMenu.hidden;
+  const recentWasOpen = Boolean(recentWorkspacesMenu && !recentWorkspacesMenu.hidden);
+  if (actionWasOpen) closeActionDirectoryMenu(restoreFocus);
+  if (recentWasOpen) closeRecentWorkspacesMenu(restoreFocus && !actionWasOpen);
+}
+
+function toggleDirectoryMenu(trigger) {
+  if (!directoryMenu.hidden && directoryMenuTrigger === trigger) {
+    closeActionDirectoryMenu(true);
+    return;
+  }
+  closeRecentWorkspacesMenu(false);
+  closeEntryChooser(false);
+  directoryMenuTrigger = trigger;
+  directoryMenu.hidden = false;
+  directoryActionsToggle?.setAttribute('aria-expanded', String(trigger === directoryActionsToggle));
+  if (!snapshot?.root && trigger === directoryOpenButton) {
+    directoryOpenButton.setAttribute('aria-expanded', 'true');
+  }
+  manualRootButton.focus();
+}
+
+function toggleRecentWorkspacesMenu() {
+  if (!recentWorkspacesMenu) return;
+  if (recentWorkspacesMenuOpen) {
+    closeRecentWorkspacesMenu(true);
+    return;
+  }
+  closeActionDirectoryMenu(false);
+  closeEntryChooser(false);
+  renderRecentWorkspacesMenu();
+  recentWorkspacesMenu.hidden = false;
+  recentWorkspacesMenuOpen = true;
+  directoryMenuToggle.setAttribute('aria-expanded', 'true');
+  const firstItem = recentWorkspacesMenu.querySelector('[role="menuitem"]');
+  if (firstItem) firstItem.focus();
+  void refreshRecentWorkspaces();
+}
+
+function closeEntryChooser(restoreFocus = false) {
+  if (!entryChooserOpen) return;
+  entryChooser.hidden = true;
+  entryChooserOpen = false;
+  requirementButton.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) requirementButton.focus();
+}
+
+// 「新增需求」在工具栏最左侧：弹层左边缘对齐按钮左侧，顶边落在按钮下方，
+// 并夹在视口内，免得窄窗口时右侧被裁掉。
+function positionEntryChooser() {
+  if (entryChooser.hidden) return;
+  const anchor = requirementButton.getBoundingClientRect();
+  const gap = 6;
+  const margin = 12;
+  const width = entryChooser.offsetWidth || 0;
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+  const left = Math.min(Math.max(anchor.left, margin), maxLeft);
+  const top = anchor.bottom + gap;
+  entryChooser.style.left = `${Math.round(left)}px`;
+  entryChooser.style.top = `${Math.round(top)}px`;
+  entryChooser.style.maxHeight = `${Math.max(160, window.innerHeight - top - margin)}px`;
+}
+
+function syncUrlRoot(root) {
+  host?.syncUrlRoot(root);
+}
+
+function knownWorkspaceRoot() {
+  if (snapshot?.root) return snapshot.root;
+  const urlRoot = host ? host.readInitialRoot() : { present: false, value: '' };
+  return urlRoot.present && urlRoot.value.trim() ? urlRoot.value.trim() : '';
+}
+
+async function refreshPromptConfiguration() {
+  const result = await host.transport.getPromptTemplateConfig();
+  promptConfiguration = result.config;
+  return result.notice;
+}
+
+function makeElement(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = String(text);
+  return element;
+}
+
+function promptTemplateIsDirty() {
+  return selectedPromptTemplate !== null && promptDraft !== promptBaseline;
+}
+
+function updatePromptEditorButtons() {
+  promptTemplatePreviewButton.disabled = promptEditorBusy;
+  promptTemplateCancelButton.disabled = promptEditorBusy;
+  promptTemplateSaveButton.disabled = promptEditorBusy
+    || !promptTemplateIsDirty()
+    || previewedDraft !== promptDraft;
+  promptTemplateEditor.disabled = promptEditorBusy;
+  promptTemplateList.setAttribute('aria-busy', String(promptEditorBusy));
+  for (const button of promptTemplateList.querySelectorAll('button')) {
+    button.disabled = promptEditorBusy;
+  }
+}
+
+function renderSkillList(skills) {
+  skillList.replaceChildren();
+  for (const skill of skills) {
+    const item = makeElement('li', 'skill-row');
+    item.append(
+      makeElement('span', 'skill-command', skill.command),
+      makeElement('span', 'skill-summary', skill.summary),
+    );
+    const actions = makeElement('span', 'skill-actions');
+    const detail = makeElement('button', 'skill-detail-open', '详情');
+    detail.type = 'button';
+    detail.setAttribute('aria-label', `查看 ${skill.command} 的完整说明（默认中文，可切换英文原文）`);
+    detail.addEventListener('click', () => void openSkillDetail(skill, detail));
+    const load = makeElement('button', 'skill-load', '加载');
+    load.type = 'button';
+    load.setAttribute('aria-label', `加载 ${skill.command} 到剪贴板`);
+    load.addEventListener('click', () => void copySkillCommand(skill));
+    actions.append(detail, load);
+    item.appendChild(actions);
+    skillList.appendChild(item);
+  }
+}
+
+function renderPromptTemplateList() {
+  promptTemplateList.replaceChildren();
+  const groups = new Map();
+  for (const item of promptCatalog) {
+    if (!groups.has(item.group)) groups.set(item.group, []);
+    groups.get(item.group).push(item);
+  }
+  for (const [group, items] of groups) {
+    const section = makeElement('section', 'prompt-template-group');
+    section.appendChild(makeElement('h3', '', group));
+    for (const item of items) {
+      const button = makeElement('button', 'prompt-template-choice', item.label);
+      button.type = 'button';
+      button.dataset.templateId = item.id;
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(item.id === selectedPromptTemplate));
+      button.addEventListener('click', () => selectPromptTemplate(item.id));
+      section.appendChild(button);
+    }
+    promptTemplateList.appendChild(section);
+  }
+}
+
+function selectPromptTemplate(id) {
+  if (id === selectedPromptTemplate) return;
+  if (promptTemplateIsDirty()
+    && !window.confirm('当前模板有未保存草稿；放弃草稿并切换条目吗？')) return;
+  const item = promptCatalog.find((entry) => entry.id === id);
+  if (!item) return;
+
+  selectedPromptTemplate = id;
+  promptDraft = item.text;
+  promptBaseline = item.text;
+  previewedDraft = null;
+  promptPreviewRequest += 1;
+  promptTemplateEditor.value = promptDraft;
+  promptTemplateName.textContent = `${item.group} · ${item.label}`;
+  promptTemplateImpact.hidden = !item.usedBy;
+  promptTemplateImpact.textContent = item.usedBy
+    ? (item.usedBy.length
+      ? `修改后会影响：${item.usedBy.join('、')}`
+      : '目前没有提示词入口引用此片段。')
+    : '';
+  promptTemplatePreview.replaceChildren(makeElement('p', 'empty-note', '编辑正文后点击“预览”，用示例值检查展开结果。'));
+  promptTemplatePreviewError.textContent = '';
+  for (const button of promptTemplateList.querySelectorAll('[data-template-id]')) {
+    button.setAttribute('aria-selected', String(button.dataset.templateId === id));
+  }
+  updatePromptEditorButtons();
+}
+
+function closePromptTemplateEditor() {
+  if (promptEditorBusy) return;
+  if (promptTemplateIsDirty()
+    && !window.confirm('当前模板有未保存草稿；放弃草稿并关闭编辑器吗？')) return;
+  promptTemplateView.hidden = true;
+  syncViewVisibility();
+  promptPreviewRequest += 1;
+  selectedPromptTemplate = null;
+  promptDraft = '';
+  promptBaseline = '';
+  previewedDraft = null;
+  setNotice('提示词模板编辑已取消；未保存内容未生效。');
+  promptTemplatesButton.focus();
+}
+
+async function openPromptTemplateEditor() {
+  if (!promptTemplateView.hidden) {
+    promptTemplateEditor.focus();
+    return;
+  }
+  closeDirectoryMenu(false);
+  closeEntryChooser(false);
+  closeSkillView(false);
+  promptTemplatesButton.disabled = true;
+  setNotice('正在读取已保存的提示词模板…');
+  try {
+    const result = await host.transport.getPromptTemplates();
+    if (typeof result.filePath !== 'string' || !result.filePath) {
+      throw new Error('无法获取提示词模板配置文件路径。');
+    }
+    promptConfiguration = result.config;
+    promptCatalog = result.items;
+    promptTemplateFilePath.textContent = result.filePath;
+    promptTemplateView.hidden = false;
+    syncViewVisibility();
+    renderPromptTemplateList();
+    selectPromptTemplate(promptCatalog[0]?.id);
+    promptTemplateEditor.focus();
+    setNotice(result.notice || `模板保存在扩展目录的 ${result.fileName} 中；任务工作区不会写入配置。`);
+  } catch (error) {
+    setNotice(`无法打开提示词模板：${error.message}`, true);
+  } finally {
+    promptTemplatesButton.disabled = false;
+  }
+}
+
+async function previewPromptDraft() {
+  if (!selectedPromptTemplate || promptEditorBusy) return;
+  const request = ++promptPreviewRequest;
+  promptEditorBusy = true;
+  promptTemplatePreviewError.textContent = '';
+  updatePromptEditorButtons();
+  try {
+    const result = await host.transport.previewPromptTemplate(selectedPromptTemplate, promptDraft);
+    if (request !== promptPreviewRequest) return;
+    previewedDraft = promptDraft;
+    promptTemplatePreview.replaceChildren(makeElement('pre', 'prompt-template-preview-text', result.text));
+    setNotice('预览已更新；仅显示文本，未复制或操作会话。');
+  } catch (error) {
+    if (request !== promptPreviewRequest) return;
+    previewedDraft = null;
+    promptTemplatePreviewError.textContent = error.message;
+    promptTemplatePreview.replaceChildren(makeElement('p', 'empty-note', '模板校验失败，无法生成预览。'));
+    setNotice(`无法预览提示词模板：${error.message}`, true);
+  } finally {
+    if (request === promptPreviewRequest) {
+      promptEditorBusy = false;
+      updatePromptEditorButtons();
+    }
+  }
+}
+
+async function savePromptDraft() {
+  if (!selectedPromptTemplate || !promptTemplateIsDirty() || previewedDraft !== promptDraft || promptEditorBusy) return;
+  promptEditorBusy = true;
+  updatePromptEditorButtons();
+  try {
+    const result = await host.transport.savePromptTemplate(selectedPromptTemplate, promptDraft);
+    promptConfiguration = result.config;
+    promptCatalog = result.items;
+    promptBaseline = promptDraft;
+    renderPromptTemplateList();
+    if (snapshot?.root) renderList();
+    setNotice('提示词模板已保存；后续生成将使用新正文。');
+  } catch (error) {
+    setNotice(`保存提示词模板失败：${error.message}`, true);
+  } finally {
+    promptEditorBusy = false;
+    updatePromptEditorButtons();
+  }
+}
+
+function currentObjects() {
+  if (!snapshot) return [];
+  return [...snapshot.parents, ...snapshot.tickets];
+}
+
+function findObject(id) {
+  return currentObjects().find((item) => item.id === id) || null;
+}
+
+const ICON_PATHS = {
+  play: 'M5 3.5v9l7.5-4.5z',
+  copy: 'M5.5 5.5h6v7h-6zM3.5 10.5v-7h7',
+  openFile: 'M9 2.5h4.5V8M13.5 2.5 7.5 8.5M11 8v4.5a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1H8',
+  chevronRight: 'M6 3.5l4.5 4.5-4.5 4.5',
+  chevronDown: 'M3.5 6 8 10.5 12.5 6',
+  arrowUp: 'M8 12.5v-9M4.2 7.2 8 3.5l3.8 3.7',
+  arrowDown: 'M8 3.5v9M4.2 8.8 8 12.5l3.8-3.7',
+};
+
+function makeIcon(name) {
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.classList.add('btn-icon');
+  const path = document.createElementNS(svgNs, 'path');
+  path.setAttribute('d', ICON_PATHS[name]);
+  path.setAttribute('fill', name === 'play' ? 'currentColor' : 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.6');
+  path.setAttribute('stroke-linejoin', 'round');
+  path.setAttribute('stroke-linecap', 'round');
+  svg.appendChild(path);
+  return svg;
+}
+
+function addChip(container, className, text) {
+  container.appendChild(makeElement('span', className, text));
+}
+
+function statusTone(status) {
+  const value = String(status ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
+  if (['done', 'resolved', 'closed'].includes(value)) return 'tone-complete';
+  if (['in-progress', 'claimed'].includes(value)) return 'tone-active';
+  if (['ready-for-agent', 'ready-for-human'].includes(value)) return 'tone-ready';
+  if (value === 'open') return 'tone-open';
+  if (['needs-triage', 'needs-info'].includes(value)) return 'tone-attention';
+  return 'tone-neutral';
+}
+
+function progressLabel(progress) {
+  return progress ? `进度 ${progress.percent}%（${progress.done}/${progress.total}）` : '进度未记录';
+}
+
+function progressRing(progress) {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'progress-ring');
+  const track = document.createElementNS(namespace, 'circle');
+  track.setAttribute('class', 'progress-ring-track');
+  const value = document.createElementNS(namespace, 'circle');
+  value.setAttribute('class', 'progress-ring-value');
+  for (const circle of [track, value]) {
+    circle.setAttribute('cx', '10');
+    circle.setAttribute('cy', '10');
+    circle.setAttribute('r', '8');
+    svg.appendChild(circle);
+  }
+  value.setAttribute('pathLength', '100');
+  value.setAttribute('stroke-dasharray', `${progress.percent} ${100 - progress.percent}`);
+  if (progress.percent <= 0) value.classList.add('is-empty');
+  return svg;
+}
+
+function progressMeter(progress) {
+  const meter = makeElement('span', 'progress-meter');
+  if (!progress) {
+    meter.classList.add('pending');
+    meter.textContent = '未记录';
+    return meter;
+  }
+  meter.setAttribute('role', 'img');
+  meter.setAttribute('aria-label', progressLabel(progress));
+  meter.title = progressLabel(progress);
+  meter.appendChild(progressRing(progress));
+  meter.appendChild(makeElement('span', 'progress-fraction', `${progress.done}/${progress.total}`));
+  return meter;
+}
+
+const showsProgress = (item) => item.kind !== 'ticket';
+const hasRecordedValue = (value) => !!value && !['未记录', '未读取'].includes(value);
+
+function createCard(item, child = false, hitCount = 0) {
+  const entry = makeElement('article', `object-entry${child ? ' child-entry' : ''}`);
+  const hasFileActions = !item.virtual && /\.md$/i.test(item.relativePath || '');
+  const topClasses = ['card-top-row'];
+  if (showsProgress(item)) topClasses.push('card-top-row--progress');
+  if (hasFileActions) topClasses.push('card-top-row--file-actions');
+  const button = makeElement('button', `object-card${child ? ' child-card' : ''}`);
+  button.type = 'button';
+  button.dataset.objectId = item.id;
+  button.setAttribute('aria-pressed', String(item.id === selectedId));
+  // 命中标记只是一个视觉层：色条靠内边距避让，徽标是可读文本，卡片其余呈现一律不变。
+  if (hitCount > 0) {
+    entry.classList.add('object-entry--hit');
+    button.classList.add('object-card--hit');
+  }
+
+  const top = makeElement('span', topClasses.join(' '));
+  const badges = makeElement('span', 'card-badges');
+  if (item.ticketNumber) addChip(badges, 'number-chip', `#${item.ticketNumber}`);
+  addChip(badges, 'type-chip', item.typeLabel || '未知类型');
+  const recognitionClass = item.recognition === '格式冲突'
+    ? 'recognition-chip conflict'
+    : item.recognition === '已识别' ? 'recognition-chip' : 'recognition-chip partial';
+  addChip(badges, recognitionClass, item.recognition || '部分识别');
+  addChip(badges, `status-chip ${statusTone(item.status)}`, `Status：${item.status || '未记录'}`);
+  if (item.blocked) addChip(badges, 'blocked-chip', '被阻塞');
+  top.appendChild(badges);
+  button.appendChild(top);
+
+  const main = makeElement('span', 'card-main');
+  main.appendChild(makeElement('span', 'card-title', item.title || '未命名对象'));
+  main.appendChild(makeElement('code', 'card-path', item.relativePath || '路径未知'));
+  button.appendChild(main);
+
+  const facts = makeElement('span', 'card-facts');
+  if (hitCount > 0) addChip(facts, 'hit-chip', `${hitCount} 处命中`);
+  if (item.ticketType && item.ticketTypeSource !== 'inferred') addChip(facts, 'type-chip', `Type: ${item.ticketType}`);
+  if (item.category) addChip(facts, 'label-chip', `Category: ${item.category}`);
+  if (hasRecordedValue(item.assignee)) {
+    addChip(facts, 'label-chip', `Assignee: ${item.assignee}`);
+  }
+  for (const label of (item.labels || []).slice(0, 6)) addChip(facts, 'label-chip', `Label: ${label}`);
+  if (item.blockedBy?.length) addChip(facts, 'label-chip', `Blocked by: ${item.blockedBy.join(', ')}`);
+  if (facts.childNodes.length) button.appendChild(facts);
+  if (hitCount > 0) {
+    const hitBar = makeElement('span', 'entry-hit-bar');
+    hitBar.setAttribute('aria-hidden', 'true');
+    entry.appendChild(hitBar);
+  }
+  entry.appendChild(button);
+  entry.appendChild(createCardTools(item));
+
+  entry.appendChild(createCardAction(item));
+
+  if (item.findings?.length) {
+    const list = makeElement('ul', 'findings');
+    for (const finding of item.findings) list.appendChild(makeElement('li', '', finding));
+    entry.appendChild(list);
+  }
+  return entry;
+}
+
+function createCardTools(item) {
+  const tools = makeElement('div', 'card-tools');
+  const hasProgress = showsProgress(item);
+  if (hasProgress) tools.appendChild(progressMeter(item.progress));
+  if (item.virtual || !/\.md$/i.test(item.relativePath || '')) {
+    tools.classList.add('card-tools--no-file');
+    return tools;
+  }
+  if (!hasProgress) tools.classList.add('card-tools--no-progress');
+
+  const copyButton = makeElement('button', 'card-tool-button');
+  copyButton.type = 'button';
+  copyButton.appendChild(makeIcon('copy'));
+  copyButton.setAttribute('aria-label', `复制「${item.title || '当前对象'}」Markdown 文件的绝对路径`);
+  copyButton.title = '复制 Markdown 文件绝对路径';
+  copyButton.addEventListener('click', () => void copyObjectPath(item, copyButton));
+  tools.appendChild(copyButton);
+
+  const openButton = makeElement('button', 'card-tool-button');
+  openButton.type = 'button';
+  openButton.appendChild(makeIcon('openFile'));
+  openButton.setAttribute('aria-label', host?.openFileActionLabel?.(item)
+    || `在 VS Code 中打开「${item.title || '当前对象'}」Markdown 文件`);
+  openButton.title = host?.openFileActionTitle?.(item) || '在 VS Code 中打开 Markdown 文件';
+  openButton.addEventListener('click', () => void openObjectMarkdown(item, openButton));
+  tools.appendChild(openButton);
+  return tools;
+}
+
+// 卡片动作只有「复制提示词」一件事：按钮文字取派生出的动作名，条件不足时按钮禁用并给出原因。
+function createCardAction(item) {
+  const row = makeElement('div', 'card-actions');
+  let prepared;
+  try {
+    prepared = buildActionPrompt(item, promptConfiguration, snapshot?.root);
+  } catch (error) {
+    prepared = { actionKind: null, label: null, text: undefined, unavailableReason: error.message };
+  }
+
+  if (!prepared.actionKind) {
+    const reason = makeElement('span', 'action-unavailable', prepared.unavailableReason || '条件不足，未生成提示词。');
+    reason.setAttribute('role', 'note');
+    row.appendChild(reason);
+    return row;
+  }
+
+  const actionButton = makeElement('button', 'card-action-button');
+  actionButton.type = 'button';
+  actionButton.appendChild(makeIcon('play'));
+  actionButton.appendChild(makeElement('span', 'card-action-label', prepared.command));
+  actionButton.setAttribute('aria-label', `执行「${prepared.label}」：复制提示词`);
+  actionButton.title = `复制${prepared.label}动作的固定提示词；只写入剪贴板，不会创建、切换、预填或发送会话。`;
+  actionButton.addEventListener('click', () => void copyObjectAction(item));
+  row.appendChild(actionButton);
+  return row;
+}
+
+function renderErrors() {
+  readErrors.replaceChildren();
+  const errors = snapshot?.errors || [];
+  for (const item of errors) {
+    const row = makeElement('div', 'read-error');
+    row.setAttribute('role', 'alert');
+    row.appendChild(makeElement('code', 'path', item.relativePath || '.scratch'));
+    row.appendChild(makeElement('span', '', item.reason || '读取失败。'));
+    readErrors.appendChild(row);
+  }
+}
+
+// 筛选与排序胶囊只差 dataset 前缀：一处生成，两处共用外观、aria-pressed 与键盘可达性。
+const cardChip = (keyPrefix, key, value, label, selected) => {
+  const button = makeElement('button', `filter-chip${keyPrefix === 'sort' ? ' sort-chip' : ''}`, label);
+  button.type = 'button';
+  button.dataset[`${keyPrefix}Group`] = key;
+  button.dataset[`${keyPrefix}Value`] = value;
+  button.setAttribute('aria-pressed', String(selected));
+  return button;
+};
+
+// 在容器里追加一组胶囊，并把焦点还给用户原来停在的那颗（面板会重建节点）。
+// label 只给视觉标签，roleLabel 才是读屏念出的组名；两者分开避免「排序筛选」这种混搭命名。
+function appendChipGroup(container, { keyPrefix, key, label, roleLabel, rowClass = '' }, options, isSelected, focus) {
+  const group = makeElement('div', rowClass ? `card-filter-group ${rowClass}` : 'card-filter-group');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', roleLabel || `${label}筛选`);
+  group.appendChild(makeElement('span', 'filter-group-label', label));
+  for (const option of options) {
+    group.appendChild(cardChip(keyPrefix, key, option.value, option.label, isSelected(option.value)));
+  }
+  container.appendChild(group);
+  if (focus.key === key) {
+    const nextFocus = [...group.querySelectorAll('button')]
+      .find((button) => button.dataset[`${keyPrefix}Value`] === focus.value);
+    nextFocus?.focus({ preventScroll: true });
+  }
+  return group;
+}
+
+function isNonDefaultCardSort(sort) {
+  return sort.parent.direction !== DEFAULT_CARD_SORT.parent.direction
+    || sort.child.by !== DEFAULT_CARD_SORT.child.by
+    || sort.child.direction !== DEFAULT_CARD_SORT.child.direction;
+}
+
+function makeFilterSectionToggle(section, controlsId, label, expanded, active = false) {
+  const button = makeElement(
+    'button',
+    `filter-chip filter-collapse-toggle${active ? ' is-active' : ''}`,
+    `${label} ${expanded ? '▴' : '▾'}`,
+  );
+  button.type = 'button';
+  button.dataset.filterSectionToggle = section;
+  button.setAttribute('aria-expanded', String(expanded));
+  button.setAttribute('aria-controls', controlsId);
+  return button;
+}
+
+// 排序胶囊复用筛选胶囊的外观与 aria-pressed 语义，单独占行；渲染顺序固定为 Label → 父票排序 → 子票排序 → 子票方向。
+function renderCardSortControls(container = cardFilterControls, focus = {}) {
+  appendChipGroup(container, {
+    keyPrefix: 'sort', key: CARD_SORT_GROUP_KEYS.parentDirection, label: '父票排序', roleLabel: '父票排序（按更新）', rowClass: 'card-sort-group',
+  }, CARD_SORT_DIRECTION_OPTIONS, (value) => value === cardSort.parent.direction, focus);
+  appendChipGroup(container, {
+    keyPrefix: 'sort', key: CARD_SORT_GROUP_KEYS.childBy, label: '子票排序', roleLabel: '子票排序依据', rowClass: 'card-sort-group',
+  }, CARD_SORT_BY_OPTIONS, (value) => value === cardSort.child.by, focus);
+  appendChipGroup(container, {
+    keyPrefix: 'sort', key: CARD_SORT_GROUP_KEYS.childDirection, label: '子票方向', roleLabel: '子票排序方向', rowClass: 'card-sort-group',
+  }, CARD_SORT_DIRECTION_OPTIONS, (value) => value === cardSort.child.direction, focus);
+  cardFilterControls.setAttribute('data-sort-note', sortNote(cardSort));
+}
+// 多选胶囊组的「全部」是清空项：值留空、带 filterClear，选中态看的是「一项都没选」。
+function appendMultiChipGroup(container, key, label, options, selectedValues, focus) {
+  const group = makeElement('div', 'card-filter-group');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', `${label}筛选`);
+  group.appendChild(makeElement('span', 'filter-group-label', label));
+  const clearChip = cardChip('filter', key, '', '全部', selectedValues.length === 0);
+  clearChip.dataset.filterClear = 'true';
+  group.appendChild(clearChip);
+  for (const option of options) {
+    group.appendChild(cardChip('filter', key, option.value, option.label, selectedValues.includes(option.value)));
+  }
+  container.appendChild(group);
+  if (focus.key !== key) return;
+  const nextFocus = [...group.querySelectorAll('button')]
+    .find((button) => (focus.clear ? button.dataset.filterClear === 'true' : button.dataset.filterValue === focus.value));
+  nextFocus?.focus({ preventScroll: true });
+}
+
+function renderCardFilterControls(view) {
+  const focused = document.activeElement?.closest?.('button[data-filter-group]');
+  const focus = {
+    key: focused?.dataset.filterGroup,
+    value: focused?.dataset.filterValue,
+    clear: focused?.dataset.filterClear === 'true',
+  };
+  const focusedSort = document.activeElement?.closest?.('button[data-sort-group]');
+  const sortFocus = {
+    key: focusedSort?.dataset.sortGroup,
+    value: focusedSort?.dataset.sortValue,
+  };
+  const focusedToggle = document.activeElement?.closest?.('button[data-filter-section-toggle]')?.dataset.filterSectionToggle;
+  cardFilterControls.replaceChildren();
+
+  const statusGroup = appendChipGroup(cardFilterControls, { keyPrefix: 'filter', key: 'status', label: '状态' },
+    [
+      { value: 'unfinished', label: '未完成' },
+      { value: 'ended', label: '已结束' },
+      { value: 'all', label: '全部' },
+      { value: 'blocked', label: '被阻塞' },
+    ], (value) => value === cardFilters.status, focus);
+
+  const sortCustomized = isNonDefaultCardSort(cardSort);
+  const activeExtraCount = cardFilters.types.length + cardFilters.labels.length + (sortCustomized ? 1 : 0);
+  const extraLabel = cardFilterSections.extra
+    ? '收起'
+    : (activeExtraCount > 0 ? `更多 (${activeExtraCount})` : '更多');
+  statusGroup.appendChild(makeFilterSectionToggle(
+    'extra', 'card-filter-extra', extraLabel, cardFilterSections.extra, !cardFilterSections.extra && activeExtraCount > 0,
+  ));
+
+  const extraSection = makeElement('div', 'card-filter-extra');
+  extraSection.id = 'card-filter-extra';
+  extraSection.hidden = !cardFilterSections.extra;
+  appendMultiChipGroup(extraSection, 'types', 'Type', view.typeOptions, cardFilters.types, focus);
+  appendMultiChipGroup(extraSection, 'labels', 'Label',
+    view.labelOptions.map((label) => ({ value: label, label })), cardFilters.labels, focus);
+
+  const sortToggleRow = makeElement('div', 'card-filter-group card-sort-toggle-row');
+  sortToggleRow.appendChild(makeFilterSectionToggle(
+    'sort', 'card-sort-controls', cardFilterSections.sort ? '收起排序' : '排序',
+    cardFilterSections.sort, !cardFilterSections.sort && sortCustomized,
+  ));
+  sortToggleRow.appendChild(makeElement('span', 'card-sort-summary', sortNote(cardSort)));
+  extraSection.appendChild(sortToggleRow);
+
+  const sortSection = makeElement('div', 'card-sort-controls');
+  sortSection.id = 'card-sort-controls';
+  sortSection.hidden = !cardFilterSections.sort;
+  renderCardSortControls(sortSection, sortFocus);
+  extraSection.appendChild(sortSection);
+  cardFilterControls.appendChild(extraSection);
+
+  if (focusedToggle) {
+    cardFilterControls.querySelector(`button[data-filter-section-toggle="${focusedToggle}"]`)?.focus({ preventScroll: true });
+  }
+}
+function syncSearchResetButton() {
+  cardSearchClear.hidden = cardSearch.text === '';
+}
+
+function getCardSearchForm() {
+  return document.getElementById('card-search');
+}
+
+// 输入框与「切到搜索模式补一次请求」共用同一入口：一处决定何时发请求、何时丢弃旧结果。
+function startBodySearch() {
+  const started = beginBodySearch(bodySearch, cardSearch.text);
+  bodySearch = started.state;
+  if (started.requestId) {
+    void fetchBodySearch(started.requestId, started.state.text);
+  } else {
+    // 清空输入等价于没有检索：错误与「正在搜索」随旧词一起消失。
+    setBodySearchStatus('');
+    renderList();
+    renderPreviewSearchHighlight();
+  }
+}
+
+// 防抖只作用于输入：模式切换、清空与刷新走立即路径（见各自处理函数）。
+const bodySearchDebounce = createDebounce(BODY_SEARCH_DEBOUNCE_MS, () => startBodySearch());
+
+function setBodySearchStatus(message, isError = false) {
+  bodySearchStatusLine.textContent = message;
+  bodySearchStatusLine.classList.toggle('is-error', isError && message !== '');
+  bodySearchStatusLine.hidden = message === '';
+  // 结果行与状态行互斥：同一处只留一句话，不叠两行小字。
+  if (message !== '') {
+    bodySearchResult.hidden = true;
+    bodySearchSwitchAll.hidden = true;
+  }
+}
+
+// 结果行：本视图与全库两个命中数、不可读卡片数，以及「切换到全部」这一个显式入口。
+// 两者都为 0 时不显示数字，只说「无命中」；不可读提示照常跟在后面。
+// 在途检索期间收起结果行：那一行的数字属于上一个检索词，不能让用户拿它做判断。
+function renderBodySearchResult(view) {
+  const busy = bodySearchBusy(bodySearch, { mode: cardSearch.mode });
+  const summary = view && !busy
+    ? bodySearchSummary(bodySearch, {
+      mode: cardSearch.mode,
+      stale: snapshotStale.hidden === false,
+      visibleIds: viewVisibleIds(view),
+      status: cardFilters.status,
+    })
+    : null;
+  bodySearchResult.hidden = !summary;
+  bodySearchSwitchAll.hidden = !summary?.canSwitchToAll;
+  if (!summary) {
+    bodySearchCounts.textContent = '';
+    return;
+  }
+  const shown = [];
+  if (!summary.none) {
+    shown.push(`本视图命中 ${summary.viewHits}`);
+    shown.push(`全库命中 ${summary.libraryHits}`);
+  }
+  if (summary.unreadable > 0) shown.push(`${summary.unreadable} 张正文不可读，未计入搜索`);
+  bodySearchCounts.textContent = shown.length ? shown.join(' · ') : '无命中';
+}
+
+function updateBodySearchStatus() {
+  if (!snapshot?.root || snapshotStale.hidden === false) {
+    setBodySearchStatus('');
+    return;
+  }
+  if (cardSearch.mode !== 'search' || cardSearch.text === '') {
+    setBodySearchStatus('');
+    return;
+  }
+  if (bodySearchBusy(bodySearch, { mode: cardSearch.mode })) {
+    setBodySearchStatus('正在搜索…');
+    return;
+  }
+  if (bodySearch.error) {
+    setBodySearchStatus(`正文检索失败：${bodySearch.error}`, true);
+    return;
+  }
+  setBodySearchStatus('');
+}
+
+// 快照过期（刷新失败）或没有工作区时，检索输入框与模式切换一律停手。
+function syncSearchControls() {
+  const usable = searchControlsUsable({
+    root: snapshot?.root,
+    stale: snapshotStale.hidden === false,
+  });
+  cardSearchInput.disabled = !usable;
+  for (const button of cardSearchModes.querySelectorAll('[data-search-mode]')) button.disabled = !usable;
+  getCardSearchForm()?.setAttribute('aria-disabled', String(!usable));
+}
+
+function clearBodySearchForStaleSnapshot() {
+  bodySearchDebounce.cancel();
+  bodySearch = applySnapshotStale(bodySearch);
+  setBodySearchStatus('');
+}
+
+function updateSearchModeButtons() {
+  for (const button of cardSearchModes.querySelectorAll('[data-search-mode]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.searchMode === cardSearch.mode));
+  }
+}
+
+function resetCardSearch() {
+  const changed = cardSearch.text !== '' || cardSearch.mode !== 'filter';
+  // 正文检索与检索框同寿命：清空检索词也清掉命中、在途请求与待发的防抖计时。
+  bodySearchDebounce.cancel();
+  bodySearch = createBodySearchState();
+  setBodySearchStatus('');
+  if (!changed) return false;
+  cardSearch = { text: '', mode: 'filter' };
+  cardSearchInput.value = '';
+  updateSearchModeButtons();
+  syncSearchResetButton();
+  return true;
+}
+
+function listView() {
+  return deriveCardFilterView(snapshot, {
+    ...cardFilters,
+    text: cardSearch.mode === 'filter' ? cardSearch.text : undefined,
+    sort: cardSort,
+  });
+}
+
+// 预览里的卡片一旦被筛掉就整段退出：预览、选中与在途读取一起作废，不留缓存正文冒充可见对象。
+function dropExcludedPreview() {
+  previewRequest += 1;
+  selectedId = null;
+  selectedContentHash = null;
+  selectedPreviewRecord = null;
+  selectedPreviewMarkdown = null;
+  narrowPreviewOpen = false;
+  updateResponsiveView();
+  preview.replaceChildren(makeElement('p', 'empty-note', '选择一张卡片以只读读取并预览对应文件。'));
+  // 预览退出时预览刻度一起消失，列表面板刻度仍按命中卡片保留。
+  clearTicks(tickRails.get(preview));
+  refreshTickRails();
+}
+
+// 渲染前核对：可见集合按「本次渲染实际画出的卡片」（含折叠状态）判定，与结果行统计用的
+// viewVisibleIds 分开。核对本身不碰 DOM；被筛掉时只清选中，卡片照常在随后的渲染里画完。
+function syncPreviewVisibility(view) {
+  if (!snapshot || selectedId === null) return;
+  const visibleIds = renderedCardIds(view, { isCollapsed: (id) => collapsedParents.has(id) });
+  const retained = previewRetained({ selectedId, visibleIds, exists: (id) => !!findObject(id) });
+  if (window.__mlpDiag) console.debug('[mlp-diag] preview check', { selectedId, retained, visibleCount: visibleIds.length });
+  if (retained) return;
+  dropExcludedPreview();
+}
+
+// 诊断开关：控制台执行 window.__mlpDiag = true 后重载面板，可见渲染与刻度链路的逐轮日志。
+// 定位完成后与 module-preflight.mjs 一起删除。
+window.__mlpDiag = false;
+
+function renderList() {
+  if (window.__mlpDiag) console.debug('[mlp-diag] renderList', { selectedId, status: cardFilters.status, parents: snapshot?.parents?.length, tickets: snapshot?.tickets?.length });
+  const scrollTop = listScrollTop();
+  const pageScrollTop = window.scrollY;
+  objectList.replaceChildren();
+  if (!snapshot) {
+    cardFilterControls.replaceChildren();
+    syncSearchResetButton();
+    updateBodySearchStatus();
+    renderBodySearchResult(null);
+    setListScrollTop(scrollTop);
+    window.scrollTo(0, pageScrollTop);
+    hideBackToParent();
+    return;
+  }
+
+  const view = listView();
+  if (window.__mlpDiag) console.debug('[mlp-diag] renderList view', { status: cardFilters.status, groups: view.groups.map((g) => `${g.parent.id}:${g.showParent}[${g.children.length}]`), unowned: view.unowned.length, visibleCount: view.visibleCount });
+  // 预览核对必须在同一轮渲染内、且先于画卡片：清掉选中后画的卡片才不带旧高亮。
+  syncPreviewVisibility(view);
+  // 搜索模式只在命中的卡片上做标记，不改变可见集合：未命中的卡片与改动前逐像素一致。
+  const hitCounts = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
+  const createMarkedCard = (item, child = false) => createCard(item, child, hitCounts[item.id] || 0);
+  renderCardFilterControls(view);
+  for (const [groupIndex, { parent, showParent, children }] of view.groups.entries()) {
+    const collapsed = collapsedParents.has(parent.id);
+    const group = makeElement('section', `object-group${groupIndex % 2 ? ' object-group--alternate' : ''}`);
+    group.dataset.parentId = parent.id;
+    group.dataset.parentTitle = parent.title || '未命名对象';
+    const heading = makeElement('div', 'object-group-heading');
+    const headingText = parent.typeLabel || '父对象';
+    heading.appendChild(makeElement('h3', '', showParent
+      ? headingText
+      : `${headingText}：${parent.title || '未命名对象'}`));
+    const childCount = (parent.childIds || []).length;
+    const countLabel = parent.virtual
+      ? `${childCount} 张归属未确定票据`
+      : parent.kind === 'spec' ? `${childCount} 张实施票`
+        : parent.kind === 'map' ? `${childCount} 张决策票` : `${childCount} 张目录内票据`;
+    heading.appendChild(makeElement('p', '', countLabel));
+    if (children.length) {
+      const collapseButton = makeElement('button', 'collapse-button', collapsed ? '展开子票' : '收起子票');
+      collapseButton.type = 'button';
+      collapseButton.appendChild(makeIcon(collapsed ? 'chevronRight' : 'chevronDown'));
+      collapseButton.setAttribute('aria-expanded', String(!collapsed));
+      collapseButton.setAttribute('aria-controls', `children-${parent.id}`);
+      collapseButton.dataset.collapseParent = parent.id;
+      heading.appendChild(collapseButton);
+    }
+    group.appendChild(heading);
+    if (showParent) group.appendChild(createMarkedCard(parent));
+
+    if (children.length) {
+      const childList = makeElement('div', 'child-list');
+      childList.id = `children-${parent.id}`;
+      childList.hidden = collapsed;
+      childList.setAttribute('aria-label', `${parent.title} 的目录内票据`);
+      for (const child of children) childList.appendChild(createMarkedCard(child, true));
+      group.appendChild(childList);
+    }
+    objectList.appendChild(group);
+  }
+
+  if (view.unowned.length) {
+    const section = makeElement('section', 'unowned-section');
+    section.appendChild(makeElement('h3', '', '归属不明确的票据候选'));
+    section.appendChild(makeElement('p', '', '保留路径、原因和可读预览；不猜测父级。'));
+    for (const item of view.unowned) section.appendChild(createMarkedCard(item, true));
+    objectList.appendChild(section);
+  }
+
+  if (view.visibleCount === 0 && view.totalCount > 0) {
+    const emptyNote = makeElement('p', 'empty-note', '当前筛选没有匹配的卡片。');
+    const clearButton = makeElement('button', 'secondary-button', '清除筛选');
+    clearButton.type = 'button';
+    clearButton.dataset.cardFilterReset = 'true';
+    emptyNote.appendChild(clearButton);
+    objectList.appendChild(emptyNote);
+  } else if (view.totalCount === 0 && snapshot.errors.length) {
+    objectList.appendChild(makeElement('p', 'empty-note', '无法完整读取约定目录；上方错误不是空项目状态。'));
+  } else if (view.totalCount === 0) {
+    const message = snapshot.scratchPresent
+      ? '约定目录中没有可识别的规格、探索地图或票据。可识别文件位置：.scratch/<feature>/spec.md、map.md 与 issues/*.md。'
+      : '你已手动选择的目录没有 .scratch 约定目录；当前没有可识别的本地对象。面板不会创建目录或文件。';
+    objectList.appendChild(makeElement('p', 'empty-note', message));
+  }
+
+  listSummary.textContent = `显示 ${view.visibleCount} / 共 ${view.totalCount} 张卡片`
+    + (snapshot.errors.length ? ` · ${snapshot.errors.length} 项读取错误` : '');
+  syncSearchResetButton();
+  updateBodySearchStatus();
+  renderBodySearchResult(view);
+  setListScrollTop(scrollTop);
+  window.scrollTo(0, pageScrollTop);
+  // 列表重排、筛选或药丸变化后，刻度按新的卡片位置重算。
+  refreshTickRails();
+  refreshBackToParent();
+}
+
+function renderSnapshot(nextSnapshot) {
+  snapshot = nextSnapshot;
+  promptConfiguration = nextSnapshot?.promptTemplates || promptConfiguration;
+  syncViewVisibility();
+  updateDirectoryButton(snapshot);
+  syncDocsWithSnapshot();
+  if (!snapshot?.root) {
+    collapsedParents.clear();
+    narrowPreviewOpen = false;
+    updateResponsiveView();
+    snapshotStale.hidden = true;
+    snapshotStale.textContent = '';
+    syncSearchControls();
+    hideBackToParent();
+    return;
+  }
+
+  snapshotStale.hidden = true;
+  snapshotStale.textContent = '';
+  updateResponsiveView();
+  rootInput.value = snapshot.root;
+  renderErrors();
+  renderList();
+  syncSearchControls();
+
+  if (selectedId && !findObject(selectedId)) {
+    showUnavailable(selectedPreviewRecord, '所选对象已不在最新扫描结果中；没有显示缓存正文。可再次刷新检查它是否已移回。');
+  } else if (selectedId && !renderedCardIds(listView(), { isCollapsed: (id) => collapsedParents.has(id) }).includes(selectedId)) {
+    // 刷新后卡片还在、只是被当前筛选排除：同样退出预览，不留一块指向不可见对象的正文。
+    // renderList() 已完整画完新视图，这里清选中不会留下空白列表。
+    dropExcludedPreview();
+  } else if (selectedId) {
+    const buttons = objectList.querySelectorAll('[data-object-id]');
+    for (const button of buttons) {
+      button.setAttribute('aria-pressed', String(button.dataset.objectId === selectedId));
+    }
+  } else {
+    preview.replaceChildren(makeElement('p', 'empty-note', '选择一张卡片以只读读取并预览对应文件。'));
+  }
+}
+
+let selectedPreviewRecord = null;
+
+// 行内文本按命中切开后逐段写入文本节点：命中段用 <mark>，其余原样。
+// 只处理 `[可见文字](目标)` 这层结构：方括号与目标原样留下，链接目标不参与标记。
+function appendTokenText(parent, value, searchTerms) {
+  const text = String(value);
+  const segments = searchTerms?.length ? linkStructureSegments(text, searchTerms) : [{ text, hit: false }];
+  for (const segment of segments) {
+    if (!segment.hit) {
+      parent.appendChild(document.createTextNode(segment.text));
+      continue;
+    }
+    const mark = document.createElement('mark');
+    mark.className = 'search-hit';
+    mark.textContent = segment.text;
+    parent.appendChild(mark);
+  }
+}
+
+function linkStructureSegments(text, searchTerms) {
+  const out = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(/\[([^\]]*)\]\(([^)]*)\)/g)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) out.push(...splitTextByTerms(text.slice(lastIndex, index), searchTerms));
+    out.push({ text: '[' }, ...splitTextByTerms(match[1], searchTerms), { text: `](${match[2]})` });
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < text.length) out.push(...splitTextByTerms(text.slice(lastIndex), searchTerms));
+  return out;
+}
+
+function renderInline(parent, source, searchTerms = null) {
+  const text = String(source);
+  const token = /(`[^`]*`|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\))/g;
+  let lastIndex = 0;
+  for (const match of text.matchAll(token)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) appendTokenText(parent, text.slice(lastIndex, index), searchTerms);
+    const raw = match[0];
+    if (raw.startsWith('`')) {
+      const code = makeElement('code', '');
+      code.textContent = raw.slice(1, -1);
+      parent.appendChild(code);
+    } else if (raw.startsWith('**') || raw.startsWith('__')) {
+      const strong = makeElement('strong', '');
+      appendTokenText(strong, raw.slice(2, -2), searchTerms);
+      parent.appendChild(strong);
+    } else if (raw.startsWith('*') || raw.startsWith('_')) {
+      const em = makeElement('em', '');
+      appendTokenText(em, raw.slice(1, -1), searchTerms);
+      parent.appendChild(em);
+    } else {
+      const linkText = match[2];
+      const destination = match[3];
+      let safeUrl = null;
+      try {
+        const parsed = new URL(destination);
+        if (['http:', 'https:', 'mailto:'].includes(parsed.protocol)) safeUrl = parsed.href;
+      } catch {
+        safeUrl = null;
+      }
+      if (safeUrl) {
+        const link = makeElement('a', '');
+        // 只有链接可见文字参与高亮；href 原样保留，不参与匹配。
+        appendTokenText(link, linkText, searchTerms);
+        link.href = safeUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        parent.appendChild(link);
+      } else {
+        appendTokenText(parent, raw, searchTerms);
+      }
+    }
+    lastIndex = index + raw.length;
+  }
+  if (lastIndex < text.length) appendTokenText(parent, text.slice(lastIndex), searchTerms);
+}
+
+function renderMarkdown(host, markdown, headings = null, searchTerms = null) {
+  host.replaceChildren();
+  const lines = String(markdown).split(/\r?\n/);
+  // 章节 id 由服务端从同一份正文派生；渲染时按出现顺序对齐，重复标题也能各得唯一锚点。
+  const anchors = (headings ?? []).map((heading) => ({
+    id: heading.id,
+    level: heading.level,
+    text: heading.text,
+  }));
+  let anchorCursor = 0;
+  let index = 0;
+  let paragraph = [];
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const block = document.createElement('p');
+    renderInline(block, paragraph.join(' '), searchTerms);
+    host.appendChild(block);
+    paragraph = [];
+  };
+  const isBlockStart = (line) => /^(?:#{1,6}[ \t]+|```|~~~|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+|\|.*\|[ \t]*$|(?:[-*_][ \t]*){3,}$)/.test(line.trim());
+  const tableCells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushParagraph();
+      index += 1;
+      continue;
+    }
+
+    const fence = /^(```|~~~)(.*)$/.exec(trimmed);
+    if (fence) {
+      flushParagraph();
+      const marker = fence[1];
+      const codeLines = [];
+      index += 1;
+      while (index < lines.length && !lines[index].trim().startsWith(marker)) {
+        codeLines.push(lines[index]);
+        index += 1;
+      }
+      if (index < lines.length) index += 1;
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      appendTokenText(code, codeLines.join('\n'), searchTerms);
+      pre.appendChild(code);
+      host.appendChild(pre);
+      continue;
+    }
+
+    const heading = /^(#{1,6})[ \t]+(.+)$/.exec(trimmed);
+    if (heading) {
+      flushParagraph();
+      const level = heading[1].length;
+      const text = heading[2].trim().replace(/[ \t]*#*[ \t]*$/, '');
+      const element = document.createElement(`h${level}`);
+      renderInline(element, text, searchTerms);
+      const anchor = anchors[anchorCursor];
+      if (anchor && anchor.level === level && anchor.text === text) {
+        anchorCursor += 1;
+        element.id = anchor.id;
+        element.dataset.skillHeading = anchor.id;
+        element.tabIndex = -1;
+      }
+      host.appendChild(element);
+      index += 1;
+      continue;
+    }
+
+    if (/^(?:[-*_][ \t]*){3,}$/.test(trimmed)) {
+      flushParagraph();
+      host.appendChild(document.createElement('hr'));
+      index += 1;
+      continue;
+    }
+
+    if (/^\|.*\|[ \t]*$/.test(trimmed) && index + 1 < lines.length
+      && /^\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?$/.test(lines[index + 1].trim())) {
+      flushParagraph();
+      const headers = tableCells(trimmed);
+      const table = document.createElement('table');
+      const head = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      for (const value of headers) {
+        const cell = document.createElement('th');
+        renderInline(cell, value, searchTerms);
+        headRow.appendChild(cell);
+      }
+      head.appendChild(headRow);
+      table.appendChild(head);
+      index += 2;
+      const body = document.createElement('tbody');
+      while (index < lines.length && /^\|.*\|[ \t]*$/.test(lines[index].trim())) {
+        const row = document.createElement('tr');
+        for (const value of tableCells(lines[index])) {
+          const cell = document.createElement('td');
+          renderInline(cell, value, searchTerms);
+          row.appendChild(cell);
+        }
+        body.appendChild(row);
+        index += 1;
+      }
+      table.appendChild(body);
+      host.appendChild(table);
+      continue;
+    }
+
+    if (/^>[ \t]?/.test(trimmed)) {
+      flushParagraph();
+      const quote = document.createElement('blockquote');
+      const content = [];
+      while (index < lines.length && /^>[ \t]?/.test(lines[index].trim())) {
+        content.push(lines[index].trim().replace(/^>[ \t]?/, ''));
+        index += 1;
+      }
+      const block = document.createElement('p');
+      renderInline(block, content.join(' '), searchTerms);
+      quote.appendChild(block);
+      host.appendChild(quote);
+      continue;
+    }
+
+    const unordered = /^([-*+])[ \t]+(.+)$/.exec(trimmed);
+    const ordered = /^\d+[.)][ \t]+(.+)$/.exec(trimmed);
+    if (unordered || ordered) {
+      flushParagraph();
+      const rootList = document.createElement(ordered ? 'ol' : 'ul');
+      // 缩进更深的一层挂到上一项里，保留原文的层级关系，而不是压平成同级项。
+      const stack = [{ indent: line.length - line.trimStart().length, list: rootList }];
+      while (index < lines.length) {
+        const current = lines[index];
+        const currentTrimmed = current.trim();
+        const indent = current.length - current.trimStart().length;
+        const isOrdered = /^\d+[.)][ \t]+/.test(currentTrimmed);
+        const match = isOrdered
+          ? /^\d+[.)][ \t]+(.+)$/.exec(currentTrimmed)
+          : /^[-*+][ \t]+(.+)$/.exec(currentTrimmed);
+        if (!match) break;
+        while (stack.length > 1 && indent < stack.at(-1).indent) stack.pop();
+        if (indent > stack.at(-1).indent) {
+          const parentItem = stack.at(-1).list.lastElementChild;
+          if (parentItem) {
+            const nested = document.createElement(isOrdered ? 'ol' : 'ul');
+            parentItem.appendChild(nested);
+            stack.push({ indent, list: nested });
+          }
+        }
+        const item = document.createElement('li');
+        renderInline(item, match[1], searchTerms);
+        stack.at(-1).list.appendChild(item);
+        index += 1;
+      }
+      host.appendChild(rootList);
+      continue;
+    }
+
+    if (paragraph.length && isBlockStart(trimmed)) flushParagraph();
+    paragraph.push(trimmed);
+    index += 1;
+  }
+  flushParagraph();
+}
+
+function showUnavailable(item, message) {
+  preview.replaceChildren();
+  if (item) {
+    preview.appendChild(makeElement('h3', 'preview-title', item.title || '对象不可用'));
+    preview.appendChild(makeElement('code', 'card-path', item.relativePath || '路径未知'));
+  }
+  const warning = makeElement('p', 'preview-unavailable', message);
+  warning.setAttribute('role', 'alert');
+  preview.appendChild(warning);
+  // 预览不可用时正文里没有命中：刻度不能留在旧位置上冒充结果。
+  refreshTickRails();
+}
+
+function markSnapshotStale(message) {
+  snapshotStale.hidden = false;
+  snapshotStale.textContent = message;
+  // 快照不可信就不再假装检索有效：停用控件、清掉已显示的命中，并作废在途请求。
+  clearBodySearchForStaleSnapshot();
+  selectedPreviewMarkdown = null;
+  syncSearchControls();
+  for (const button of objectList.querySelectorAll('[data-object-id]')) button.disabled = true;
+  showUnavailable(selectedPreviewRecord, '刷新失败；当前文件内容不可确认，已隐藏旧预览。请修复原因后再次刷新。');
+}
+
+function renderPreview(item, markdown, { highlight = false } = {}) {
+  preview.replaceChildren();
+  previewActions.replaceChildren();
+  previewActions.hidden = item.kind !== 'ticket';
+  if (item.kind === 'ticket') previewActions.appendChild(createCardAction(item));
+  const heading = makeElement('h3', 'preview-title', item.title || '未命名对象');
+  preview.appendChild(heading);
+  preview.appendChild(makeElement('code', 'card-path', item.relativePath || '路径未知'));
+
+  const fields = document.createElement('dl');
+  fields.className = 'preview-meta';
+  const values = [
+    ['类型', item.typeLabel || '未知类型'],
+    ['识别状态', item.recognition || '部分识别'],
+    ['Status', item.status || '未记录'],
+    ['Status 来源', item.statusSource || '未记录'],
+  ];
+  if (item.category) values.push(['Category', item.category]);
+  if (hasRecordedValue(item.assignee)) values.push(['Assignee', item.assignee]);
+  if (item.blockedBy?.length) values.push(['Blocked by', item.blockedBy.join(', ')]);
+  if (item.blocked) values.push(['阻塞', '被阻塞：存在未完成的依赖票']);
+  if (showsProgress(item)) values.push(['进度', progressMeter(item.progress)]);
+  values.push(['Label', item.labels?.length ? item.labels.join(', ') : '未记录']);
+  for (const [label, value] of values) {
+    fields.appendChild(makeElement('dt', '', label));
+    const cell = makeElement('dd', '');
+    if (typeof value === 'string') cell.textContent = value;
+    else cell.appendChild(value);
+    fields.appendChild(cell);
+  }
+  preview.appendChild(fields);
+
+  if (item.findings?.length) {
+    const headingFindings = makeElement('h4', '', '识别说明');
+    preview.appendChild(headingFindings);
+    const list = document.createElement('ul');
+    list.className = 'findings';
+    for (const finding of item.findings) list.appendChild(makeElement('li', '', finding));
+    preview.appendChild(list);
+  }
+
+  const body = makeElement('div', 'markdown-body');
+  // 高亮只取「当前搜索结果 + 搜索模式 + 可信快照」；缺一条就退回普通渲染。
+  const terms = highlight && hasSearchHit(item.id) ? splitSearchTerms(bodySearch.text) : [];
+  renderMarkdown(body, markdown, null, terms.length ? terms : null);
+  preview.appendChild(body);
+  if (terms.length) bringFirstHitIntoView(body);
+  // 刻度与正文高亮同源：同一份命中、同一时刻出现或消失。
+  refreshTickRails();
+}
+
+function hasSearchHit(id) {
+  // 与卡片命中标记同源：同一组条件决定「这张卡现在算不算命中」。
+  const hits = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
+  return (hits[id] || 0) > 0;
+}
+
+function previewTarget() {
+  return isNarrowCanvas() ? window : preview;
+}
+
+// 正文里的命中标记：只读当前预览里真正画出来的那些，与高亮同一来源。
+function activeHitMarks() {
+  return [...preview.querySelectorAll('.markdown-body mark.search-hit')];
+}
+
+// 首个命中停在预览区垂直中线略上方：读起来像「这一句在这里」，而不是被顶到最上面。
+function bringFirstHitIntoView(host) {
+  const first = host.querySelector('mark.search-hit');
+  if (!first) return;
+  // 先定位、再起脉冲：滚动本身就是一次动画，不叠加。
+  const scroller = previewTarget();
+  const hitRect = first.getBoundingClientRect();
+  const previewRect = preview.getBoundingClientRect();
+  const visibleHeight = scroller === window ? Math.min(window.innerHeight, previewRect.bottom) : previewRect.height;
+  const targetTop = (scroller === window ? 0 : previewRect.top) + visibleHeight * 0.4;
+  const nextTop = (scroller === window ? window.scrollY : preview.scrollTop) + hitRect.top - targetTop;
+  scroller.scrollTo({ top: Math.max(0, nextTop), left: 0 });
+  // 类只加在首个命中上：其余命中保持静态，本就由 renderMarkdown 保证。
+  first.classList.add('search-hit--first');
+}
+
+async function loadPreview(id, { preserveBaseline = false, enterPreview = true } = {}) {
+  const nextRecord = findObject(id);
+  if (!preserveBaseline) selectedContentHash = nextRecord?.contentHash ?? null;
+  selectedId = id;
+  selectedPreviewRecord = nextRecord;
+  renderList();
+  if (enterPreview) {
+    savedListScrollTop = listScrollTop();
+    savedWindowScrollY = window.scrollY;
+    narrowPreviewOpen = true;
+    updateResponsiveView();
+    if (isNarrowCanvas()) previewHeading.focus();
+  }
+  const requestId = ++previewRequest;
+  selectedPreviewMarkdown = null;
+  if (selectedPreviewRecord?.virtual) {
+    const progressRow = makeElement('div', 'preview-progress-row');
+    progressRow.appendChild(progressMeter(selectedPreviewRecord.progress));
+    preview.replaceChildren(
+      makeElement('h3', 'preview-title', selectedPreviewRecord.title || '未知父级'),
+      makeElement('code', 'card-path', selectedPreviewRecord.relativePath || '路径未知'),
+      makeElement('p', 'preview-unavailable', '该父级由面板合成，无对应文件。'),
+      progressRow,
+      makeElement('p', 'empty-note', selectedPreviewRecord.virtualReason || '票据无法对应到可读取的父文件。'),
+    );
+    setNotice('所选父级由面板合成，无对应文件。');
+    return true;
+  }
+  preview.replaceChildren(makeElement('p', 'empty-note', '正在只读读取文件…'));
+  try {
+    const result = await host.transport.readObject(id);
+    if (requestId !== previewRequest || selectedId !== id) return false;
+    if (result.object) {
+      selectedPreviewRecord = result.object;
+      const index = snapshot.parents.findIndex((item) => item.id === id);
+      if (index >= 0) snapshot.parents[index] = { ...snapshot.parents[index], ...result.object };
+      const ticketIndex = snapshot.tickets.findIndex((item) => item.id === id);
+      if (ticketIndex >= 0) {
+        snapshot.tickets[ticketIndex] = { ...snapshot.tickets[ticketIndex], ...result.object };
+      }
+      const unownedIndex = snapshot.unowned.findIndex((item) => item.id === id);
+      if (unownedIndex >= 0) {
+        snapshot.unowned[unownedIndex] = { ...snapshot.unowned[unownedIndex], ...result.object };
+      }
+      renderList();
+    }
+    if (result.unavailable) {
+      const message = result.message || '当前文件不可读取。';
+      showUnavailable(result.object || selectedPreviewRecord, message);
+      setNotice(message, true);
+      return false;
+    }
+    selectedContentHash = result.contentHash ?? result.object?.contentHash ?? null;
+    selectedPreviewMarkdown = result.markdown;
+    renderPreview(result.object, result.markdown, { highlight: true });
+    setNotice(`已只读预览：${result.object.relativePath}`);
+    return true;
+  } catch (error) {
+    if (requestId !== previewRequest) return false;
+    showUnavailable(selectedPreviewRecord, error.message);
+    setNotice(error.message, true);
+    return false;
+  }
+}
+
+// 检索结算后按「同一份正文」重画预览：命中是渲染层的事，不重新读盘、也不改文件。
+// 是否高亮仍由 hasSearchHit 把关，因此清空、切回筛选、快照过期都会自然退回普通渲染。
+function renderPreviewSearchHighlight() {
+  if (selectedId === null || selectedPreviewMarkdown === null) return;
+  if (!selectedPreviewRecord || !findObject(selectedId)) return;
+  renderPreview(selectedPreviewRecord, selectedPreviewMarkdown, { highlight: true });
+}
+
+async function withBusy(buttons, operation) {
+  if (busy) return;
+  busy = true;
+  const controls = [...new Set(buttons.filter(Boolean))];
+  const previousDisabled = controls.map((button) => button.disabled);
+  for (const button of controls) button.disabled = true;
+  try {
+    await operation();
+  } finally {
+    busy = false;
+    controls.forEach((button, index) => {
+      button.disabled = previousDisabled[index];
+    });
+    updateDirectoryButton();
+  }
+}
+
+function showPathDialog() {
+  closeDirectoryMenu(false);
+  closeEntryChooser(false);
+  if (!pathDialog.open) pathDialog.showModal();
+  rootInput.focus();
+}
+
+// ---- 一级「文档」视图：约定位置项目文档的只读发现与预览 ----
+// 文档只经 listDocs / readDoc 两条只读通道取得，不进入票据快照、卡片列表与正文搜索缓存。
+
+function syncPrimaryTabs() {
+  const showTabs = !!snapshot?.root && promptTemplateView.hidden && skillView.hidden && skillDetail.hidden;
+  primaryTabs.hidden = !showTabs;
+  for (const button of primaryTabButtons) {
+    const active = button.dataset.primaryView === primaryView;
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+  }
+  docsView.hidden = !showTabs || primaryView !== 'docs';
+}
+
+function updateDocsResponsive() {
+  const previewOnly = isNarrowCanvas() && docsState.narrowPreviewOpen;
+  docsColumns.classList.toggle('preview-view', previewOnly);
+  docsReturnButton.hidden = !previewOnly;
+}
+
+function setDocsError(message) {
+  docsError.hidden = !message;
+  docsError.textContent = message || '';
+}
+
+function renderDocsTree() {
+  docsTree.replaceChildren();
+  // 过滤只缩小「显示集合」：选中项与预览不因过滤被清掉，过滤状态随一级标签切换保留。
+  const shownGroups = filterDocGroups(docsState.groups, docsState.filter);
+  if (docsState.status === 'loading' && !docsState.groups.length) {
+    docsSummary.textContent = '正在只读发现项目文档…';
+  } else if (docsState.status === 'error') {
+    docsSummary.textContent = '项目文档发现失败。';
+  } else {
+    docsSummary.textContent = docsState.filter.trim()
+      ? docsFilteredSummaryText(docsState.groups, shownGroups)
+      : docsSummaryText(docsState.groups, docsState.truncated);
+  }
+  docsFilterClear.hidden = docsFilterInput.value === '';
+  setDocsError(docsState.status === 'error' ? docsState.error : '');
+  for (const group of shownGroups) {
+    const collapsed = docsState.collapsed.has(group.id);
+    const section = makeElement('section', 'docs-group');
+    const toggle = makeElement('button', 'docs-group-toggle');
+    toggle.type = 'button';
+    toggle.dataset.docsGroup = group.id;
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.appendChild(makeElement('span', 'docs-group-caret', collapsed ? '▸' : '▾'));
+    toggle.appendChild(makeElement('span', 'docs-group-label', group.label));
+    toggle.appendChild(makeElement('span', 'docs-group-count', String(group.docs.length)));
+    section.appendChild(toggle);
+    if (!collapsed) {
+      const list = makeElement('div', 'docs-group-list');
+      for (const doc of group.docs) {
+        const button = makeElement('button', 'object-card docs-item');
+        button.type = 'button';
+        button.dataset.docPath = doc.path;
+        button.setAttribute('aria-pressed', String(doc.path === docsState.selectedPath));
+        const main = makeElement('span', 'card-main');
+        main.appendChild(makeElement('span', 'card-title', doc.name));
+        const directory = docDirectory(doc.path);
+        main.appendChild(makeElement('code', 'card-path', directory ? `${directory}/` : '工作区根'));
+        button.appendChild(main);
+        const facts = makeElement('span', 'card-facts');
+        if (doc.kind === 'yaml') addChip(facts, 'type-chip', 'YAML');
+        if (doc.feature) addChip(facts, 'label-chip', `特性：${doc.feature}`);
+        if (doc.oversize) addChip(facts, 'label-chip', '超过 1 MiB');
+        if (facts.childNodes.length) button.appendChild(facts);
+        list.appendChild(button);
+      }
+      section.appendChild(list);
+    }
+    docsTree.appendChild(section);
+  }
+  if (docsState.status === 'ready' && !docsState.groups.length) {
+    docsTree.appendChild(makeElement('p', 'empty-note', '当前工作区没有约定位置的 .md / .yaml 项目文档。'));
+  }
+}
+
+async function copyDocPath(doc) {
+  try {
+    const absolutePath = absoluteMarkdownPath({ relativePath: doc.path });
+    await writeClipboard(absolutePath);
+    setNotice(`已复制文档绝对路径：${absolutePath}`);
+  } catch (error) {
+    setNotice(`复制文档路径失败：${error instanceof Error ? error.message : String(error)}`, true);
+  }
+}
+
+async function copyDocReference(doc) {
+  try {
+    let absolutePath = '';
+    try {
+      absolutePath = absoluteMarkdownPath({ relativePath: doc.path });
+    } catch {
+      absolutePath = '';
+    }
+    await writeClipboard(buildDocReferencePrompt(doc, absolutePath));
+    setNotice(`已复制「${doc.name}」引用提示词。仅复制，不会创建、切换、预填或发送会话。`);
+  } catch (error) {
+    setNotice(`复制引用提示词失败：${error instanceof Error ? error.message : String(error)}`, true);
+  }
+}
+
+// 宿主不支持或打开失败都只给提示，面板内只读预览保持不动。
+async function openDocOriginal(doc) {
+  try {
+    const result = await host.openDocFile(doc);
+    setNotice(result?.message || '已请求打开原文件。', result?.requested === false && result?.fallback !== 'preview');
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+function createDocActions(doc, { canOpen = true } = {}) {
+  const bar = makeElement('div', 'docs-actions');
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', `「${doc.name}」快捷动作`);
+  const actions = [
+    ['复制路径', '复制文档的绝对路径', () => copyDocPath(doc)],
+    ['复制引用提示词', '复制引导 Agent 阅读该文档的提示词', () => copyDocReference(doc)],
+  ];
+  if (canOpen) actions.push(['打开原文件', host?.openFileActionTitle?.(doc) || '打开原文件', () => openDocOriginal(doc)]);
+  for (const [label, title, run] of actions) {
+    const button = makeElement('button', 'secondary-button docs-action', label);
+    button.type = 'button';
+    button.title = title;
+    button.addEventListener('click', () => void withBusy([button], run));
+    bar.appendChild(button);
+  }
+  return bar;
+}
+
+function showDocsPlaceholder(message) {
+  docsPreview.replaceChildren(makeElement('p', 'empty-note', message));
+}
+
+function showDocUnavailable(doc, docPath, message) {
+  docsPreview.replaceChildren();
+  docsPreview.appendChild(makeElement('h3', 'preview-title', doc?.name || docPath || '文档不可用'));
+  docsPreview.appendChild(makeElement('code', 'card-path', doc?.path || docPath || '路径未知'));
+  if (doc) docsPreview.appendChild(createDocActions(doc, { canOpen: false }));
+  const warning = makeElement('p', 'preview-unavailable', message);
+  warning.setAttribute('role', 'alert');
+  docsPreview.appendChild(warning);
+}
+
+function renderDocPreview(doc, content) {
+  docsPreview.replaceChildren();
+  docsPreview.appendChild(makeElement('h3', 'preview-title', doc.name));
+  docsPreview.appendChild(makeElement('code', 'card-path', doc.path));
+  docsPreview.appendChild(createDocActions(doc));
+  const fields = document.createElement('dl');
+  fields.className = 'preview-meta';
+  const group = docsState.groups.find((item) => item.docs.some((entry) => entry.path === doc.path));
+  const values = [
+    ['分组', group?.label || '未知'],
+    ['类型', doc.kind === 'yaml' ? 'YAML（以代码块呈现）' : 'Markdown'],
+    ['相对路径', doc.path],
+    ['修改时间', formatDocMtime(doc.mtimeMs)],
+    ['大小', formatDocSize(doc.size)],
+  ];
+  if (doc.feature) values.push(['所属特性', doc.feature]);
+  for (const [label, value] of values) {
+    fields.appendChild(makeElement('dt', '', label));
+    fields.appendChild(makeElement('dd', '', value));
+  }
+  docsPreview.appendChild(fields);
+  const body = makeElement('div', 'markdown-body');
+  renderMarkdown(body, docPreviewMarkdown(doc, content));
+  docsPreview.appendChild(body);
+}
+
+async function loadDocPreview(docPath, { enterPreview = true } = {}) {
+  docsState.selectedPath = docPath;
+  renderDocsTree();
+  if (enterPreview) {
+    docsState.listScrollTop = docsListScroll.scrollTop;
+    docsState.windowScrollY = window.scrollY;
+    docsState.narrowPreviewOpen = true;
+    updateDocsResponsive();
+    if (isNarrowCanvas()) docsPreviewHeading.focus();
+  }
+  const requestId = ++docsState.readRequest;
+  showDocsPlaceholder('正在只读读取文件…');
+  try {
+    const result = await host.transport.readDoc(docPath);
+    if (requestId !== docsState.readRequest || docsState.selectedPath !== docPath) return false;
+    if (result.unavailable) {
+      showDocUnavailable(result.doc, docPath, result.message || '当前文件不可读取。');
+      setNotice(result.message || '当前文件不可读取。', true);
+      return false;
+    }
+    renderDocPreview(result.doc, result.content);
+    setNotice(`已只读预览：${result.doc.path}`);
+    return true;
+  } catch (error) {
+    if (requestId !== docsState.readRequest) return false;
+    showDocUnavailable(findDocByPath(docsState.groups, docPath), docPath, error.message);
+    setNotice(error.message, true);
+    return false;
+  }
+}
+
+async function loadDocs({ force = false } = {}) {
+  const root = snapshot?.root;
+  if (!root) return;
+  if (!force && docsState.root === root && (docsState.status === 'ready' || docsState.status === 'loading')) return;
+  const keepSelection = docsState.root === root;
+  const requestId = ++docsState.listRequest;
+  docsState.root = root;
+  docsState.status = 'loading';
+  docsState.error = null;
+  renderDocsTree();
+  try {
+    const result = await host.transport.listDocs();
+    if (requestId !== docsState.listRequest) return;
+    docsState.groups = Array.isArray(result.groups) ? result.groups : [];
+    docsState.truncated = !!result.truncated;
+    docsState.status = 'ready';
+    const selected = keepSelection ? findDocByPath(docsState.groups, docsState.selectedPath) : null;
+    if (!selected) {
+      docsState.selectedPath = null;
+      docsState.narrowPreviewOpen = false;
+      updateDocsResponsive();
+      showDocsPlaceholder('选择一份文档以只读预览。');
+    }
+    renderDocsTree();
+    // 刷新后选中文档仍在：重新读取，预览不拿旧正文冒充当前文件。
+    if (selected) void loadDocPreview(selected.path, { enterPreview: false });
+  } catch (error) {
+    if (requestId !== docsState.listRequest) return;
+    docsState.groups = [];
+    docsState.status = 'error';
+    docsState.error = error instanceof Error ? error.message : String(error);
+    renderDocsTree();
+  }
+}
+
+function resetDocsView() {
+  resetDocsViewState(docsState);
+  docsFilterInput.value = '';
+  docsViewScroll = { preview: 0 };
+  renderDocsTree();
+  showDocsPlaceholder('选择一份文档以只读预览。');
+  updateDocsResponsive();
+}
+
+// 每次快照落地都对一次账：换工作区就整体复位，同工作区（刷新）只标记过期，下次进入或当场重载。
+function syncDocsWithSnapshot() {
+  const root = snapshot?.root ?? null;
+  if (!root) {
+    if (docsState.root !== null) resetDocsView();
+    return;
+  }
+  if (docsState.root !== null && docsState.root !== root) resetDocsView();
+  if (docsState.root === root && docsState.status === 'ready') docsState.status = 'stale';
+  if (primaryView === 'docs') void loadDocs({ force: docsState.status === 'stale' });
+}
+
+function setPrimaryView(view) {
+  if ((view !== 'tasks' && view !== 'docs') || view === primaryView) return;
+  if (primaryView === 'tasks') {
+    tasksViewScroll = { list: listScrollTop(), preview: preview.scrollTop, window: window.scrollY };
+  } else {
+    docsState.listScrollTop = docsListScroll.scrollTop;
+    docsViewScroll = { preview: docsPreview.scrollTop };
+    docsState.windowScrollY = window.scrollY;
+  }
+  primaryView = view;
+  syncViewVisibility();
+  if (view === 'tasks') {
+    setListScrollTop(tasksViewScroll.list);
+    preview.scrollTop = tasksViewScroll.preview;
+    if (isNarrowCanvas()) window.scrollTo(0, tasksViewScroll.window);
+  } else {
+    updateDocsResponsive();
+    void loadDocs();
+    docsListScroll.scrollTop = docsState.listScrollTop;
+    docsPreview.scrollTop = docsViewScroll.preview;
+    if (isNarrowCanvas()) window.scrollTo(0, docsState.windowScrollY);
+  }
+}
+
+function returnToDocsList() {
+  docsState.narrowPreviewOpen = false;
+  updateDocsResponsive();
+  const selectedButton = [...docsTree.querySelectorAll('[data-doc-path]')]
+    .find((button) => button.dataset.docPath === docsState.selectedPath);
+  if (selectedButton) selectedButton.focus({ preventScroll: true });
+  else docsTree.focus({ preventScroll: true });
+  docsListScroll.scrollTop = docsState.listScrollTop;
+  if (isNarrowCanvas()) window.scrollTo(0, docsState.windowScrollY);
+}
+
+for (const button of primaryTabButtons) {
+  button.addEventListener('click', () => setPrimaryView(button.dataset.primaryView));
+  button.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const next = primaryTabButtons[(primaryTabButtons.indexOf(button) + 1) % primaryTabButtons.length];
+    setPrimaryView(next.dataset.primaryView);
+    next.focus();
+  });
+}
+docsTree.addEventListener('click', (event) => {
+  const toggle = event.target.closest('[data-docs-group]');
+  if (toggle) {
+    const id = toggle.dataset.docsGroup;
+    if (docsState.collapsed.has(id)) docsState.collapsed.delete(id);
+    else docsState.collapsed.add(id);
+    renderDocsTree();
+    docsTree.querySelector(`[data-docs-group="${id}"]`)?.focus({ preventScroll: true });
+    return;
+  }
+  const item = event.target.closest('[data-doc-path]');
+  if (item) void loadDocPreview(item.dataset.docPath);
+});
+docsReturnButton.addEventListener('click', returnToDocsList);
+docsFilterForm.addEventListener('submit', (event) => event.preventDefault());
+docsFilterInput.addEventListener('input', () => {
+  docsState.filter = docsFilterInput.value;
+  renderDocsTree();
+});
+docsFilterInput.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || docsFilterInput.value === '') return;
+  event.preventDefault();
+  docsFilterInput.value = '';
+  docsState.filter = '';
+  renderDocsTree();
+});
+docsFilterClear.addEventListener('click', () => {
+  docsFilterInput.value = '';
+  docsState.filter = '';
+  renderDocsTree();
+  docsFilterInput.focus();
+});
+window.addEventListener('resize', updateDocsResponsive);
+
+function syncViewVisibility() {
+  syncPrimaryTabs();
+  workspaceView.hidden = primaryView !== 'tasks' || !snapshot?.root
+    || !promptTemplateView.hidden
+    || !skillView.hidden
+    || !skillDetail.hidden;
+  // 面板整块换视图后布局重排：刻度按新的可见区域重算，隐藏时一并收起。
+  scheduleTickRails();
+  scheduleBackToParent();
+}
+
+function closeSkillView(restoreFocus = true) {
+  if (skillView.hidden && skillDetail.hidden) return;
+  skillDetail.hidden = true;
+  skillView.hidden = true;
+  activeSkillDetail = null;
+  skillDetailBody.replaceChildren();
+  skillDetailToc.replaceChildren();
+  syncViewVisibility();
+  if (restoreFocus) skillsButton.focus({ preventScroll: true });
+}
+
+async function openSkillView() {
+  // 详情里再点工具栏“技能”：回到目录列表，而不是两个视图叠着或整块关掉。
+  if (!skillDetail.hidden) {
+    closeSkillDetail();
+    return;
+  }
+  if (!skillView.hidden) {
+    closeSkillView();
+    return;
+  }
+  if (!promptTemplateView.hidden) {
+    closePromptTemplateEditor();
+    if (!promptTemplateView.hidden) return;
+  }
+  closeDirectoryMenu(false);
+  closeEntryChooser(false);
+  skillsButton.disabled = true;
+  skillList.replaceChildren();
+  skillError.textContent = '';
+  // 先显示视图再加载，读取失败时错误区才可见。
+  skillView.hidden = false;
+  syncViewVisibility();
+  document.getElementById('skill-heading').focus();
+  try {
+    setNotice('正在读取随扩展提供的 Matt 技能目录…');
+    const result = await host.transport.listSkills();
+    renderSkillList(result.skills);
+    document.getElementById('skill-intro').textContent =
+      `随扩展提供的 ${result.skills.length} 个 Matt Pocock 技能。点“详情”看完整说明（默认中文，可切英文原文），`
+      + '点“加载”只复制斜杠命令，不会执行技能、不写入或发送会话。';
+    setNotice(`技能目录共 ${result.skills.length} 项；点“详情”看完整说明，点“加载”只复制斜杠命令。`);
+  } catch (error) {
+    skillError.textContent = `无法读取技能目录：${error.message}`;
+    setNotice(`无法读取技能目录：${error.message}`, true);
+  } finally {
+    skillsButton.disabled = false;
+  }
+}
+
+let skillHeadingElements = new Map();
+
+function renderSkillDetailToc(headings) {
+  skillDetailToc.replaceChildren();
+  skillDetailToc.setAttribute('aria-label', '技能正文章节');
+  if (!headings.length) {
+    skillDetailToc.appendChild(makeElement('p', 'empty-note', '本篇没有分节标题。'));
+    return;
+  }
+  const list = document.createElement('ul');
+  for (const heading of headings) {
+    const item = document.createElement('li');
+    item.className = `skill-toc-level-${heading.level}`;
+    const button = makeElement('button', '', heading.text);
+    button.type = 'button';
+    button.setAttribute('aria-label', `跳转到章节：${heading.text}`);
+    button.addEventListener('click', () => {
+      const target = skillHeadingElements.get(heading.id);
+      if (!target) return;
+      // 用矩形差换算滚动量：不依赖 offsetParent，也不会连带滚动整页。
+      const bodyRect = skillDetailBody.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      skillDetailBody.scrollTop += targetRect.top - bodyRect.top - 4;
+      target.focus({ preventScroll: true });
+    });
+    item.appendChild(button);
+    list.appendChild(item);
+  }
+  skillDetailToc.appendChild(list);
+}
+
+// 标题节点带锚点 id，章节导航与正文共用同一个 id 来源（服务端从同一份正文派生）。
+function renderSkillDetailBody(detail) {
+  renderMarkdown(skillDetailBody, detail.body, detail.headings);
+  skillHeadingElements = new Map(
+    [...skillDetailBody.querySelectorAll('[data-skill-heading]')]
+      .map((element) => [element.dataset.skillHeading, element]),
+  );
+  skillDetailBody.scrollTop = 0;
+}
+
+function syncSkillLanguageButtons(lang) {
+  for (const button of skillDetailLang.querySelectorAll('[data-skill-lang]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.skillLang === lang));
+  }
+}
+
+async function loadSkillDetailLanguage(lang) {
+  const detail = activeSkillDetail;
+  if (!detail) return;
+  syncSkillLanguageButtons(lang);
+  skillDetailError.textContent = '';
+  skillDetailBody.replaceChildren(makeElement('p', 'empty-note', '正在读取…'));
+  skillDetailToc.replaceChildren();
+  const requested = detailRequest + 1;
+  detailRequest = requested;
+  try {
+    const result = await host.transport.getSkillDetail(detail.name, lang);
+    if (requested !== detailRequest) return;
+    activeSkillDetail = { ...activeSkillDetail, lang, command: result.command };
+    renderSkillDetailBody(result);
+    renderSkillDetailToc(result.headings);
+    setNotice(`已显示 ${result.command} 的${result.lang === 'zh' ? '中文译文' : '英文原文'}，可继续切换语言或返回目录。`);
+  } catch (error) {
+    if (requested !== detailRequest) return;
+    // 没取到正文就不声称已经切换：按钮回到真正显示着的语言。
+    syncSkillLanguageButtons(activeSkillDetail?.lang ?? null);
+    skillDetailBody.replaceChildren();
+    skillDetailToc.replaceChildren();
+    const label = lang === 'zh' ? '中文' : '英文原文';
+    skillDetailError.textContent =
+      `无法读取 ${detail.command} 的${label}正文：${error.message} 不会以另一种语言代替，可切换语言或返回目录。`;
+    setNotice(`无法读取 ${detail.command} 的${label}正文：${error.message}`, true);
+  }
+}
+
+function setSkillDetailLanguage(lang) {
+  if (!activeSkillDetail || activeSkillDetail.lang === lang) return;
+  void loadSkillDetailLanguage(lang);
+}
+
+async function openSkillDetail(skill, trigger) {
+  skillListScrollTop = skillList.scrollTop;
+  skillDetailTrigger = trigger || null;
+  activeSkillDetail = { name: skill.name, command: skill.command, lang: null };
+  detailRequest += 1;
+  syncSkillLanguageButtons(SKILL_DEFAULT_LANGUAGE);
+  skillDetailCommand.textContent = skill.command;
+  skillDetailError.textContent = '';
+  skillDetailBody.replaceChildren();
+  skillDetailToc.replaceChildren();
+  // 先显示详情再取正文，读取失败时错误区才可见。
+  skillDetail.hidden = false;
+  skillView.hidden = true;
+  syncViewVisibility();
+  skillDetailHeading.focus();
+  await loadSkillDetailLanguage(SKILL_DEFAULT_LANGUAGE);
+}
+
+function closeSkillDetail(restoreFocus = true) {
+  if (skillDetail.hidden) return;
+  skillDetail.hidden = true;
+  skillView.hidden = false;
+  activeSkillDetail = null;
+  detailRequest += 1;
+  skillDetailBody.replaceChildren();
+  skillDetailToc.replaceChildren();
+  skillDetailError.textContent = '';
+  syncViewVisibility();
+  skillList.scrollTop = skillListScrollTop;
+  if (restoreFocus) {
+    if (skillDetailTrigger?.isConnected) skillDetailTrigger.focus({ preventScroll: true });
+    else document.getElementById('skill-heading').focus({ preventScroll: true });
+    skillDetailTrigger = null;
+  }
+}
+
+// 所有复制路径共用一处剪贴板能力检查；失败原因由调用方决定如何报告。
+async function writeClipboard(text) {
+  await host.writeClipboard(text);
+}
+
+async function copySkillCommand(skill) {
+  try {
+    await writeClipboard(skill.command);
+    setNotice(`已复制 ${skill.command}。仅复制斜杠命令，不会执行技能、写入草稿或自动发送。`);
+  } catch (error) {
+    setNotice(`复制 ${skill.command} 失败：${error instanceof Error ? error.message : String(error)}。`, true);
+  }
+}
+
+async function copyPrompt(kind, label) {
+  let configNotice;
+  try {
+    if (!snapshotStale.hidden) {
+      throw new Error('当前目录刷新失败，无法确认工作区状态；请修复原因后刷新或重新选择目录，再复制提示词。');
+    }
+    configNotice = await refreshPromptConfiguration();
+    const text = buildCopyPrompt(kind, snapshot?.root, promptConfiguration);
+    await writeClipboard(text);
+    setNotice([configNotice, `已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`]
+      .filter(Boolean).join(' '));
+  } catch (error) {
+    setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
+  }
+}
+
+// 卡片与独立动作共用一条复制路径：结果只有「已复制」或「不可用/失败」，绝不声称会话操作成功。
+async function copyPreparedPrompt(prepared, label, prefix = '') {
+  if (!prepared.text) {
+    setNotice(`${prefix ? `${prefix} ` : ''}「${label}」不可用：${prepared.unavailableReason || '条件不足，未生成提示词。'}`, true);
+    return;
+  }
+  try {
+    await writeClipboard(prepared.text);
+    setNotice(`${prefix ? `${prefix} ` : ''}已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`);
+  } catch (error) {
+    setNotice(`${prefix ? `${prefix} ` : ''}复制「${label}」提示词失败：${error instanceof Error ? error.message : String(error)}。`, true);
+  }
+}
+
+async function copyObjectAction(item) {
+  if (!item) return;
+  if (!snapshotStale.hidden) {
+    setNotice('当前目录刷新失败，无法确认对象状态；请修复原因后刷新再复制提示词。', true);
+    return;
+  }
+  let configNotice;
+  try {
+    configNotice = await refreshPromptConfiguration();
+    await copyPreparedPrompt(buildActionPrompt(item, promptConfiguration, snapshot?.root), item.title || '该对象', configNotice || '');
+  } catch (error) {
+    setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
+  }
+}
+
+function absoluteMarkdownPath(item) {
+  const root = typeof snapshot?.root === 'string' ? snapshot.root : '';
+  const relativePath = typeof item.relativePath === 'string' ? item.relativePath.replaceAll('\\', '/') : '';
+  const parts = relativePath.split('/');
+  if (!root || !relativePath || relativePath.startsWith('/')
+    || parts.some((part) => !part || part === '.' || part === '..')) {
+    throw new Error('当前对象没有可安全复制的工作区相对路径。');
+  }
+  const separator = root.includes('\\') ? '\\' : '/';
+  const base = root.replace(/[\\/]+$/, '');
+  const prefix = `${base}${separator}`;
+  return `${prefix}${parts.join(separator)}`;
+}
+
+async function copyObjectPath(item, button) {
+  await withBusy([button], async () => {
+    if (!snapshotStale.hidden) {
+      setNotice('当前目录刷新失败，无法确认文件路径；请修复原因后刷新再复制。', true);
+      return;
+    }
+    let absolutePath;
+    try {
+      absolutePath = absoluteMarkdownPath(item);
+      await writeClipboard(absolutePath);
+      setNotice(`已复制 Markdown 文件绝对路径：${absolutePath}`);
+    } catch (error) {
+      setNotice(`复制 Markdown 文件绝对路径失败：${error instanceof Error ? error.message : String(error)}`, true);
+    }
+  });
+}
+
+async function openObjectMarkdown(item, button) {
+  await withBusy([button], async () => {
+    if (!snapshotStale.hidden) {
+      setNotice('当前目录刷新失败，无法确认文件状态；请修复原因后刷新再打开。', true);
+      return;
+    }
+    try {
+      const result = await host.openMarkdownFile(item);
+      if (result?.fallback === 'preview' && item?.id) {
+        const loaded = await loadPreview(item.id, { enterPreview: true });
+        if (loaded !== false && result.message) setNotice(result.message);
+        return;
+      }
+      setNotice(result.message);
+    } catch (error) {
+      setNotice(error.message, true);
+    }
+  });
+}
+
+async function copyShortcut(kind, extra = {}) {
+  if (!snapshotStale.hidden) {
+    setNotice('当前目录刷新失败，无法确认工作区状态；请修复原因后刷新再复制提示词。', true);
+    return;
+  }
+  let configNotice;
+  try {
+    configNotice = await refreshPromptConfiguration();
+  } catch (error) {
+    setNotice(`读取提示词模板配置失败：${error instanceof Error ? error.message : String(error)}`, true);
+    return;
+  }
+  // 「交接」两步走：已有交接文档就读它，没有就生成写入第一击的时间戳；不猜路径。
+  if (kind === 'handoff') {
+    let found;
+    try {
+      found = await host.transport.getHandoff();
+    } catch (error) {
+      setNotice([
+        configNotice,
+        `无法确认交接文档：${error instanceof Error ? error.message : String(error)}`,
+      ].filter(Boolean).join(' '), true);
+      return;
+    }
+    try {
+      const prepared = found.path
+        ? buildShortcutPrompt('handoff2', { path: found.path }, promptConfiguration)
+        : buildShortcutPrompt('handoff1', { timestamp: handoffTimestamp() }, promptConfiguration);
+      await copyPreparedPrompt(prepared, prepared.label || '交接', configNotice || '');
+    } catch (error) {
+      setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
+    }
+    return;
+  }
+  try {
+    const prepared = buildShortcutPrompt(kind, extra, promptConfiguration);
+    await copyPreparedPrompt(prepared, prepared.label || kind, configNotice || '');
+  } catch (error) {
+    setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
+  }
+}
+
+async function openSelectedDirectory() {
+  if (busy) return;
+  if (!snapshot?.root) {
+    toggleDirectoryMenu(directoryOpenButton);
+    return;
+  }
+  closeDirectoryMenu(false);
+  await withBusy([
+    directoryActionsToggle,
+    directoryOpenButton,
+    directoryMenuToggle,
+    refreshButton,
+    manualRootButton,
+    initializeButton,
+    requirementButton,
+    bugButton,
+  ], async () => {
+    setNotice('正在请求 Windows 文件资源管理器打开当前已选目录。');
+    try {
+      const result = await host.transport.openWorkspace();
+      setNotice(`${result.message} ${result.root}`);
+    } catch (error) {
+      setNotice(error.message, true);
+    }
+  });
+}
+
+async function refreshWorkspace() {
+  if (busy) return;
+  const previousContentHash = selectedContentHash;
+  if (!snapshot?.root && !snapshot?.refreshAvailable) {
+    setNotice('无法确认当前项目目录；请先手动选择并确认目录，再使用刷新检查初始化状态。', true);
+    return;
+  }
+  previewRequest += 1;
+  for (const button of objectList.querySelectorAll('[data-object-id]')) button.disabled = true;
+  preview.replaceChildren(makeElement('p', 'empty-note', '正在重新扫描目录…'));
+  setNotice('正在重新扫描当前选中目录；这不是后台实时监控。');
+
+  // 刷新期间快照不可信：检索控件先停手，命中标记先清掉；失败时由 markSnapshotStale 再次兜底。
+  clearBodySearchForStaleSnapshot();
+  selectedPreviewMarkdown = null;
+  syncSearchControls();
+
+  closeDirectoryMenu(false);
+  refreshButton.classList.add('is-refreshing');
+  try {
+    await withBusy([
+      refreshButton,
+      directoryActionsToggle,
+      directoryOpenButton,
+      directoryMenuToggle,
+      manualRootButton,
+      initializeButton,
+      requirementButton,
+      bugButton,
+    ], async () => {
+      try {
+        const result = await host.transport.refresh();
+        const refreshedObject = selectedId
+          ? [...result.parents, ...result.tickets].find((item) => item.id === selectedId)
+          : null;
+        const change = selectedId
+          ? classifyRefreshChange(previousContentHash, refreshedObject?.contentHash, !!refreshedObject)
+          : null;
+        renderSnapshot(result);
+        if (!result.root) {
+          setNotice(result.workspaceMessage || '当前会话项目尚未初始化 .scratch；可初始化后再次刷新。', !!result.errors?.length);
+          return;
+        }
+        if (selectedId && refreshedObject) {
+          const previewCurrent = await loadPreview(selectedId, { preserveBaseline: true, enterPreview: false });
+          if (!previewCurrent) {
+            setNotice(change.message + ' ' + notice.textContent, true);
+            return;
+          }
+          setNotice(change.message + (result.errors.length
+            ? ' 另有扫描读取错误，请查看错误列表。'
+            : ''));
+        } else if (selectedId) {
+          setNotice(change.message + ' 没有显示缓存正文。' + (result.errors.length
+            ? ' 另有扫描读取错误，请查看错误列表。'
+            : ''), true);
+        } else {
+          setNotice(result.errors.length
+            ? '目录已刷新，但扫描存在读取错误；请查看错误列表。'
+            : '目录已重新扫描。');
+        }
+      } catch (error) {
+        markSnapshotStale(error.message);
+        setNotice(error.message, true);
+      }
+    });
+  } finally {
+    refreshButton.classList.remove('is-refreshing');
+  }
+}
+
+function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
+  if (busy) return;
+  const trimmed = String(enteredRoot ?? '').trim();
+  if (!trimmed) {
+    setNotice('请先输入项目目录的本地绝对路径。', true);
+    return;
+  }
+  if (pathDialog.open) pathDialog.close();
+  closeDirectoryMenu(false);
+  resetWorkspaceSelectionState();
+  updateResponsiveView();
+  snapshot = null;
+  workspaceView.hidden = true;
+  docsView.hidden = true;
+  primaryTabs.hidden = true;
+  updateDirectoryButton(null);
+  preview.replaceChildren(makeElement('p', 'empty-note', source === 'recent' ? '正在切换历史项目目录…' : '等待手动确认的目录…'));
+  setNotice(source === 'recent'
+    ? `正在切换到历史项目：${trimmed}`
+    : '正在检查你手动输入的目录；不会推测工作区路径。');
+  void withBusy([
+    browseRootButton,
+    confirmButton,
+    cancelRootButton,
+    closePathDialogButton,
+    directoryActionsToggle,
+    directoryOpenButton,
+    directoryMenuToggle,
+    refreshButton,
+    manualRootButton,
+    initializeButton,
+    requirementButton,
+    bugButton,
+  ], async () => {
+    const loadSeq = ++workspaceLoadSeq;
+    try {
+      const result = await host.transport.selectRoot(trimmed);
+      if (loadSeq !== workspaceLoadSeq) return;
+      if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
+      syncUrlRoot(result.root);
+      renderSnapshot(result);
+      if (source === 'recent') {
+        setNotice(result.errors.length
+          ? '已切换历史项目；扫描存在读取错误，请查看错误列表。'
+          : '已切换到历史项目并只读扫描。');
+      } else {
+        setNotice(result.errors.length
+          ? '目录已确认；扫描存在读取错误，请查看错误列表。'
+          : '目录已由你手动确认并只读扫描。');
+      }
+    } catch (error) {
+      if (loadSeq !== workspaceLoadSeq) return;
+      syncUrlRoot(null);
+      renderSnapshot(null);
+      setNotice(error.message, true);
+    }
+  });
+}
+
+rootForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const enteredRoot = rootInput.value;
+  if (!enteredRoot.trim()) {
+    setNotice('请先输入项目目录的本地绝对路径。', true);
+    rootInput.focus();
+    return;
+  }
+  switchWorkspaceRoot(enteredRoot, { source: 'manual' });
+});
+
+let recentWorkspaces = [];
+let recentWorkspacesRequestId = 0;
+const removingRecentKeys = new Set();
+let browserParentPath = null;
+let browserRequestId = 0;
+
+function recentWorkspaceKey(root) {
+  return typeof root === 'string' ? root.trim().toLowerCase() : '';
+}
+
+function setRecentWorkspaces(list) {
+  recentWorkspacesRequestId += 1;
+  recentWorkspaces = Array.isArray(list)
+    ? list.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
+    : [];
+  renderRecentRoots();
+  renderRecentWorkspacesMenu();
+}
+
+function renderRecentWorkspacesMenu() {
+  if (!recentWorkspacesMenu) return;
+  if (!recentWorkspaces.length) {
+    recentWorkspacesMenu.replaceChildren(
+      makeElement('p', 'menu-empty', '暂无历史项目，可点击左侧图标手动选择目录。'),
+    );
+    return;
+  }
+  const currentKey = recentWorkspaceKey(snapshot?.root);
+  const items = recentWorkspaces.map((item) => {
+    const isCurrent = Boolean(currentKey && currentKey === recentWorkspaceKey(item));
+    const button = makeElement(
+      'button',
+      isCurrent ? 'menu-action recent-workspace-item is-current' : 'menu-action recent-workspace-item',
+    );
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    button.title = item;
+    if (isCurrent) button.setAttribute('aria-current', 'true');
+
+    const header = makeElement('span', 'recent-workspace-header');
+    header.append(makeElement('span', 'recent-workspace-name', workspaceLabel(item)));
+    if (isCurrent) header.append(makeElement('span', 'recent-workspace-badge', '当前'));
+
+    const pathLine = makeElement('span', 'recent-workspace-path', item);
+    button.append(header, pathLine);
+    button.addEventListener('click', () => {
+      closeRecentWorkspacesMenu(false);
+      switchWorkspaceRoot(item, { source: 'recent' });
+    });
+    return button;
+  });
+  recentWorkspacesMenu.replaceChildren(...items);
+}
+
+async function refreshRecentWorkspaces() {
+  const requestId = ++recentWorkspacesRequestId;
+  try {
+    const result = await host.transport.listRecentWorkspaces();
+    if (requestId !== recentWorkspacesRequestId) return;
+    setRecentWorkspaces(result.workspaces);
+  } catch (error) {
+    if (requestId !== recentWorkspacesRequestId) return;
+    setBrowserStatus(`读取最近目录失败：${error.message}`, true);
+  }
+}
+
+async function removeRecentRoot(root, removeButton) {
+  const key = recentWorkspaceKey(root);
+  if (!key || removingRecentKeys.has(key)) return;
+  removingRecentKeys.add(key);
+  if (removeButton) removeButton.disabled = true;
+  try {
+    const result = await host.transport.removeRecentWorkspace(root);
+    setRecentWorkspaces(result.workspaces);
+  } catch (error) {
+    if (removeButton && removeButton.isConnected) removeButton.disabled = false;
+    const message = `移除最近目录失败：${error.message}`;
+    setBrowserStatus(message, true);
+    setNotice(message, true);
+  } finally {
+    removingRecentKeys.delete(key);
+  }
+}
+
+function splitPathBreadcrumbs(fullPath) {
+  const driveMatch = /^([a-zA-Z]:)\\?(.*)$/.exec(fullPath);
+  if (driveMatch) {
+    const driveRoot = `${driveMatch[1]}\\`;
+    const parts = driveMatch[2].split(/[\\/]+/).filter(Boolean);
+    const crumbs = [{ label: driveRoot, path: driveRoot }];
+    let current = driveRoot;
+    for (const part of parts) {
+      current = current.endsWith('\\') ? `${current}${part}` : `${current}\\${part}`;
+      crumbs.push({ label: part, path: current });
+    }
+    return crumbs;
+  }
+  const parts = String(fullPath || '').split('/').filter(Boolean);
+  const crumbs = [{ label: '/', path: '/' }];
+  let current = '';
+  for (const part of parts) {
+    current = `${current}/${part}`;
+    crumbs.push({ label: part, path: current });
+  }
+  return crumbs;
+}
+
+function setBrowserStatus(text, isError = false) {
+  if (!browserStatus) return;
+  browserStatus.textContent = text;
+  browserStatus.hidden = !text;
+  browserStatus.classList.toggle('is-error', Boolean(text && isError));
+}
+
+function renderRecentRoots() {
+  if (!browserRecent) return;
+  const recent = recentWorkspaces;
+  if (!recent.length) {
+    browserRecent.hidden = true;
+    browserRecent.replaceChildren();
+    return;
+  }
+  browserRecent.hidden = false;
+  const nodes = [makeElement('span', 'browser-recent-label', '最近：')];
+  for (const item of recent) {
+    const pill = makeElement('span', 'browser-recent-pill');
+    const selectButton = makeElement('button', 'browser-recent-select', workspaceLabel(item));
+    selectButton.type = 'button';
+    selectButton.title = item;
+    selectButton.addEventListener('click', () => {
+      rootInput.value = item;
+      void loadDirectoryBrowser(item, false);
+    });
+    const removeButton = makeElement('button', 'browser-recent-remove', '×');
+    removeButton.type = 'button';
+    removeButton.title = `移除 ${item}`;
+    removeButton.setAttribute('aria-label', `移除最近目录：${workspaceLabel(item)}`);
+    removeButton.disabled = removingRecentKeys.has(recentWorkspaceKey(item));
+    removeButton.addEventListener('click', () => void removeRecentRoot(item, removeButton));
+    pill.append(selectButton, removeButton);
+    nodes.push(pill);
+  }
+  browserRecent.replaceChildren(...nodes);
+}
+
+async function loadDirectoryBrowser(targetPath, fallbackOnError = false) {
+  if (!directoryBrowser || !browserList || !browserRoots || !browserBreadcrumbs || !browserUpButton) return;
+  const requestId = ++browserRequestId;
+  browserUpButton.disabled = true;
+  setBrowserStatus('正在读取本地目录…');
+  try {
+    const listing = await host.transport.listDirectories(targetPath || '');
+    if (requestId !== browserRequestId) return;
+    rootInput.value = listing.path;
+    browserParentPath = listing.parent || null;
+    browserUpButton.disabled = !browserParentPath;
+
+    const currentLower = listing.path.toLowerCase();
+    const rootButtons = (listing.roots || []).map((drive) => {
+      const button = makeElement('button', 'browser-root-btn', drive);
+      button.type = 'button';
+      if (currentLower.startsWith(drive.toLowerCase())) button.classList.add('is-active');
+      button.addEventListener('click', () => void loadDirectoryBrowser(drive, false));
+      return button;
+    });
+    browserRoots.replaceChildren(...rootButtons);
+
+    const crumbs = splitPathBreadcrumbs(listing.path);
+    const crumbNodes = [];
+    crumbs.forEach((crumb, index) => {
+      if (index > 0) crumbNodes.push(makeElement('span', 'browser-crumb-sep', '›'));
+      const isLast = index === crumbs.length - 1;
+      const button = makeElement('button', isLast ? 'browser-crumb is-current' : 'browser-crumb', crumb.label);
+      button.type = 'button';
+      button.disabled = isLast;
+      if (!isLast) button.addEventListener('click', () => void loadDirectoryBrowser(crumb.path, false));
+      crumbNodes.push(button);
+    });
+    browserBreadcrumbs.replaceChildren(...crumbNodes);
+
+    if (!listing.entries.length) {
+      browserList.replaceChildren(makeElement('p', 'browser-empty', '当前目录下没有子文件夹；可直接点击下方按钮加载此目录。'));
+    } else {
+      const items = listing.entries.map((entry) => {
+        const button = makeElement('button', 'browser-item');
+        button.type = 'button';
+        button.setAttribute('role', 'listitem');
+        button.title = entry.path;
+        const nameWrap = makeElement('span', 'browser-item-name');
+        nameWrap.append(makeElement('span', '', '▸'), document.createTextNode(entry.name));
+        button.append(nameWrap);
+        if (entry.hasScratch) button.append(makeElement('span', 'browser-item-badge', '.scratch'));
+        button.addEventListener('click', () => void loadDirectoryBrowser(entry.path, false));
+        return button;
+      });
+      browserList.replaceChildren(...items);
+    }
+
+    if (listing.truncated) {
+      setBrowserStatus('子目录超过 500 个，仅展示前 500 项；也可在上方输入框直接输入路径。');
+    } else if (listing.hasScratch) {
+      setBrowserStatus('当前目录已包含 .scratch，可直接点击「验证并只读加载」。');
+    } else {
+      setBrowserStatus('');
+    }
+  } catch (error) {
+    if (requestId !== browserRequestId) return;
+    if (fallbackOnError && targetPath) {
+      void loadDirectoryBrowser('', false);
+      return;
+    }
+    setBrowserStatus(error.message, true);
+  }
+}
+
+browseRootButton?.addEventListener('click', () => {
+  if (!directoryBrowser) return;
+  const opening = directoryBrowser.hidden;
+  directoryBrowser.hidden = !opening;
+  browseRootButton.setAttribute('aria-expanded', String(opening));
+  if (opening) {
+    renderRecentRoots();
+    void refreshRecentWorkspaces();
+    void loadDirectoryBrowser(rootInput.value.trim(), true);
+  }
+});
+
+browserUpButton?.addEventListener('click', () => {
+  if (browserParentPath) void loadDirectoryBrowser(browserParentPath, false);
+});
+
+pathDialog?.addEventListener('close', () => {
+  browserRequestId += 1;
+  if (directoryBrowser) directoryBrowser.hidden = true;
+  browseRootButton?.setAttribute('aria-expanded', 'false');
+});
+
+returnToListButton.addEventListener('click', returnToList);
+window.addEventListener('resize', positionEntryChooser, { passive: true });
+window.addEventListener('scroll', positionEntryChooser, { passive: true });
+window.addEventListener('resize', updateResponsiveView);
+// 窗口尺寸变化后正文与卡片的纵向位置全变：刻度按新布局重算。
+window.addEventListener('resize', scheduleTickRails, { passive: true });
+// 刻度跟着滚动走：两个滚动容器与整页滚动都只排队一帧重画。
+preview.addEventListener('scroll', scheduleTickRails, { passive: true });
+window.addEventListener('scroll', scheduleTickRails, { passive: true });
+listScroll?.addEventListener('scroll', scheduleTickRails, { passive: true });
+window.addEventListener('resize', scheduleBackToParent, { passive: true });
+window.addEventListener('scroll', scheduleBackToParent, { passive: true });
+listScroll?.addEventListener('scroll', scheduleBackToParent, { passive: true });
+if (backToParentButton) {
+  backToParentButton.replaceChildren(makeIcon('arrowUp'));
+  backToParentButton.addEventListener('click', scrollBackToParent);
+}
+if (jumpToLastChildButton) {
+  jumpToLastChildButton.replaceChildren(makeIcon('arrowDown'));
+  jumpToLastChildButton.addEventListener('click', scrollToLastChild);
+}
+updateSearchModeButtons();
+syncSearchResetButton();
+syncSearchControls();
+updateResponsiveView();
+
+directoryActionsToggle?.addEventListener('click', () => toggleDirectoryMenu(directoryActionsToggle));
+directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
+directoryMenuToggle.addEventListener('click', () => toggleRecentWorkspacesMenu());
+manualRootButton.addEventListener('click', () => showPathDialog());
+initializeButton.addEventListener('click', () => {
+  closeDirectoryMenu(true);
+  void copyPrompt('setupRun', '初始化');
+});
+refreshButton.addEventListener('click', () => void refreshWorkspace());
+promptTemplatesButton.addEventListener('click', () => void openPromptTemplateEditor());
+skillsButton.addEventListener('click', () => void openSkillView());
+closeSkillViewButton.addEventListener('click', () => closeSkillView());
+closeSkillDetailButton.addEventListener('click', () => closeSkillDetail());
+skillDetailLang.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-skill-lang]');
+  if (!button || !skillDetailLang.contains(button)) return;
+  setSkillDetailLanguage(button.dataset.skillLang);
+});
+panelSettingsButton.addEventListener('click', () => {
+  closeDirectoryMenu(false);
+  closeEntryChooser(false);
+  if (!panelSettingsDialog.open) panelSettingsDialog.showModal();
+  panelSettingsButton.setAttribute('aria-expanded', 'true');
+  panelFontSizeInput.focus();
+});
+panelSettingsDialog.addEventListener('close', () => panelSettingsButton.setAttribute('aria-expanded', 'false'));
+closePanelSettingsButton.addEventListener('click', () => panelSettingsDialog.close());
+closePanelSettingsBottomButton.addEventListener('click', () => panelSettingsDialog.close());
+panelSettingsDialog.addEventListener('click', (event) => {
+  if (event.target === panelSettingsDialog) panelSettingsDialog.close();
+});
+for (const preference of FONT_SIZE_PREFERENCES) {
+  preference.input.addEventListener('input', () => saveFontSizePreference(preference, preference.input.value));
+}
+panelThemeOptions?.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-theme-option]');
+  if (!button || !panelThemeOptions.contains(button)) return;
+  saveThemePreference(button.dataset.themeOption);
+});
+resetPanelFontSizeButton.addEventListener('click', resetFontSizePreferences);
+promptTemplateEditor.addEventListener('input', () => {
+  promptDraft = promptTemplateEditor.value;
+  previewedDraft = null;
+  promptPreviewRequest += 1;
+  promptTemplatePreviewError.textContent = '';
+  promptTemplatePreview.replaceChildren(makeElement('p', 'empty-note', '草稿已更改；点击“预览”检查展开结果后再保存。'));
+  updatePromptEditorButtons();
+});
+promptTemplatePreviewButton.addEventListener('click', () => void previewPromptDraft());
+promptTemplateSaveButton.addEventListener('click', () => void savePromptDraft());
+promptTemplateCancelButton.addEventListener('click', closePromptTemplateEditor);
+bugButton.addEventListener('click', () => void copyPrompt('newBugWayfinder', '新增 Bug'));
+handoffButton.addEventListener('click', () => void copyShortcut('handoff'));
+fixateButton.addEventListener('click', () => void copyShortcut('fixate'));
+checkupButton.addEventListener('click', () => void copyShortcut('checkup'));
+
+requirementButton.addEventListener('click', () => {
+  if (entryChooserOpen) {
+    closeEntryChooser(true);
+    return;
+  }
+  closeDirectoryMenu(false);
+  entryChooser.hidden = false;
+  entryChooserOpen = true;
+  requirementButton.setAttribute('aria-expanded', 'true');
+  positionEntryChooser();
+  entryChooser.querySelector('[data-copy-prompt]').focus();
+});
+
+closeEntryChooserButton.addEventListener('click', () => closeEntryChooser(true));
+entryChooser.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-copy-prompt]');
+  if (!button || !entryChooser.contains(button)) return;
+  const kind = button.dataset.copyPrompt;
+  const label = kind === 'newWayfinder' ? '探索地图' : '实施地图';
+  closeEntryChooser(true);
+  void copyPrompt(kind, label);
+});
+
+for (const [kind, copy] of Object.entries({
+  newWayfinder: ENTRY_CARD_COPY.explore,
+  newSpec: ENTRY_CARD_COPY.implementation,
+})) {
+  const card = entryChooser.querySelector(`[data-copy-prompt="${kind}"]`);
+  if (!card) continue;
+  card.querySelector('.entry-card-kicker').textContent = copy.title;
+  card.querySelector('.entry-card-headline').textContent = copy.state;
+  card.querySelector('[data-entry-description]').textContent = copy.body;
+}
+
+closePathDialogButton.addEventListener('click', () => pathDialog.close());
+cancelRootButton.addEventListener('click', () => pathDialog.close());
+pathDialog.addEventListener('click', (event) => {
+  if (event.target === pathDialog) pathDialog.close();
+});
+
+document.addEventListener('pointerdown', (event) => {
+  const target = event.target;
+  if (!directoryMenu.hidden
+    && !directoryMenu.contains(target)
+    && !directoryActionsToggle?.contains(target)
+    && !directoryOpenButton.contains(target)) {
+    closeActionDirectoryMenu(false);
+  }
+  if (recentWorkspacesMenu
+    && !recentWorkspacesMenu.hidden
+    && !recentWorkspacesMenu.contains(target)
+    && !directoryMenuToggle.contains(target)) {
+    closeRecentWorkspacesMenu(false);
+  }
+  if (entryChooserOpen
+    && !entryChooser.contains(target)
+    && !requirementButton.contains(target)) {
+    closeEntryChooser(false);
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    if (!skillDetail.hidden) {
+      event.preventDefault();
+      closeSkillDetail();
+    } else if (!skillView.hidden) {
+      event.preventDefault();
+      closeSkillView();
+    } else if (!promptTemplateView.hidden) {
+      event.preventDefault();
+      closePromptTemplateEditor();
+    } else if (entryChooserOpen) {
+      event.preventDefault();
+      closeEntryChooser(true);
+    } else if (recentWorkspacesMenuOpen) {
+      event.preventDefault();
+      closeRecentWorkspacesMenu(true);
+    } else if (!directoryMenu.hidden) {
+      event.preventDefault();
+      closeActionDirectoryMenu(true);
+    }
+    return;
+  }
+  if (!entryChooserOpen || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+  const cards = [...entryChooser.querySelectorAll('[data-copy-prompt]')];
+  if (!cards.length) return;
+  const current = cards.indexOf(document.activeElement);
+  const step = event.key === 'ArrowDown' ? 1 : -1;
+  const next = (current + step + cards.length) % cards.length;
+  event.preventDefault();
+  cards[next].focus();
+});
+
+objectList.addEventListener('click', (event) => {
+  if (busy) return;
+  const resetFilterButton = event.target.closest('[data-card-filter-reset]');
+  if (resetFilterButton && objectList.contains(resetFilterButton)) {
+    cardFilters = { status: 'all', types: [], labels: [] };
+    renderList();
+    [...cardFilterControls.querySelectorAll('button[data-filter-group]')]
+      .find((button) => button.dataset.filterGroup === 'status' && button.dataset.filterValue === 'all')
+      ?.focus({ preventScroll: true });
+    return;
+  }
+
+  const collapseButton = event.target.closest('[data-collapse-parent]');
+  if (collapseButton && objectList.contains(collapseButton)) {
+    const parentId = collapseButton.dataset.collapseParent;
+    if (collapsedParents.has(parentId)) collapsedParents.delete(parentId);
+    else collapsedParents.add(parentId);
+    const scrollTop = listScrollTop();
+    renderList();
+    const focusedButton = [...objectList.querySelectorAll('[data-collapse-parent]')]
+      .find((button) => button.dataset.collapseParent === parentId);
+    focusedButton?.focus({ preventScroll: true });
+    setListScrollTop(scrollTop);
+    return;
+  }
+
+  const button = event.target.closest('[data-object-id]');
+  if (!button || !objectList.contains(button) || button.disabled) return;
+  void loadPreview(button.dataset.objectId);
+});
+
+// 输入变化立即生效：筛选只看本地快照，同步重渲染；正文检索防抖 250ms，停顿后才发一次请求。
+cardSearchInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    const targetId = primarySearchHitId({
+      mode: cardSearch.mode,
+      terms: splitSearchTerms(cardSearch.text),
+      visibleIds: snapshot ? viewVisibleIds(listView()) : [],
+      hits: bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false }),
+    });
+    // 搜索模式下这次按 Enter 只用来打开首个命中：之后的回车不该再提交或重新开始检索。
+    if (!targetId || busy) return;
+    void loadPreview(targetId);
+    return;
+  }
+  if (event.key === 'Escape' && cardSearch.text !== '') {
+    event.preventDefault();
+    event.stopPropagation();
+    resetCardSearch();
+    renderList();
+  }
+});
+
+cardSearchInput.addEventListener('input', () => {
+  cardSearch.text = cardSearchInput.value;
+  syncSearchResetButton();
+  if (cardSearch.mode === 'search') {
+    if (cardSearch.text.trim() === '') {
+      bodySearchDebounce.cancel();
+      startBodySearch();
+    } else {
+      // 在途期间保留上一次结果，并立刻挂上「正在搜索」，不让列表先变空再填满。
+      bodySearch = { ...bodySearch, viewText: cardSearch.text, searching: true, error: '' };
+      bodySearchDebounce.schedule();
+    }
+  }
+  renderList();
+});
+
+async function fetchBodySearch(requestId, text) {
+  try {
+    const result = await host.transport.search(text);
+    // 本次结算就是预览高亮的来源：只有「当前在途请求」的响应会被接受，晚到的旧词不会改写高亮。
+    bodySearch = applyBodySearchResult(bodySearch, requestId, { ...result, text });
+    // 成功与失败都重画预览：失败只是「没有新命中」，既有高亮该按当前状态收回。
+    renderList();
+    renderPreviewSearchHighlight();
+  } catch (error) {
+    // 失败不冒充「没有命中」：保留上一次结算的结果，并把错误显示在检索行里。
+    const message = error instanceof Error ? error.message : String(error);
+    bodySearch = applyBodySearchResult(bodySearch, requestId, { error: message, text });
+    renderList();
+    renderPreviewSearchHighlight();
+  }
+}
+
+cardSearchClear.addEventListener('click', () => {
+  resetCardSearch();
+  cardSearchInput.focus({ preventScroll: true });
+  renderList();
+  // 清空检索后正文高亮与命中刻度必须一起收回，否则预览还留着上一轮命中。
+  renderPreviewSearchHighlight();
+});
+
+// 「切换到全部」是一次显式的用户动作：改状态药丸、清 Type/Label 与文本筛选，检索词与模式原样保留。
+// 检索词没动，因此不重发请求：命中数与全库数照旧，只是本视图此刻把它们全算进来了。
+bodySearchSwitchAll.addEventListener('click', () => {
+  bodySearchDebounce.cancel();
+  cardFilters = switchToAllResults(cardFilters);
+  cardSearch = { ...cardSearch, text: '' };
+  cardSearchInput.value = '';
+  syncSearchResetButton();
+  renderList();
+  renderPreviewSearchHighlight();
+});
+
+cardSearchModes.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-search-mode]');
+  if (!button || !cardSearchModes.contains(button) || button.disabled) return;
+  const nextMode = button.dataset.searchMode === 'search' ? 'search' : 'filter';
+  if (nextMode === cardSearch.mode) return;
+  cardSearch.mode = nextMode;
+  updateSearchModeButtons();
+  // 模式切换立即生效：取消待发的防抖计时，按当前文本立刻补一次请求或清掉旧命中。
+  bodySearchDebounce.cancel();
+  if (nextMode === 'search') startBodySearch();
+  else {
+    bodySearch = createBodySearchState();
+    setBodySearchStatus('');
+  }
+  renderList();
+});
+
+cardFilterControls.addEventListener('click', (event) => {
+  const toggleButton = event.target.closest('button[data-filter-section-toggle]');
+  if (toggleButton && cardFilterControls.contains(toggleButton)) {
+    const section = toggleButton.dataset.filterSectionToggle;
+    if (section === 'extra' || section === 'sort') {
+      cardFilterSections[section] = !cardFilterSections[section];
+      renderList();
+    }
+    return;
+  }
+
+  const sortButton = event.target.closest('button[data-sort-group]');
+  if (sortButton && cardFilterControls.contains(sortButton)) {
+    const { sortGroup, sortValue } = sortButton.dataset;
+    cardSort = updateCardSort(cardSort, sortGroup, sortValue);
+    renderList();
+    return;
+  }
+
+  const button = event.target.closest('button[data-filter-group]');
+  if (!button || !cardFilterControls.contains(button)) return;
+
+  const { filterGroup, filterValue, filterClear } = button.dataset;
+  if (filterGroup === 'status') {
+    cardFilters.status = filterValue;
+  } else if (filterGroup === 'types' || filterGroup === 'labels') {
+    const current = cardFilters[filterGroup];
+    if (filterClear === 'true') cardFilters[filterGroup] = [];
+    else cardFilters[filterGroup] = current.includes(filterValue)
+      ? current.filter((value) => value !== filterValue)
+      : [...current, filterValue];
+  }
+  renderList();
+});
+
+function updateCopyCardHeading() {
+  const heading = document.getElementById('entry-chooser-title');
+  if (heading) heading.textContent = ENTRY_CARD_COPY.title;
+}
+updateCopyCardHeading();
+
+function resetWorkspaceSelectionState() {
+  selectedId = null;
+  selectedContentHash = null;
+  selectedPreviewRecord = null;
+  selectedPreviewMarkdown = null;
+  narrowPreviewOpen = false;
+  cardFilters = { status: 'unfinished', types: [], labels: [] };
+  cardSort = cardSortOf();
+  cardFilterSections = { extra: false, sort: false };
+  cardSearch = { text: '', mode: 'filter' };
+  bodySearchDebounce.cancel();
+  bodySearch = createBodySearchState();
+  setBodySearchStatus('');
+  cardSearchInput.value = '';
+  updateSearchModeButtons();
+  savedListScrollTop = 0;
+  savedWindowScrollY = 0;
+  collapsedParents.clear();
+  previewRequest += 1;
+  resetDocsView();
+}
+
+async function applyExternalRoot(nextRoot) {
+  if (typeof nextRoot !== 'string' || !nextRoot.trim()) return;
+  const loadSeq = ++workspaceLoadSeq;
+  try {
+    const result = await host.transport.selectRoot(nextRoot.trim(), { allowRecovery: false });
+    if (loadSeq !== workspaceLoadSeq) return;
+    if (snapshot?.root && result.root && snapshot.root.toLowerCase() !== result.root.toLowerCase()) {
+      resetWorkspaceSelectionState();
+    }
+    if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
+    syncUrlRoot(result.root);
+    renderSnapshot(result);
+    setNotice(result.errors.length
+      ? '已切换到指定目录；扫描存在读取错误，请查看错误列表。'
+      : '已切换到指定目录并只读扫描。');
+  } catch (error) {
+    if (loadSeq !== workspaceLoadSeq) return;
+    setNotice(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+async function restoreSessionState() {
+  const loadSeq = ++workspaceLoadSeq;
+  const urlRoot = host.readInitialRoot();
+  if (urlRoot.present) {
+    if (!urlRoot.value.trim()) {
+      updateDirectoryButton(null);
+      setNotice('URL 中的 root 参数为空，请手动选择项目目录。', true);
+      void refreshPromptConfiguration().catch(() => {});
+      return;
+    }
+    try {
+      const restored = await host.transport.selectRoot(urlRoot.value, { allowRecovery: false });
+      if (loadSeq !== workspaceLoadSeq) return;
+      promptConfiguration = restored.promptTemplates || null;
+      if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
+      syncUrlRoot(restored.root);
+      renderSnapshot(restored);
+      setNotice(restored.errors.length
+        ? '已按 URL 指定的目录只读加载；扫描存在读取错误，请查看错误列表。'
+        : '已按 URL 指定的目录只读加载。');
+      if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
+    } catch (error) {
+      if (loadSeq !== workspaceLoadSeq) return;
+      renderSnapshot(null);
+      const detail = error instanceof Error ? error.message : String(error);
+      setNotice(`URL 指定的目录不可用：${detail} 请手动选择项目目录。`, true);
+      void refreshPromptConfiguration().catch(() => {});
+    }
+    return;
+  }
+
+  try {
+    const restored = await host.transport.getSession();
+    if (loadSeq !== workspaceLoadSeq) return;
+    promptConfiguration = restored.promptTemplates || null;
+    if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
+    if (restored.root) {
+      renderSnapshot(restored);
+      if (restored.workspaceSource === 'automatic' || restored.workspaceSource === 'cwd') {
+        setNotice(restored.errors.length
+          ? '已按当前会话工作目录下的 .scratch 规则自动只读加载；扫描存在读取错误，请查看错误列表。'
+          : '已按当前会话工作目录下的 .scratch 规则自动只读加载。');
+      } else if (restored.workspaceSource === 'recent') {
+        setNotice(restored.errors.length
+          ? '已自动加载最近使用的工作区；扫描存在读取错误，请查看错误列表。'
+          : '已自动加载最近使用的工作区；可从顶栏随时切换目录。');
+      } else if (restored.workspaceSource === 'explicit') {
+        setNotice(restored.errors.length
+          ? '已加载指定工作区目录；扫描存在读取错误，请查看错误列表。'
+          : '已加载指定工作区目录并只读扫描。');
+      } else {
+        setNotice(restored.errors.length
+          ? '显示此 Canvas 实例中人工选择的只读扫描；扫描存在读取错误，请查看错误列表。'
+          : '显示此 Canvas 实例中人工选择的只读扫描；如需更换目录，请手动重新确认。');
+      }
+    } else {
+      updateDirectoryButton(null);
+      setNotice(restored.workspaceMessage || '请手动选择并确认目录，包括空项目。');
+    }
+    if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
+  } catch (error) {
+    if (loadSeq !== workspaceLoadSeq) return;
+    setNotice(error.message, true);
+  }
+}
+
+export function startPanel(adapter) {
+  for (const dispose of hostDisposers) dispose();
+  hostDisposers = [];
+
+  host = createHostSession(adapter);
+  host.setRecoveryRootProvider(knownWorkspaceRoot);
+  preferenceCoordinator = createPanelPreferenceCoordinator();
+
+  restoreFontSizePreference();
+  const unbindHostTheme = restoreThemePreference();
+  const unbindUnload = host.subscribeUnload(() => host.releaseInstance());
+  const unbindExternalRoot = host.subscribeExternalRootChange((nextRoot) => {
+    void applyExternalRoot(nextRoot);
+  });
+  hostDisposers = [unbindHostTheme, unbindUnload, unbindExternalRoot];
+
+  void restoreSessionState();
+  applyScrollbarRailWidth();
+
+  return {
+    host,
+    dispose() {
+      for (const dispose of hostDisposers) dispose();
+      hostDisposers = [];
+    },
+  };
+}
+window.matchMedia('(resolution: 1dppx)').addEventListener?.('change', applyScrollbarRailWidth);
+window.addEventListener('resize', applyScrollbarRailWidth, { passive: true });

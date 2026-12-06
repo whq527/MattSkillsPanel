@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Matt 本地面板 · 交互流程原型</title>
+  <style>
+    :root {
+      color-scheme: light; --ink:#1d2925; --muted:#64736d; --line:#dce5df;
+      --paper:#fff; --canvas:#f3f6f3; --green:#256b4f; --green-soft:#e9f4ed;
+      --amber-soft:#fff4d8; --red:#943e38; --red-soft:#fff0ed;
+      --shadow:0 8px 26px rgba(27,49,38,.06);
+      font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; color:var(--ink); background:var(--canvas);
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; min-width:320px; background:var(--canvas); }
+    button { font:inherit; }
+    .shell { max-width:1440px; margin:0 auto; padding:18px 24px 28px; }
+    .prototype-banner { display:flex; flex-wrap:wrap; align-items:center; gap:7px 12px; padding:11px 15px; border:1px solid #e4c978; border-radius:12px; background:#fff7df; color:#604600; font-size:.88rem; }
+    .prototype-banner strong { font-size:.96rem; }
+    .masthead { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; padding:21px 2px 15px; }
+    .eyebrow { margin:0 0 5px; color:var(--green); font-size:.75rem; font-weight:800; letter-spacing:.12em; text-transform:uppercase; }
+    h1 { margin:0; font-size:clamp(1.35rem,3vw,1.9rem); letter-spacing:-.025em; }
+    .subtitle { margin:7px 0 0; color:var(--muted); font-size:.92rem; max-width:700px; line-height:1.5; }
+    .top-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:9px; min-width:240px; }
+    .quick-action { display:grid; gap:4px; justify-items:start; }
+    .quick-action button,.card-prompt { border:1px solid #cbd7d0; border-radius:9px; padding:8px 11px; background:#eef2ef; color:#64716b; font-weight:650; cursor:not-allowed; }
+    .quick-action small,.disabled-note { color:#6b7771; font-size:.72rem; line-height:1.25; max-width:180px; }
+    .scenario-box { padding:14px 16px; border:1px solid var(--line); border-radius:14px; background:var(--paper); box-shadow:var(--shadow); }
+    .scenario-heading { display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:10px; }
+    .scenario-heading h2 { margin:0; font-size:.94rem; }
+    .scenario-heading p { margin:0; color:var(--muted); font-size:.78rem; }
+    .scenario-buttons { display:flex; flex-wrap:wrap; gap:8px; }
+    .scenario-button { border:1px solid var(--line); border-radius:999px; padding:7px 12px; color:#46564f; background:#fff; cursor:pointer; font-size:.82rem; font-weight:650; }
+    .scenario-button:hover { border-color:#9eb9a8; background:#f7fbf8; }
+    .scenario-button[aria-pressed="true"] { border-color:var(--green); color:#fff; background:var(--green); }
+    .scenario-note { margin:12px 0 0; color:#53625b; font-size:.83rem; line-height:1.45; }
+    .guide { margin:9px 0 0; padding:0 0 0 20px; color:var(--muted); font-size:.79rem; line-height:1.5; }
+    .context-bar { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:13px 0; }
+    .context-item { min-width:0; padding:9px 12px; border:1px solid var(--line); border-radius:10px; background:#fbfcfb; }
+    .context-item span { display:block; margin-bottom:3px; color:#75827c; font-size:.69rem; font-weight:750; letter-spacing:.04em; }
+    .context-item strong { display:block; overflow:hidden; color:#2e4037; font-size:.81rem; font-weight:650; text-overflow:ellipsis; white-space:nowrap; }
+    .event-banner { min-height:0; margin:0 0 12px; padding:0; color:var(--green); font-size:.85rem; }
+    .event-banner:not(:empty) { padding:9px 12px; border:1px solid #b9ddc5; border-radius:9px; background:var(--green-soft); }
+    .layout { display:grid; grid-template-columns:minmax(360px,.92fr) minmax(420px,1.08fr); align-items:start; gap:16px; }
+    .pane { min-width:0; overflow:hidden; border:1px solid var(--line); border-radius:15px; background:var(--paper); box-shadow:var(--shadow); }
+    .pane-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 18px 13px; border-bottom:1px solid #e8ede9; }
+    .pane-heading h2 { margin:0; font-size:1rem; }
+    .pane-heading p { margin:4px 0 0; color:var(--muted); font-size:.78rem; }
+    .list-scroll { height:min(67vh,760px); min-height:420px; overflow:auto; padding:16px; overscroll-behavior:contain; }
+    .section-label { margin:3px 0 10px; color:#748078; font-size:.72rem; font-weight:800; letter-spacing:.09em; text-transform:uppercase; }
+    .parent-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(245px,1fr)); gap:11px; }
+    .card { min-width:0; border:1px solid var(--line); border-radius:12px; background:#fff; }
+    .card.selected { border-color:#9c79eb; box-shadow:0 0 0 2px #f0e9ff; }
+    .task-card.selected { border-color:transparent; background:#faf7ff; box-shadow:none; }
+    .object-group { margin:0 0 12px; }
+    .parent-card { padding:9px 11px; border-color:#e4d8fa; border-left:4px solid #8b5cf6; background:#faf7ff; box-shadow:none; }
+    .task-card { margin:3px 0 0 18px; padding:8px 4px; border:0; border-bottom:1px solid #eee9f5; border-radius:0; background:transparent; }
+    .card-first-row { display:flex; min-width:0; flex-wrap:wrap; align-items:center; gap:6px 9px; }
+    .object-id { flex:none; padding:3px 6px; border:1px solid #d9c8fb; border-radius:6px; color:#7042c4; background:#fff; font:700 .7rem ui-monospace,Consolas,monospace; }
+    [data-type="grilling"] .type-id { border-color:#f0bb55; color:#9a6500; background:#fffaf0; }
+    [data-type="prototype"] .type-id { border-color:#e9a23b; color:#9b5200; background:#fff8ee; }
+    [data-type="execution"] .type-id { border-color:#c9b3f5; color:#7042c4; background:#fff; }
+    .card-title-trigger { min-width:80px; flex:1 1 160px; padding:0; border:0; color:inherit; background:transparent; text-align:left; cursor:pointer; }
+    .card-title { font-size:.9rem; font-weight:750; line-height:1.35; }
+    .card-title-trigger:hover .card-title,.card-title-trigger:focus-visible .card-title { color:#7042c4; text-decoration:underline; text-underline-offset:3px; }
+    .progress-count { flex:none; padding:3px 7px; border:1px solid #d9c8f5; border-radius:999px; color:#7042c4; background:#f4edff; font-size:.72rem; font-weight:800; white-space:nowrap; }
+    .collapse-button { flex:none; padding:4px 7px; border:1px solid #d6e0d9; border-radius:7px; color:#52645a; background:#fff; cursor:pointer; font-size:.7rem; font-weight:650; }
+    .card-second-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:7px 10px; margin-top:7px; padding-top:7px; border-top:1px solid #eee9f5; }
+    .card-facts,.label-list { display:flex; flex:1 1 230px; flex-wrap:wrap; align-items:center; gap:5px; min-width:0; }
+    .label-chip,.ticket-meta { padding:3px 7px; border:1px solid #e1e8e3; border-radius:999px; color:#58675e; background:#f8faf8; font-size:.68rem; line-height:1.25; }
+    .label-chip { border-color:#d8c5fb; color:#7144bd; background:#f7f1ff; }
+    .ticket-meta b { color:#6d766f; font-weight:750; }
+    .dependency-meta { border-color:#e7dcf8; background:#fbf9ff; }
+    .status-value { display:inline-flex; padding:1px 5px; border-radius:999px; color:#6945a6; background:#f1eaff; font-weight:750; }
+    .ticket-meta { border-color:#e6e9e7; color:#657169; background:#fff; }
+    .ticket-meta.dependency-meta { border-color:#e7dcf8; background:#fbf9ff; }
+    .label-list { flex:0 1 auto; }
+    .compact-action { padding:5px 7px; border:1px solid #d9c8f5; border-radius:7px; color:#6941a8; background:#f6f0ff; cursor:not-allowed; font-size:.69rem; font-weight:700; white-space:nowrap; }
+    .compact-action.action-primary { border-color:#b89ae9; color:#fff; background:#8054cc; }
+    .compact-action.icon-action { display:inline-grid; width:27px; height:27px; place-items:center; padding:4px; }
+    .compact-action svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.5; }
+    .card-actions { display:flex; flex:0 1 auto; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:5px; margin:0; }
+    .compact-action.locate { border-color:#d4c2f2; color:#6840a7; background:#fff; cursor:pointer; }
+    .compact-action:disabled { opacity:.9; }
+    .child-list[hidden] { display:none !important; }
+    .child-list .empty-state { margin:5px 0 0 18px; padding:13px; }
+    .task-anomaly-note { flex-basis:100%; color:#85463e; font-size:.68rem; }
+    .card-topline { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:9px; }
+    .type-label { padding:3px 7px; border-radius:999px; color:#7042b8; background:#f0e8ff; font-size:.69rem; font-weight:800; letter-spacing:.025em; }
+    [data-type="grilling"] > .card-first-row .type-label { color:#7042b8; background:#f0e8ff; }
+    [data-type="prototype"] > .card-first-row .type-label { color:#a35700; background:#fff0d9; }
+    [data-type="execution"] > .card-first-row .type-label { color:#7042b8; background:#f0e8ff; }
+    .status { display:inline-flex; align-items:center; gap:5px; padding:4px 8px; border-radius:999px; font-size:.69rem; font-weight:800; white-space:nowrap; }
+    .ownership-badge { color:#8a3d35; }
+    .preview-trigger { display:block; width:100%; padding:0; border:0; color:inherit; background:transparent; text-align:left; cursor:pointer; }
+    .preview-trigger:hover h3,.preview-trigger:focus-visible h3 { color:var(--green); text-decoration:underline; text-underline-offset:3px; }
+    .preview-trigger h3 { margin:0; font-size:.98rem; line-height:1.35; }
+    .preview-trigger p { margin:6px 0 0; color:#627169; font-size:.82rem; line-height:1.48; }
+    .card-meta { display:grid; gap:5px; margin:12px 0 0; padding-top:10px; border-top:1px solid #edf1ee; color:#5e6c64; font-size:.75rem; line-height:1.4; }
+    .card-meta b { color:#3a4b41; font-weight:700; }
+    .progress-row { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-top:13px; color:#53635a; font-size:.75rem; }
+    .progress-row strong { color:#263d30; font-size:.95rem; }
+    .progress-track { height:6px; margin-top:6px; overflow:hidden; border-radius:99px; background:#e9eeea; }
+    .progress-track span { display:block; height:100%; border-radius:inherit; background:#53a477; }
+    .card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin:0; }
+    .primary-button,.secondary-button,.back-button,.sim-button { border:1px solid #b9c9bf; border-radius:8px; padding:7px 10px; color:#24543b; background:#f4faf5; cursor:pointer; font-size:.78rem; font-weight:700; }
+    .primary-button:hover,.secondary-button:hover,.back-button:hover,.sim-button:hover { border-color:#73a184; background:#eaf5ed; }
+    .card-prompt { padding:7px 9px; font-size:.74rem; }
+    .disabled-note { flex-basis:100%; max-width:none; }
+    .subheading { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:18px 0 10px; }
+    .subheading h3 { margin:0; font-size:.91rem; }
+    .subheading span { color:var(--muted); font-size:.73rem; }
+    .anomaly-card { margin-bottom:9px; padding:12px; border:1px solid #e7c7bf; border-radius:10px; background:#fffaf8; }
+    .anomaly-card .path { display:block; margin:7px 0; color:#73564f; font-family:ui-monospace,Consolas,monospace; font-size:.72rem; overflow-wrap:anywhere; }
+    .anomaly-card p { margin:0; color:#6d554e; font-size:.78rem; line-height:1.45; }
+    .anomaly-card .card-actions { margin-top:9px; }
+    .empty-state { padding:30px 18px; border:1px dashed #b9c9bf; border-radius:12px; background:#f8fbf8; }
+    .empty-state h3 { margin:0 0 8px; font-size:1rem; }
+    .empty-state p { margin:7px 0; color:#5f6e65; font-size:.84rem; line-height:1.5; }
+    .empty-state code { color:#3e5748; font-size:.79rem; }
+    .back-button { padding:6px 9px; }
+    .preview-pane { position:sticky; top:12px; }
+    .preview-inner { height:min(67vh,760px); min-height:420px; overflow:auto; padding:18px 20px 20px; }
+    .preview-type { margin:0 0 7px; color:var(--green); font-size:.72rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
+    .preview-quick-actions { display:flex; flex-wrap:wrap; gap:7px; margin:0 0 14px; }
+    .preview-quick-button { border:1px solid #cbd7d0; border-radius:8px; padding:7px 9px; color:#24543b; background:#f4faf5; cursor:pointer; font-size:.75rem; font-weight:700; }
+    .preview-quick-button:hover { border-color:#73a184; background:#eaf5ed; }
+    .preview-quick-button.action-primary { border-color:#b89ae9; color:#fff; background:#8054cc; }
+    .preview-title { margin:0; font-size:1.25rem; line-height:1.35; }
+    .preview-description { margin:8px 0 12px; color:#54645b; font-size:.9rem; line-height:1.55; }
+    .preview-path { margin:0 0 13px; padding:8px 10px; border:1px solid #e6ece8; border-radius:8px; color:#53635a; background:#f8faf8; font-family:ui-monospace,Consolas,monospace; font-size:.74rem; overflow-wrap:anywhere; }
+    .preview-facts { display:flex; flex-wrap:wrap; gap:7px; margin:0 0 16px; }
+    .preview-fields { display:grid; gap:0; margin:0 0 15px; border:1px solid #e8e0f3; border-radius:9px; background:#fcfaff; }
+    .preview-fields > div { display:grid; grid-template-columns:minmax(90px,130px) minmax(0,1fr); gap:10px; padding:8px 10px; border-bottom:1px solid #eee9f5; }
+    .preview-fields > div:last-child { border-bottom:0; }
+    .preview-fields dt { color:#6f5c88; font-size:.78rem; font-weight:750; }
+    .preview-fields dd { min-width:0; margin:0; color:#29372f; font-size:.8rem; overflow-wrap:anywhere; }
+    .field-note { display:block; margin-top:3px; color:#71647d; font-size:.69rem; line-height:1.35; }
+    .fact { padding:5px 8px; border:1px solid #e0e8e2; border-radius:999px; color:#52635a; background:#fafcfb; font-size:.72rem; }
+    .markdown-body { padding-top:14px; border-top:1px solid #e7ece8; color:#26342d; font-size:.88rem; line-height:1.65; }
+    .markdown-body h1,.markdown-body h2,.markdown-body h3 { margin:1.15em 0 .45em; font-size:1.08rem; }
+    .markdown-body h1:first-child,.markdown-body h2:first-child { margin-top:0; }
+    .markdown-body p { margin:.55em 0; }
+    .markdown-body ul { margin:.45em 0; padding-left:1.4em; }
+    .markdown-body code { padding:1px 4px; border-radius:4px; background:#eef2ef; font-family:ui-monospace,Consolas,monospace; font-size:.84em; }
+    .preview-empty,.unavailable-state { padding:20px; border-radius:11px; background:#f7f9f7; color:#596a60; font-size:.86rem; line-height:1.55; }
+    .unavailable-state { border:1px solid #e7bdb5; background:var(--red-soft); color:#753b35; }
+    .unavailable-state strong { display:block; margin-bottom:6px; }
+    .unavailable-state code { overflow-wrap:anywhere; }
+    .simulation-box { margin-top:18px; padding:12px; border:1px dashed #bacbc0; border-radius:10px; background:#fbfdfb; }
+    .simulation-box h3 { margin:0 0 5px; font-size:.82rem; }
+    .simulation-box p { margin:0 0 9px; color:#68766e; font-size:.75rem; line-height:1.45; }
+    .simulation-actions { display:flex; flex-wrap:wrap; gap:8px; }
+    .sim-button { color:#495c50; background:#fff; }
+    .sim-button.danger { border-color:#e1b9b1; color:#85463e; }
+    .mobile-return { display:none; }
+    .legend { margin-top:14px; padding:13px 15px; border:1px solid var(--line); border-radius:11px; background:#fbfcfb; color:#5d6b63; font-size:.78rem; line-height:1.5; }
+    .legend strong { color:#36493d; }
+    :focus-visible { outline:3px solid #77aa8a; outline-offset:2px; }
+    @media (max-width:900px) {
+      .shell { padding:13px 14px 22px; }
+      .masthead { display:block; }
+      .top-actions { justify-content:flex-start; margin-top:14px; }
+      .context-bar { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      .layout { display:block; }
+      .list-pane,.preview-pane { position:static; }
+      .list-scroll,.preview-inner { height:auto; min-height:55vh; max-height:none; }
+      #panel[data-focus="preview"] .list-pane { display:none; }
+      #panel[data-focus="list"] .preview-pane { display:none; }
+      .mobile-return { display:inline-flex; }
+      .pane-heading { align-items:flex-start; }
+      .scenario-heading { display:block; }
+      .scenario-heading p { margin-top:4px; }
+    }
+    @media (max-width:520px) {
+      .shell { padding:10px 9px 18px; }
+      .prototype-banner { border-radius:9px; }
+      .scenario-box { padding:12px; }
+      .context-item { padding:8px 9px; }
+      .parent-grid { grid-template-columns:1fr; }
+      .list-scroll,.preview-inner { padding:12px; }
+      .preview-pane .pane-heading { padding:13px 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="prototype-banner" aria-label="原型边界">
+      <strong>可丢弃交互原型</strong><span>内存示例快照（非真实文件）</span><span>未连接 SDK</span><span>不读取、不写入真实文件；所有更新与删除均为页面内模拟</span>
+    </aside>
+    <header class="masthead">
+      <div>
+        <p class="eyebrow">Matt 本地任务面板 · 离线交互流程</p>
+        <h1>浏览规格、任务与 Markdown 预览</h1>
+        <p class="subtitle">用示例状态体验父子票平铺、独立预览、任务下钻与返回保持，以及异常对象的可见性。此页面不会连接任何宿主或真实项目。</p>
+      </div>
+      <div class="top-actions" aria-label="首页独立快捷入口（不可用示例）">
+        <div class="quick-action"><button type="button" disabled title="原型未连接 SDK 或宿主；没有已确认的目标会话。">＋ 新建需求</button><small>不可用：未连接 SDK / 目标会话</small></div>
+        <div class="quick-action"><button type="button" disabled title="原型未连接 SDK 或宿主；没有已确认的目标会话。">↗ 交接</button><small>不可用：未连接 SDK / 目标会话</small></div>
+      </div>
+    </header>
+    <section class="scenario-box" aria-labelledby="scenarioTitle">
+      <div class="scenario-heading"><h2 id="scenarioTitle">示例场景</h2><p>切换会重置本页内存中的演示状态，不影响任何文件。</p></div>
+      <div class="scenario-buttons" role="group" aria-label="选择演示场景">
+        <button type="button" class="scenario-button" data-scenario="normal" aria-pressed="true">普通浏览</button>
+        <button type="button" class="scenario-button" data-scenario="empty" aria-pressed="false">空项目</button>
+        <button type="button" class="scenario-button" data-scenario="anomaly" aria-pressed="false">格式 / 归属异常</button>
+        <button type="button" class="scenario-button" data-scenario="session" aria-pressed="false">会话不可用</button>
+      </div>
+      <p class="scenario-note" id="scenarioNote" aria-live="polite"></p>
+      <ol class="guide">
+        <li>首页直接平铺父票与子票；点标题预览，折叠控件只收起 / 展开子票，“查看任务”仍可定位到归属列表。</li>
+        <li>打开任务列表后用“返回父级列表”；窄窗口预览另有“返回列表”。</li>
+        <li>在可读任务预览中可模拟内容更新或文件消失；不会触碰真实文件。</li>
+      </ol>
+    </section>
+    <section class="context-bar" aria-label="当前演示上下文">
+      <div class="context-item"><span>当前父对象</span><strong id="contextParent">—</strong></div>
+      <div class="context-item"><span>选中对象</span><strong id="contextSelected">—</strong></div>
+      <div class="context-item"><span>预览对象</span><strong id="contextPreview">—</strong></div>
+      <div class="context-item"><span>示例场景</span><strong id="contextScenario">普通浏览</strong></div>
+    </section>
+    <div class="event-banner" id="eventBanner" role="status" aria-live="polite"></div>
+    <main id="panel" class="layout" data-focus="list">
+      <section class="pane list-pane" id="listPane" aria-label="对象列表">
+        <div class="pane-heading"><div><h2 id="listHeading">父子票列表</h2><p id="listSubheading">父票与归属子票直接平铺；子票轻微缩进显示。</p></div></div>
+        <div class="list-scroll" id="listScroll" tabindex="0"><div id="listContent"></div></div>
+      </section>
+      <section class="pane preview-pane" id="previewPane" aria-label="Markdown 预览">
+        <div class="pane-heading"><div><h2>Markdown 预览</h2><p>仅展示虚构示例正文；不作为文件状态的真实读取结果。</p></div><button type="button" class="back-button mobile-return" id="backToList" aria-label="返回列表">← 返回列表</button></div>
+        <div class="preview-inner" id="previewContent" aria-live="polite"></div>
+      </section>
+    </main>
+    <aside class="legend"><strong>字段与动作说明：</strong>预览固定展示 Type / Status / Assignee / Blocked by / Label；卡片动作按 Type 示意但均未接入 SDK，不会改写 Status。预览顶部快捷按钮仅记录页面内存反馈，不会连接真实 SDK、剪贴板或文件系统；卡片中的同类入口保持禁用。Blocked by 仅是依赖记录，示例引用未核实，不等同实际阻塞；父级进度只按明确 done 汇总。</aside>
+  </div>
+  <script>
+    'use strict';
+    const scenarioNames = { normal: '普通浏览', empty: '空项目', anomaly: '格式 / 归属异常', session: '会话不可用' };
+    function createBaseData() {
+      return { parents: [
+        { id:'spec-main', labels:['spec', 'local-panel'], kind:'规格', type:'execution', title:'离线任务面板的安全边界', description:'描述一个虚构的本地任务面板如何浏览任务，并清楚展示尚未接入的宿主能力。', path:'.scratch/demo-local-panel/spec.md', status:'open',
+          body:'# 离线任务面板的安全边界\n\n## 目标\n\n以清晰的列表和 Markdown 预览检查虚构需求，不连接 SDK。\n\n## 范围\n\n- 保留父对象与任务票的归属关系\n- 将卡片预览与查看任务分开\n- 让不可用的快捷动作及原因始终可见\n\n## 状态\n\n本规格示例为 open。父级进度由可确认归属的任务票汇总。',
+          tasks:[
+            { id:'spec-01', labels:['navigation'], kind:'实施任务票', type:'execution', title:'区分预览与归属任务入口', description:'标题 / 描述打开预览；独立入口进入本规格的任务列表。', path:'.scratch/demo-local-panel/issues/01-navigation.md', status:'done', assignee:null, blockedBy:null, readable:true, body:'# 区分预览与归属任务入口\n\n## 结果\n\n标题和描述只打开当前对象预览。\n\n“查看任务”单独进入此规格的归属任务列表。\n\n## 状态\n\ndone 是唯一计入父级已完成数的状态。' },
+            { id:'spec-02', labels:['status'], kind:'实施任务票', type:'execution', title:'展示人工认领与阻塞记录', description:'让 Status、Assignee 和 Blocked by 作为独立字段呈现。', path:'.scratch/demo-local-panel/issues/02-status.md', status:'open', assignee:'Ari', blockedBy:null, readable:true, body:'# 展示人工认领与阻塞记录\n\nAssignee 与 Status 分开展示，不根据描述推断状态。\n\n- Status: open\n- Assignee: Ari\n\n本票不显示百分比。' },
+            { id:'spec-03', labels:['dependency'], kind:'实施任务票', type:'grilling', title:'核对依赖路径提示', description:'依赖信息只展示在所属任务票上，不改变父级汇总规则。', path:'.scratch/demo-local-panel/issues/03-dependency.md', status:'open', assignee:null, blockedBy:'04', readable:true, body:'# 核对依赖路径提示\n\n依赖示例：同目录任务票 04。\n\n阻塞记录与生命周期状态彼此独立；任务票不显示进度百分比。' },
+            { id:'06', labels:['wayfinder:grilling'], kind:'实施任务票', type:'grilling', title:'选择首版画布或扩展方案及支持环境', description:'示例快照：Type grilling；Status claimed；Assignee Copilot（本会话技术负责人）；Blocked by 01, 04, 11, 12；Label wayfinder:grilling。', path:'.scratch/demo-local-panel/issues/06-grilling.md', status:'claimed', assignee:'Copilot', blockedBy:['01','04','11','12'], readable:true, body:'# 选择首版画布或扩展方案及支持环境\n\nType: grilling\nStatus: claimed\nAssignee: Copilot\nBlocked by: 01, 04, 11, 12\nLabel: wayfinder:grilling\n\n示例快照；Assignee 是显式字段，不据此推断 Status。依赖记录未核实，不表示实际阻塞。' },
+            { id:'07', labels:['wayfinder:prototype'], kind:'实施任务票', type:'prototype', title:'确认列表、规格下钻、预览与快捷按钮的粗略交互', description:'原型类型示例；动作按钮仅作 Type 示意，不会改写 Status。', path:'.scratch/demo-local-panel/issues/07-prototype.md', status:'open', assignee:null, blockedBy:[], readable:true, body:'# 确认列表、规格下钻、预览与快捷按钮的粗略交互\n\nType: prototype\nStatus: open\nAssignee: —\nBlocked by: —\nLabel: wayfinder:prototype' }
+          ]
+        },
+        { id:'map-main', labels:['exploration'], kind:'探索地图', type:'execution', title:'本地浏览体验探索', description:'整理一个虚构交互探索的决定、未决事项与范围边界。', path:'.scratch/demo-local-panel/map.md', status:'open',
+          body:'# 本地浏览体验探索\n\n## 已决定\n\n父卡片先展示规格与探索地图，再由父卡片进入归属任务。\n\n## 待确认\n\n用户体验示例后，再讨论视觉细节。\n\n## 这不是实施授权\n\n探索地图子票用于决策，不应误认为已批准的实施任务。',
+          tasks:[
+            { id:'map-01', labels:['responsive'], kind:'探索决策票', type:'grilling', title:'确认窄屏返回上下文', description:'窄视口切换到预览，并检查返回列表后上下文是否保留。', path:'.scratch/demo-local-panel/issues/04-narrow-return.md', status:'done', assignee:null, blockedBy:null, readable:true, body:'# 确认窄屏返回上下文\n\n在窄布局预览中提供明确的返回列表入口。\n\n## 状态\n\ndone。这是一张探索地图决策票示例。' },
+            { id:'map-02', labels:['error-handling'], kind:'探索决策票', type:'grilling', title:'辨别格式异常与空项目', description:'确认读取失败不会被显示成“没有对象”。', path:'.scratch/demo-local-panel/issues/05-empty-vs-error.md', status:'open', assignee:null, blockedBy:null, readable:true, body:'# 辨别格式异常与空项目\n\n真正没有可识别对象时显示空项目说明；读取失败时应显示具体异常。' }
+          ]
+        },
+        { id:'map-empty', labels:['example'], kind:'探索地图', type:'execution', title:'无子票进度示例', description:'无归属子票的父对象仍显示 0% 汇总进度；自身状态独立。', path:'.scratch/demo-local-panel/empty-map.md', status:'done', tasks:[], body:'# 无子票进度示例\n\n这是一个虚构的空探索地图。父对象状态为 done，但没有归属子票，因此进度显示 0%。状态与进度独立。' }
+      ], unowned:[] };
+    }
+    const state = { scenario:'normal', data:createBaseData(), page:'home', parentId:null, selectedId:null, homeSelectedId:null, childSelectedId:null, previewId:'spec-main', focus:'list', homeScroll:0, childScroll:0, unavailable:Object.create(null), collapsedParents:Object.create(null), event:'', skipListCapture:false };
+    function esc(value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+        return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch];
+      });
+    }
+    function allObjects() {
+      const objects=[];
+      state.data.parents.forEach(function (parent) { objects.push(parent); (parent.tasks || []).forEach(function (task) { task.parentId=parent.id; objects.push(task); }); });
+      (state.data.unowned || []).forEach(function (item) { objects.push(item); });
+      return objects;
+    }
+    function findObject(id) { return allObjects().find(function (item) { return item.id === id; }) || null; }
+    function findParent(id) { return state.data.parents.find(function (item) { return item.id === id; }) || null; }
+    function ownerOf(id) { for (const parent of state.data.parents) if ((parent.tasks || []).some(function (task) { return task.id === id; })) return parent; return null; }
+    function progressOf(parent) {
+      const tasks=(parent.tasks || []).filter(function (task) { return task.available !== false; });
+      const done=tasks.filter(function (task) { return task.status === 'done'; }).length;
+      return { total:tasks.length, done:done, percent:tasks.length ? Math.round(done / tasks.length * 100) : 0 };
+    }
+    function fieldValue(value) {
+      if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
+      return value == null || String(value) === '' ? '未设置' : String(value);
+    }
+    function typeClass(type) {
+      return String(type || 'unknown').toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+    }
+    function statusMarkup(status) {
+      return '<span class="status-value">' + esc(fieldValue(status)) + '</span>';
+    }
+    function labelMarkup(item) {
+      const labels=item.labels || [];
+      return labels.length ? labels.map(function (label) { return '<span class="label-chip">' + esc(label) + '</span>'; }).join('') : '<span class="label-chip">—</span>';
+    }
+    function ticketFacts(item) {
+      const dependencies=fieldValue(item.blockedBy);
+      const dependencyNote=dependencies === '—' || dependencies === '未设置' ? '' : ' title="依赖记录；示例引用未核实，不代表实际阻塞。"';
+      return '<div class="card-facts"><div class="label-list" aria-label="Label">' + labelMarkup(item) + '</div>' +
+        '<span class="ticket-meta"><b>Status</b> ' + statusMarkup(item.status) + '</span>' +
+        '<span class="ticket-meta"><b>Assignee</b> ' + esc(fieldValue(item.assignee)) + '</span>' +
+        '<span class="ticket-meta dependency-meta"' + dependencyNote + '><b>Blocked by</b> ' + esc(dependencies) + '</span>' +
+        (item.anomaly ? '<span class="task-anomaly-note">异常：' + esc(item.anomaly) + '</span>' : '') + '</div>';
+    }
+    function typeAction(item) {
+      const actions={ grilling:'讨论', execution:'执行', prototype:'原型' };
+      const label=actions[item.type];
+      if (!label) return '';
+      const explanation='离线原型未连接 SDK；仅为 Type ' + item.type + ' 的示意动作，不修改 Status。';
+      return '<button type="button" class="compact-action action-primary" disabled title="' + esc(explanation) + '" aria-label="' + esc(label + '（Type ' + item.type + ' 示意；不修改 Status）') + '">' + label + '</button>';
+    }
+    function compactActions(item, parent) {
+      const sessionReason='原型未连接 SDK；没有已确认目标会话。';
+      const clipboardReason='离线原型未接入剪贴板。';
+      const folderReason='离线原型未接入文件系统。';
+      return '<div class="card-actions">' + typeAction(item) +
+        '<button type="button" class="compact-action" disabled title="' + sessionReason + '" aria-label="新会话（原型未连接 SDK）">＋ 新会话</button>' +
+        '<button type="button" class="compact-action icon-action" disabled title="' + clipboardReason + '" aria-label="复制 Markdown 链接（离线原型未接入剪贴板）"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="2.5" width="8" height="10" rx="1"></rect><path d="M3 5.5v7A1.5 1.5 0 0 0 4.5 14H10"></path></svg></button>' +
+        '<button type="button" class="compact-action icon-action" disabled title="' + folderReason + '" aria-label="打开 Markdown 目录（离线原型未接入文件系统）"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4.5h5l1.5 1.7h6.5v6.3a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"></path><path d="M1.5 4.5v-1a1 1 0 0 1 1-1h3l1.5 2"></path></svg></button>' +
+        (parent ? '<button type="button" class="compact-action locate" data-action="open-tasks" data-id="' + esc(item.id) + '" aria-label="查看归属任务（' + progressOf(item).total + ' 张）">查看任务 · ' + progressOf(item).total + '</button>' : '') +
+        '</div>';
+    }
+    function renderParentCard(parent) {
+      const progress=progressOf(parent), collapsed=!!state.collapsedParents[parent.id];
+      return '<article class="card parent-card' + (parent.id === state.selectedId ? ' selected' : '') + '" data-type="' + esc(typeClass(parent.type)) + '">' +
+        '<div class="card-first-row"><span class="type-label" aria-label="Type: ' + esc(fieldValue(parent.type)) + '">' + esc(fieldValue(parent.type)) + '</span><code class="object-id type-id">#' + esc(parent.id) + '</code>' +
+        '<button type="button" class="card-title-trigger" data-action="preview" data-id="' + esc(parent.id) + '" aria-label="预览标题和描述：' + esc(parent.title) + '"><span class="card-title">' + esc(parent.title) + '</span></button>' +
+        '<span class="progress-count" aria-label="已完成 ' + progress.done + ' / 共 ' + progress.total + ' 张归属子票">' + progress.done + '/' + progress.total + '</span>' +
+        '<button type="button" class="collapse-button" data-action="toggle-children" data-id="' + esc(parent.id) + '" aria-expanded="' + String(!collapsed) + '" aria-controls="children-' + esc(parent.id) + '">' + (collapsed ? '展开子票' : '收起子票') + '</button></div>' +
+        '<div class="card-second-row">' + ticketFacts(parent) + compactActions(parent, true) + '</div></article>';
+    }
+    function renderParentGroup(parent) {
+      const tasks=(parent.tasks || []).filter(function (task) { return task.available !== false; });
+      const collapsed=!!state.collapsedParents[parent.id];
+      const content=tasks.length ? tasks.map(renderTaskCard).join('') : '<div class="empty-state"><h3>此父对象没有归属任务票</h3><p>不会自动创建空任务卡片。</p></div>';
+      return '<div class="object-group">' + renderParentCard(parent) + '<div class="child-list" id="children-' + esc(parent.id) + '"' + (collapsed ? ' hidden' : '') + '>' + content + '</div></div>';
+    }
+    function renderTaskCard(task) {
+      return '<article class="card task-card' + (task.id === state.selectedId ? ' selected' : '') + '" data-type="' + esc(typeClass(task.type)) + '">' +
+        '<div class="card-first-row"><code class="object-id type-id">#' + esc(task.id) + '</code>' +
+        '<button type="button" class="card-title-trigger" data-action="preview" data-id="' + esc(task.id) + '" aria-label="预览标题和描述：' + esc(task.title) + '"><span class="card-title">' + esc(task.title) + '</span></button></div>' +
+        '<div class="card-second-row">' + ticketFacts(task) + compactActions(task, false) + '</div></article>';
+    }
+    function renderUnownedAnomaly(item) {
+      const readableLabel=item.readable ? '可预览正文' : '正文不可读';
+      return '<article class="anomaly-card"><strong>' + esc(item.title) + ' <span class="ownership-badge">归属不明确</span></strong><code class="path">' + esc(item.path) + '</code><p>' + esc(item.anomaly) + '</p><p>正文可读性：' + readableLabel + '；不计入任何父级进度。</p><div class="card-actions"><button type="button" class="secondary-button" data-action="preview" data-id="' + esc(item.id) + '">查看预览状态</button></div></article>';
+    }
+    function renderHome() {
+      const note=state.scenario === 'empty'
+        ? '<div class="empty-state"><h3>没有可识别的规格或探索地图</h3><p>这是“确实没有对象”的示例，不是读取失败。</p><p>约定目录：<code>.scratch/&lt;feature&gt;/spec.md</code>、<code>.scratch/&lt;effort&gt;/map.md</code></p><p>原型不会创建空文件或空卡片；如读取失败，应展示具体错误而不是此空项目状态。</p></div>'
+        : '<div class="object-list">' + state.data.parents.map(renderParentGroup).join('') + '</div>';
+      let anomalies='';
+      if (state.scenario === 'anomaly') anomalies='<div class="subheading"><h3>归属不明确的异常候选</h3><span>不猜测父级，不计入父级进度</span></div>' + (state.data.unowned.length ? state.data.unowned.map(renderUnownedAnomaly).join('') : '<p>当前没有未归属异常候选。</p>');
+      const confirmedNotice=state.scenario === 'anomaly' ? '<p class="scenario-note">格式异常但归属可确认的任务已直接显示在所属父票下；缺失 Status 不计作 done。</p>' : '';
+      return '<p class="section-label">首页父子票</p>' + note + confirmedNotice + anomalies;
+    }
+    function renderChildren() {
+      const parent=findParent(state.parentId);
+      if (!parent) return '<div class="empty-state"><h3>父对象不可用</h3><p>请返回首页选择一个示例父对象。</p><button class="back-button" data-action="home">← 返回父级列表</button></div>';
+      const tasks=(parent.tasks || []).filter(function (task) { return task.available !== false; });
+      const tasksMarkup=tasks.length ? tasks.map(renderTaskCard).join('') : '<div class="empty-state"><h3>此父对象没有归属任务票</h3><p>父级汇总进度为 0%；不会自动创建空任务卡片。</p></div>';
+      return '<button type="button" class="back-button" data-action="home">← 返回父级列表</button><div class="subheading"><h3>' + esc(parent.kind) + ' · ' + esc(parent.title) + '</h3><span>归属任务列表</span></div><p class="scenario-note">此处只列出可确认归属于当前父对象的任务票。异常但归属可确认的票也留在列表中。</p>' + tasksMarkup;
+    }
+    function renderList() {
+      const scroll=document.getElementById('listScroll');
+      const oldTop=scroll.scrollTop;
+      if (!state.skipListCapture) {
+        if (state.page === 'home') state.homeScroll=oldTop;
+        else state.childScroll=oldTop;
+      }
+      state.skipListCapture=false;
+      const heading=document.getElementById('listHeading');
+      const subheading=document.getElementById('listSubheading');
+      if (state.page === 'children') {
+        const parent=findParent(state.parentId);
+        heading.textContent='归属任务列表';
+        subheading.textContent=parent ? parent.title + ' · 保留父对象上下文' : '父对象不可用';
+        document.getElementById('listContent').innerHTML=renderChildren();
+      } else {
+        heading.textContent='父子票列表';
+        subheading.textContent='首页父票后紧跟归属子票；子票轻微缩进显示。';
+        document.getElementById('listContent').innerHTML=renderHome();
+      }
+      requestAnimationFrame(function () { scroll.scrollTop=state.page === 'home' ? state.homeScroll : state.childScroll; });
+    }
+    function appendInline(parent, text) {
+      const pattern=/\*\*([^*]+)\*\*/g;
+      let last=0, match;
+      while ((match=pattern.exec(text)) !== null) {
+        parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+        const strong=document.createElement('strong'); strong.textContent=match[1]; parent.appendChild(strong); last=pattern.lastIndex;
+      }
+      parent.appendChild(document.createTextNode(text.slice(last)));
+    }
+    function renderMarkdown(root, source) {
+      root.replaceChildren();
+      let list=null;
+      String(source || '').split(/\r?\n/).forEach(function (line) {
+        if (!line.trim()) { list=null; return; }
+        const heading=/^(#{1,3})\s+(.+)$/.exec(line);
+        if (heading) { list=null; const el=document.createElement('h' + heading[1].length); appendInline(el, heading[2]); root.appendChild(el); return; }
+        const bullet=/^-\s+(.+)$/.exec(line);
+        if (bullet) { if (!list) { list=document.createElement('ul'); root.appendChild(list); } const li=document.createElement('li'); appendInline(li, bullet[1]); list.appendChild(li); return; }
+        list=null; const p=document.createElement('p'); appendInline(p, line); root.appendChild(p);
+      });
+    }
+    function contextName(item) { return item ? item.title : '—'; }
+    function renderContext() {
+      const selected=findObject(state.selectedId), preview=findObject(state.previewId);
+      const activeParent=state.page === 'children' ? findParent(state.parentId) : ownerOf(state.selectedId);
+      document.getElementById('contextParent').textContent=contextName(activeParent);
+      document.getElementById('contextSelected').textContent=contextName(selected);
+      const gone=state.unavailable[state.previewId];
+      document.getElementById('contextPreview').textContent=preview ? preview.title : (gone ? gone.title + '（不可用）' : '—');
+      document.getElementById('contextScenario').textContent=scenarioNames[state.scenario];
+    }
+    function previewQuickActions(item) {
+      const typeActions={ grilling:{ command:'discuss', label:'讨论' }, execution:{ command:'execute', label:'执行' }, prototype:{ command:'prototype', label:'原型示意' } };
+      const typeAction=typeActions[item.type];
+      const commands=[];
+      if (typeAction) commands.push({ command:typeAction.command, label:typeAction.label, primary:true });
+      commands.push(
+        { command:'new-session', label:'＋ 新会话' },
+        { command:'copy-link', label:'复制 Markdown 链接' },
+        { command:'open-folder', label:'打开 Markdown 目录' }
+      );
+      const boundary='离线原型仅更新本页面内存中的反馈；未连接真实 SDK、剪贴板或文件系统。';
+      return '<div class="preview-quick-actions" role="group" aria-label="票据快捷示意动作">' + commands.map(function (entry) {
+        const explanation=entry.command === 'discuss' || entry.command === 'execute' || entry.command === 'prototype'
+          ? 'Type ' + item.type + ' 的' + entry.label + '动作示意。' + boundary
+          : entry.label.replace(/^＋ /, '') + '动作示意。' + boundary;
+        return '<button type="button" class="preview-quick-button' + (entry.primary ? ' action-primary' : '') + '" data-action="preview-quick" data-command="' + esc(entry.command) + '" data-id="' + esc(item.id) + '" title="' + esc(explanation) + '">' + esc(entry.label) + '</button>';
+      }).join('') + '</div>';
+    }
+    function simulateQuickAction(id, command) {
+      const item=findObject(id);
+      if (!item || id !== state.previewId || state.unavailable[id]) return;
+      const actionNames={ discuss:'讨论', execute:'执行', prototype:'原型示意', 'new-session':'新会话', 'copy-link':'复制 Markdown 链接', 'open-folder':'打开 Markdown 目录' };
+      if (!actionNames[command]) return;
+      const boundary='仅更新本页面内存中的反馈；未连接真实 SDK、剪贴板或文件系统。';
+      let detail='';
+      if (command === 'copy-link') detail='链接示意：[' + item.title + '](' + (item.path || '') + ')；剪贴板未改动。';
+      if (command === 'open-folder') detail='目录示意：' + String(item.path || '').split('/').slice(0, -1).join('/') + '；文件系统未访问。';
+      if (!detail) detail='未执行外部操作。';
+      state.event='已记录“' + actionNames[command] + '”示意动作（' + item.title + '）。' + detail + ' ' + boundary;
+      document.getElementById('eventBanner').textContent=state.event;
+    }
+    function renderPreview() {
+      const host=document.getElementById('previewContent'), gone=state.unavailable[state.previewId], item=findObject(state.previewId);
+      if (gone) {
+        host.innerHTML='<div class="preview-type">文件不可用 · 模拟状态</div><h2 class="preview-title">' + esc(gone.title) + '</h2><div class="unavailable-state"><strong>此路径在示例中已不可用</strong>不继续显示缓存正文，也不会自动打开其他卡片。<br><br><code>' + esc(gone.path) + '</code></div>';
+        return;
+      }
+      if (!item) { host.innerHTML='<div class="preview-empty">选择卡片标题或描述，查看对应对象的示例 Markdown 预览。预览与“查看任务”是分开的操作。</div>'; return; }
+      const owner=ownerOf(item.id), facts=[];
+      if (owner) facts.push('归属：' + owner.title);
+      if (item.anomaly) facts.push('异常：' + item.anomaly);
+      const labels=(item.labels || []).length ? item.labels.join(', ') : '—';
+      const dependencies=fieldValue(item.blockedBy);
+      const dependencyNote=dependencies === '—' || dependencies === '未设置' ? '' : '<small class="field-note">依赖记录；示例引用未核实，不等同实际阻塞。</small>';
+      const fields=[
+        ['Type', fieldValue(item.type), ''],
+        ['Status', fieldValue(item.status), ''],
+        ['Assignee', fieldValue(item.assignee), ''],
+        ['Blocked by', dependencies, dependencyNote],
+        ['Label', labels, '']
+      ];
+      const fieldsMarkup='<dl class="preview-fields">' + fields.map(function (field) { return '<div><dt>' + esc(field[0]) + '</dt><dd>' + esc(field[1]) + field[2] + '</dd></div>'; }).join('') + '</dl>';
+      const readable=item.readable !== false;
+      const bodyMarkup=readable ? '<div class="markdown-body" id="markdownBody"></div>' : '<div class="unavailable-state"><strong>无法读取正文</strong>' + esc(item.anomaly || '示例读取失败') + '<br><br>对象仍可见；不将读取失败显示为空项目，也不显示缓存正文。</div>';
+      const canSimulate=item.kind && item.kind.indexOf('任务票') >= 0 && readable;
+      host.innerHTML='<div class="preview-type">' + esc(item.kind || '示例对象') + (item.isAnomaly ? ' · 部分识别' : '') + '</div>' + previewQuickActions(item) +
+        '<h2 class="preview-title">' + esc(item.title) + '</h2><p class="preview-description">' + esc(item.description || '') + '</p><p class="preview-path">' + esc(item.path || '') + '</p>' +
+        fieldsMarkup + '<div class="preview-facts">' + facts.map(function (fact) { return '<span class="fact">' + esc(fact) + '</span>'; }).join('') + '</div>' +
+        (item.anomaly ? '<div class="unavailable-state"><strong>异常对象仍可见</strong>' + esc(item.anomaly) + (item.ownershipConfirmed ? '<br>归属可确认：保留在所属列表并计入父级进度分母。' : '<br>归属不明确：不猜测父级，不计入任何父级进度。') + '</div>' : '') + bodyMarkup +
+        (canSimulate ? '<div class="simulation-box"><h3>模拟外部文件变化</h3><p>仅修改 / 移除本页内存中的虚构数据；导航与当前选择保持，不访问真实文件。</p><div class="simulation-actions"><button type="button" class="sim-button" data-action="simulate-update" data-id="' + esc(item.id) + '">模拟内容更新</button><button type="button" class="sim-button danger" data-action="simulate-delete" data-id="' + esc(item.id) + '">模拟文件消失</button></div></div>' : '');
+      if (readable) renderMarkdown(document.getElementById('markdownBody'), item.body || '（此示例没有正文。）');
+    }
+    function renderAll() {
+      document.getElementById('panel').dataset.focus=state.focus;
+      document.querySelectorAll('[data-scenario]').forEach(function (button) { button.setAttribute('aria-pressed', String(button.dataset.scenario === state.scenario)); });
+      const notes={
+        normal:'首页直接平铺父票与归属子票；可折叠子票，也可继续进入归属任务列表。所有宿主 / 文件能力入口保持禁用。',
+        empty:'示例中没有可识别的规格或探索地图：显示约定目录提示，不创建空文件或空卡片。读取失败与空项目严格区分。',
+        anomaly:'格式异常但归属可确认的任务仍在其父级列表中并计入进度分母；未确认归属的候选文件留在首页异常区，不猜测父级。',
+        session:'示例中没有已确认目标会话且宿主不支持提示词操作。相关真实操作均不可用；预览顶部快捷按钮只记录页面内存反馈，不连接 SDK、剪贴板或文件系统。字段仅展示，列表与预览仍可浏览。'
+      };
+      document.getElementById('scenarioNote').textContent=notes[state.scenario];
+      document.getElementById('eventBanner').textContent=state.event;
+      renderList(); renderPreview(); renderContext();
+    }
+    function selectPreview(id) { state.selectedId=id; if (state.page === 'home') state.homeSelectedId=id; else state.childSelectedId=id; state.previewId=id; state.focus='preview'; renderAll(); }
+    function openTasks(id) {
+      state.homeScroll=document.getElementById('listScroll').scrollTop;
+      state.page='children'; state.parentId=id; state.homeSelectedId=id; state.selectedId=id; state.childSelectedId=null; state.focus='list'; state.childScroll=0; state.skipListCapture=true;
+      renderAll();
+    }
+    function goHome() {
+      if (state.page === 'children') state.childScroll=document.getElementById('listScroll').scrollTop;
+      state.page='home'; state.parentId=null; state.selectedId=state.homeSelectedId; state.focus='list'; state.skipListCapture=true;
+      renderAll();
+    }
+    function resetScenario(name) {
+      state.scenario=name; state.data=createBaseData(); state.page='home'; state.parentId=null; state.selectedId=null; state.homeSelectedId=null; state.childSelectedId=null;
+      state.previewId=state.data.parents[0] ? state.data.parents[0].id : null;
+      state.focus='list'; state.homeScroll=0; state.childScroll=0; state.unavailable=Object.create(null); state.collapsedParents=Object.create(null); state.event=''; state.skipListCapture=true;
+      if (name === 'empty') state.data.parents=[];
+      if (name === 'anomaly') {
+        const parent=state.data.parents.find(function (entry) { return entry.id === 'spec-main'; });
+        parent.tasks.push({ id:'spec-format-error', labels:['format-anomaly'], kind:'实施任务票', type:'grilling', title:'字段不完整的示例任务', description:'缺少状态字段但目录可确认归属；示例正文仍可预览。', path:'.scratch/demo-local-panel/issues/09-missing-status.md', status:null, assignee:null, blockedBy:null, readable:true, ownershipConfirmed:true, isAnomaly:true, anomaly:'缺少 Status 字段；目录关系可确认属于当前规格。', body:'# 字段不完整的示例任务\n\n此文件缺少 Status 字段，但目录可确认归属。\n\n它仍可预览，并计入父级分母；Status 缺失，不计入 done。' });
+        state.data.unowned=[
+          { id:'candidate-conflict', kind:'候选异常文件', title:'父级关系冲突候选', description:'路径与显式父级信息互相矛盾。', path:'.scratch/demo-local-panel/issues/10-conflicting-parent.md', readable:true, ownershipConfirmed:false, anomaly:'路径指向规格目录，但显式字段声称属于探索地图；归属不明确。', body:'# 父级关系冲突候选\n\n可读取示例正文，但不能安全推断归属。' },
+          { id:'candidate-unreadable', kind:'候选异常文件', title:'无法读取的候选文件', description:'文件存在示例记录，但正文读取失败。', path:'.scratch/demo-local-panel/issues/08-unreadable.md', readable:false, ownershipConfirmed:false, anomaly:'示例读取错误：Markdown 正文不可读；保留路径并报告错误。', body:'' }
+        ];
+      }
+      renderAll();
+    }
+    function simulateUpdate(id) {
+      const item=findObject(id);
+      if (!item || state.unavailable[id]) return;
+      item.description='（模拟更新）内容已在本页内存中变化；列表与当前预览同步更新。';
+      item.body=String(item.body || '') + '\n\n## 模拟外部更新\n\n此段仅由原型按钮追加到虚构内存数据，未写入文件。';
+      state.event='示例内容已更新：列表与预览同步；当前父对象、选中项和预览项均保留。';
+      renderAll();
+    }
+    function simulateDelete(id) {
+      const item=findObject(id);
+      if (!item || state.unavailable[id]) return;
+      const owner=ownerOf(id);
+      if (owner) owner.tasks=owner.tasks.filter(function (task) { return task.id !== id; });
+      else state.data.unowned=state.data.unowned.filter(function (entry) { return entry.id !== id; });
+      state.unavailable[id]={ title:item.title, path:item.path };
+      state.event='模拟文件消失：列表已移除该项；当前预览只报告原路径不可用，不显示缓存正文，也不自动跳转。';
+      renderAll();
+    }
+    document.getElementById('listContent').addEventListener('click', function (event) {
+      const button=event.target.closest('[data-action]'); if (!button) return;
+      const action=button.dataset.action;
+      if (action === 'toggle-children') {
+        const id=button.dataset.id; state.collapsedParents[id]=!state.collapsedParents[id]; renderAll(); return;
+      }
+      if (action === 'preview') selectPreview(button.dataset.id);
+      if (action === 'open-tasks') openTasks(button.dataset.id);
+      if (action === 'home') goHome();
+    });
+    document.getElementById('previewContent').addEventListener('click', function (event) {
+      const button=event.target.closest('[data-action]'); if (!button) return;
+      if (button.dataset.action === 'simulate-update') simulateUpdate(button.dataset.id);
+      if (button.dataset.action === 'simulate-delete') simulateDelete(button.dataset.id);
+      if (button.dataset.action === 'preview-quick') simulateQuickAction(button.dataset.id, button.dataset.command);
+    });
+    document.getElementById('backToList').addEventListener('click', function () { state.focus='list'; renderAll(); });
+    document.querySelector('.scenario-buttons').addEventListener('click', function (event) {
+      const button=event.target.closest('[data-scenario]'); if (button) resetScenario(button.dataset.scenario);
+    });
+    window.addEventListener('resize', function () { document.getElementById('panel').dataset.focus=state.focus; });
+    renderAll();
+  </script>
+</body>
+</html>

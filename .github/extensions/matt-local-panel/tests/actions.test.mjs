@@ -1,0 +1,656 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  buildActionPrompt as generateActionPrompt,
+  buildShortcutPrompt as generateShortcutPrompt,
+  handoffTimestamp,
+} from '../actions.mjs';
+import { buildCopyPrompt as generateCopyPrompt } from '../prompts.mjs';
+import { loadPromptConfiguration } from '../prompt-templates.mjs';
+import { createPanelServer } from '../server.mjs';
+
+// 测试数据目录固定在系统临时目录（os.tmpdir() 读取 TEMP）下，
+// 套件结束即删除，绝不写进扩展安装目录。
+const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
+after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
+
+const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
+const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
+const buildActionPrompt = (item, configuration = defaultPromptConfiguration) => generateActionPrompt(item, configuration);
+const buildShortcutPrompt = (kind, options = {}, configuration = defaultPromptConfiguration) => (
+  generateShortcutPrompt(kind, options, configuration)
+);
+const buildCopyPrompt = (kind, root, configuration = defaultPromptConfiguration) => (
+  generateCopyPrompt(kind, root, configuration)
+);
+
+function ticket(overrides = {}) {
+  return {
+    id: 'ticket:.scratch/demo/issues/20-example.md',
+    relativePath: '.scratch/demo/issues/20-example.md',
+    kind: 'ticket',
+    ticketNumber: '20',
+    typeLabel: '实施任务票',
+    ticketType: 'task',
+    title: '示例票据',
+    status: 'ready-for-agent',
+    assignee: '未记录',
+    blockedBy: [],
+    blocked: false,
+    labels: ['ready-for-agent'],
+    parentKind: 'spec',
+    parentId: 'parent:.scratch/demo/spec.md',
+    ownershipConfirmed: true,
+    recognition: '已识别',
+    findings: [],
+    childIds: undefined,
+    contentHash: 'hash',
+    ...overrides,
+  };
+}
+
+function parent(overrides = {}) {
+  return {
+    id: 'parent:.scratch/demo/spec.md',
+    relativePath: '.scratch/demo/spec.md',
+    kind: 'spec',
+    typeLabel: '规格',
+    ticketType: null,
+    title: '示例规格',
+    status: 'ready-for-agent',
+    assignee: '未记录',
+    blockedBy: [],
+    blocked: false,
+    labels: [],
+    parentKind: null,
+    parentId: null,
+    ownershipConfirmed: true,
+    recognition: '已识别',
+    findings: [],
+    childIds: ['ticket:a', 'ticket:b'],
+    childrenKnown: true,
+    progress: { done: 0, total: 2, percent: 0 },
+    contentHash: 'hash',
+    ...overrides,
+  };
+}
+
+function assertFullyExpanded(text) {
+  assert.doesNotMatch(text, /\{\{shared:/);
+  assert.doesNotMatch(text, /\{[a-zA-Z][a-zA-Z0-9]*\}/);
+}
+
+test('a ready-for-agent implementation ticket gets the implement action with its path', () => {
+  const result = buildActionPrompt(ticket());
+  assert.equal(result.actionKind, 'implement');
+  assert.equal(result.label, '实施');
+  const [first, second] = result.text.split('\n');
+  assert.equal(first, '/implement');
+  assert.equal(second, '.scratch/demo/issues/20-example.md');
+  assertFullyExpanded(result.text);
+});
+
+test('with a workspace root the ticket link is absolute and the prompt hints a session title', () => {
+  const result = generateActionPrompt(ticket(), defaultPromptConfiguration, 'D:\\git\\ai\\MattSkills\\');
+  const [first, second] = result.text.split('\n');
+  assert.equal(first, '/implement');
+  assert.equal(second, 'D:/git/ai/MattSkills/.scratch/demo/issues/20-example.md');
+  assert.match(result.text, /会话标题/);
+  assertFullyExpanded(result.text);
+});
+
+test('saved prompt overrides affect generated text without changing action selection', () => {
+  const configuration = {
+    ...defaultPromptConfiguration,
+    overrides: {
+      ...defaultPromptConfiguration.overrides,
+      'tpl.implement': '/custom-implement\n{url}\n{{shared:firstPrinciples}}',
+      specExecute: '/custom-parent\n{url}\n{closed}/{total}\n{{shared:firstPrinciples}}',
+      'tpl.handoff1': '/custom-handoff\n{ts}\n{{shared:firstPrinciples}}',
+      newWayfinder: defaultPromptConfiguration.templates.newWayfinder.replace('/wayfinder', '/custom-wayfinder'),
+      'shared.firstPrinciples': '自定义共享原则。',
+    },
+  };
+
+  const action = buildActionPrompt(ticket(), configuration);
+  assert.equal(action.actionKind, 'implement');
+  assert.equal(action.label, '实施');
+  assert.match(action.text, /^\/custom-implement/);
+  assert.match(action.text, /自定义共享原则。/);
+
+  const entry = buildCopyPrompt('newWayfinder', 'E:\\demo', configuration);
+  assert.match(entry, /^\/custom-wayfinder/);
+  assert.match(entry, /E:\\demo/);
+  assert.match(entry, /自定义共享原则。/);
+
+  const parentAction = buildActionPrompt(parent(), configuration);
+  assert.equal(parentAction.actionKind, 'specExecute');
+  assert.match(parentAction.text, /^\/custom-parent/);
+  assert.match(parentAction.text, /0\/2/);
+
+  const shortcut = buildShortcutPrompt('handoff1', { timestamp: '20261124-100000-000' }, configuration);
+  assert.match(shortcut.text, /^\/custom-handoff/);
+  assert.match(shortcut.text, /自定义共享原则。/);
+});
+
+test('decision ticket types map to discuss, research and prototype', () => {
+  const cases = [
+    [{ ticketType: 'grilling' }, 'discuss', '讨论'],
+    [{ ticketType: 'research' }, 'research', '研究'],
+    [{ ticketType: 'prototype' }, 'prototype', '原型'],
+  ];
+  for (const [overrides, kind, label] of cases) {
+    const result = buildActionPrompt(ticket({ labels: [], ...overrides }));
+    assert.equal(result.actionKind, kind);
+    assert.equal(result.label, label);
+    assert.ok(result.text.includes('.scratch/demo/issues/20-example.md'));
+    assertFullyExpanded(result.text);
+  }
+});
+
+test('a bug that still needs triage is diagnosed, not fixed', () => {
+  const result = buildActionPrompt(ticket({ status: 'needs-triage', labels: ['bug', 'needs-triage'] }));
+  assert.equal(result.actionKind, 'diagnose');
+  assert.ok(result.text.startsWith('/triage'));
+  assertFullyExpanded(result.text);
+});
+
+test('a bug with no recorded Status is diagnosed, not fixed', () => {
+  const result = buildActionPrompt(ticket({ status: '未记录', labels: ['bug'] }));
+  assert.equal(result.actionKind, 'diagnose');
+});
+
+test('a bug past triage that is also a wayfinder decision ticket keeps its decision action', () => {
+  assert.equal(buildActionPrompt(ticket({ status: 'open', labels: ['bug'], ticketType: 'grilling' })).actionKind, 'fix');
+});
+
+test('a bug past triage gets the fix action', () => {
+  const result = buildActionPrompt(ticket({ status: 'open', labels: ['bug'] }));
+  assert.equal(result.actionKind, 'fix');
+  assert.ok(result.text.startsWith('/implement'));
+  assertFullyExpanded(result.text);
+});
+
+test('Category: bug selects the bug action without a bug label', () => {
+  const result = buildActionPrompt(ticket({ status: 'open', category: 'bug', labels: [] }));
+  assert.equal(result.actionKind, 'fix');
+});
+
+test('needs-info and ready-for-human map to supplement and takeover', () => {
+  assert.equal(buildActionPrompt(ticket({ status: 'needs-info' })).actionKind, 'supplement');
+  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human' })).actionKind, 'takeover');
+});
+
+test('a ticket without a recorded Status falls back to diagnose only when its Type says nothing', () => {
+  for (const status of ['', undefined, '未记录']) {
+    const result = buildActionPrompt(ticket({ status, ticketType: 'task' }));
+    assert.equal(result.actionKind, 'diagnose', `status=${String(status)}`);
+    assert.ok(result.text.startsWith('/triage'));
+  }
+});
+
+test('a decision ticket that never recorded a Status still gets its own type action', () => {
+  for (const [ticketType, kind] of [['grilling', 'discuss'], ['research', 'research'], ['prototype', 'prototype']]) {
+    const result = buildActionPrompt(ticket({ status: '未记录', ticketType, labels: [] }));
+    assert.equal(result.actionKind, kind, ticketType);
+    assertFullyExpanded(result.text);
+  }
+});
+
+test('a task ticket with a real Status but no wayfinder label still gets its status action', () => {
+  assert.equal(buildActionPrompt(ticket({ status: 'open', ticketType: 'task', labels: [] })).actionKind, 'execute');
+  assert.equal(buildActionPrompt(ticket({ status: 'needs-triage', ticketType: 'task', labels: [] })).actionKind, 'diagnose');
+});
+
+test('wayfinder:task wins over a ready-for-agent label', () => {
+  const result = buildActionPrompt(ticket({ labels: ['wayfinder:task'] }));
+  assert.equal(result.actionKind, 'execute');
+  assertFullyExpanded(result.text);
+});
+
+test('every terminal status ends the ticket and leaves no action', () => {
+  for (const status of ['done', 'resolved', 'closed', 'wontfix']) {
+    const result = buildActionPrompt(ticket({ status }));
+    assert.equal(result.actionKind, null, status);
+    assert.equal(result.text, undefined, status);
+    assert.match(result.unavailableReason, /完成态|wontfix/, status);
+  }
+});
+
+test('every ticket action reports the skill command its prompt starts with', () => {
+  const cases = [
+    [ticket({ status: 'needs-triage' }), '/triage'],
+    [ticket({ status: 'needs-info' }), '/triage'],
+    [ticket({ status: 'ready-for-human' }), '/triage'],
+    [ticket({ status: 'open', category: 'bug' }), '/implement'],
+    [ticket({ status: 'ready-for-agent' }), '/implement'],
+    [ticket({ status: 'open', ticketType: 'grilling', labels: [] }), '/wayfinder'],
+    [ticket({ status: 'open', ticketType: 'research', labels: [] }), '/wayfinder'],
+    [ticket({ status: 'open', ticketType: 'prototype', labels: [] }), '/wayfinder'],
+    [ticket({ status: 'open', labels: ['wayfinder:task'] }), '/wayfinder'],
+  ];
+  for (const [item, command] of cases) {
+    const result = buildActionPrompt(item);
+    assert.equal(result.command, command, `${result.actionKind} 的命令`);
+    assert.equal(result.text.split('\n', 1)[0].trim(), command, '命令就是提示词首行');
+  }
+});
+
+test('container actions report their command', () => {
+  assert.equal(buildActionPrompt(parent()).command, '/implement-spec');
+  assert.equal(buildActionPrompt(parent({ kind: 'map', progress: { done: 1, total: 2, percent: 50 } })).command, '/wayfinder');
+});
+
+test('a prompt whose first line is not a command never becomes an executable card action', () => {
+  const configuration = {
+    ...defaultPromptConfiguration,
+    overrides: {
+      ...defaultPromptConfiguration.overrides,
+      checkup: '告一段落。没有任何命令开头。',
+    },
+  };
+  const result = buildShortcutPrompt('checkup', {}, configuration);
+  assert.equal(result.actionKind, null);
+  assert.equal(result.command, null);
+  assert.equal(result.text, undefined);
+  assert.match(result.unavailableReason, /命令/);
+});
+
+test('every built-in prompt starts with the command its card shows', () => {
+  const statuses = [
+    ['needs-triage', ['bug']], ['ready-for-human', []], ['needs-info', []], ['open', ['bug']],
+    ['open', ['wayfinder:task']], ['ready-for-agent', []],
+  ];
+  for (const [status, labels] of statuses) {
+    const result = buildActionPrompt(ticket({ status, labels }));
+    assert.equal(result.command, result.text.split('\n', 1)[0].trim(), `${result.actionKind}`);
+  }
+  for (const kind of ['handoff1', 'handoff2', 'fixate', 'checkup']) {
+    const result = buildShortcutPrompt(kind, { timestamp: '20260101-000000-000', path: '.scratch/handoff/x.md' });
+    // 交接提示词首行带时间戳等参数，卡片上只显示命令本身。
+    assert.ok(result.command.startsWith('/') && result.text.startsWith(result.command.split(' ')[0]), kind);
+  }
+});
+
+test('a ticket whose type cannot be confirmed has no action', () => {
+  const result = buildActionPrompt(ticket({ ticketType: null, recognition: '部分识别' }));
+  assert.equal(result.actionKind, null);
+  assert.match(result.unavailableReason, /类型/);
+});
+
+test('a format-conflict ticket has no action', () => {
+  const result = buildActionPrompt(ticket({ recognition: '格式冲突' }));
+  assert.equal(result.actionKind, null);
+  assert.match(result.unavailableReason, /格式冲突/);
+});
+
+test('an unreadable ticket has no action', () => {
+  for (const overrides of [{ status: '未读取' }, { readError: 'EACCES' }]) {
+    const result = buildActionPrompt(ticket(overrides));
+    assert.equal(result.actionKind, null);
+    assert.match(result.unavailableReason, /读取/);
+  }
+});
+
+test('a partially recognised ticket whose Status is merely missing still gets an action', () => {
+  const result = buildActionPrompt(ticket({
+    status: '未记录',
+    ticketType: 'task',
+    recognition: '部分识别',
+    ownershipConfirmed: true,
+    findings: ['未记录可识别的 Status。'],
+  }));
+  assert.equal(result.actionKind, 'diagnose');
+});
+
+// 归属未确认的票不能按状态分流：状态是 ready-for-agent 也不该直接 /implement，
+// 而是先分诊，把 Type 与归属补齐。
+test('a ticket whose ownership is unconfirmed is triaged instead of following its status', () => {
+  const cases = [
+    { status: 'ready-for-agent', ticketType: 'task' },
+    { status: 'open', ticketType: 'task' },
+    { status: 'ready-for-agent', ticketType: null },
+    { status: 'needs-info', ticketType: 'research' },
+    { status: '未记录', ticketType: null },
+  ];
+  for (const overrides of cases) {
+    const item = ticket({
+      ...overrides,
+      ownershipConfirmed: false,
+      parentKind: null,
+      parentId: 'virtual:demo',
+      recognition: '部分识别',
+    });
+    const result = buildActionPrompt(item);
+    assert.equal(result.actionKind, 'triage', JSON.stringify(overrides));
+    assert.equal(result.command, '/triage');
+    assertFullyExpanded(result.text);
+  }
+});
+
+test('the unconfirmed-ownership triage prompt asks for the Type and the spec or map home', () => {
+  const item = ticket({
+    status: 'ready-for-agent',
+    ownershipConfirmed: false,
+    parentKind: null,
+    parentId: 'virtual:demo',
+    recognition: '部分识别',
+    findings: ['缺少可识别的 Type，无法确定归属父对象。'],
+  });
+  const result = buildActionPrompt(item);
+  assert.equal(result.actionKind, 'triage');
+  assert.equal(result.text.split('\n')[1], '.scratch/demo/issues/20-example.md');
+  assert.match(result.text, /Type/);
+  for (const type of ['task', 'research', 'prototype', 'grilling']) {
+    assert.ok(result.text.includes(type), `missing Type option ${type}`);
+  }
+  assert.match(result.text, /spec\.md/);
+  assert.match(result.text, /map\.md/);
+  // 已确认的线索要写进提示词，免得代理从头再查一遍。
+  assert.match(result.text, /缺少可识别的 Type，无法确定归属父对象。/);
+  // 分诊结论要靠工具写回：带上 type 参数，并核对写回后的归属。
+  assert.match(result.text, /matt-issue_patch[^\n]*`type`/);
+  assert.match(result.text, /ownership/);
+  assert.doesNotMatch(result.text, /（解析器没有给出额外线索）/);
+});
+
+test('a triaged ticket without parser findings says so instead of leaving a blank', () => {
+  const result = buildActionPrompt(ticket({
+    ownershipConfirmed: false,
+    parentKind: null,
+    parentId: 'virtual:demo',
+    findings: [],
+  }));
+  assert.equal(result.actionKind, 'triage');
+  assert.match(result.text, /（解析器没有给出额外线索）/);
+});
+
+test('triage stays actionable when only the ownership is missing but the Type is known', () => {
+  const result = buildActionPrompt(ticket({
+    status: 'ready-for-agent',
+    ticketType: 'grilling',
+    ownershipConfirmed: false,
+    parentKind: null,
+    parentId: 'virtual:demo',
+    recognition: '部分识别',
+  }));
+  assert.equal(result.actionKind, 'triage');
+  assert.equal(result.label, '分诊');
+});
+
+test('a confirmed-ownership ticket keeps its status ladder', () => {
+  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-agent' })).actionKind, 'implement');
+  assert.equal(buildActionPrompt(ticket({ status: 'needs-triage' })).actionKind, 'diagnose');
+  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human' })).actionKind, 'takeover');
+  assert.equal(buildActionPrompt(ticket({ status: 'needs-info' })).actionKind, 'supplement');
+});
+
+test('a format-conflict ticket still refuses an action rather than offering triage', () => {
+  const result = buildActionPrompt(ticket({ recognition: '格式冲突', ownershipConfirmed: false, parentKind: null }));
+  assert.equal(result.actionKind, null);
+  assert.match(result.unavailableReason, /格式冲突/);
+});
+
+test('spec containers pick split, execute or complete from their own child progress', () => {
+  const empty = buildActionPrompt(parent({ progress: { done: 0, total: 0, percent: 0 }, childIds: [] }));
+  assert.equal(empty.actionKind, 'specSplit');
+  assertFullyExpanded(empty.text);
+
+  const running = buildActionPrompt(parent());
+  assert.equal(running.actionKind, 'specExecute');
+  assert.ok(running.text.startsWith('/implement-spec'));
+
+  const done = buildActionPrompt(parent({ progress: { done: 2, total: 2, percent: 100 } }));
+  assert.equal(done.actionKind, 'specComplete');
+  assert.ok(done.text.includes('2/2'));
+  assertFullyExpanded(done.text);
+});
+
+test('a spec carrying ready-for-agent is never given the ticket implement action', () => {
+  for (const progress of [{ done: 0, total: 0, percent: 0 }, { done: 0, total: 3, percent: 0 }]) {
+    const result = buildActionPrompt(parent({ status: 'ready-for-agent', progress }));
+    assert.ok(['specSplit', 'specExecute'].includes(result.actionKind));
+    assert.equal(result.actionKind === 'implement', false);
+  }
+});
+
+test('map containers pick execute or complete from their own child progress', () => {
+  const mapPath = '.scratch/demo/map.md';
+  const running = buildActionPrompt(parent({
+    kind: 'map',
+    relativePath: mapPath,
+    typeLabel: '探索地图',
+    progress: { done: 3, total: 5, percent: 60 },
+  }));
+  assert.equal(running.actionKind, 'mapExecute');
+  assert.deepEqual(running.text.split('\n').slice(0, 2), ['/wayfinder', mapPath]);
+  assertFullyExpanded(running.text);
+
+  const done = buildActionPrompt(parent({ kind: 'map', typeLabel: '探索地图', progress: { done: 5, total: 5, percent: 100 } }));
+  assert.equal(done.actionKind, 'complete');
+  assert.ok(done.text.startsWith('/wayfinder'));
+  assert.ok(done.text.includes('5/5'));
+  assertFullyExpanded(done.text);
+});
+
+test('a container whose child set is unknown has no action', () => {
+  for (const overrides of [{ progress: null }, { childrenKnown: false }]) {
+    const result = buildActionPrompt(parent(overrides));
+    assert.equal(result.actionKind, null);
+    assert.match(result.unavailableReason, /子票/);
+  }
+});
+
+test('an empty map gets the inspect action instead of a raw placeholder error', () => {
+  const result = buildActionPrompt(parent({
+    kind: 'map',
+    typeLabel: '探索地图',
+    relativePath: '.scratch/demo/map.md',
+    progress: { done: 0, total: 0, percent: 0 },
+    childIds: [],
+  }));
+  assert.equal(result.actionKind, 'mapInspect');
+  assert.ok(result.text.includes('.scratch/demo/map.md'));
+  assert.ok(result.text.includes('demo'), 'the container number comes from the feature directory');
+  assertFullyExpanded(result.text);
+});
+
+test('every container action resolves to fully expanded text', () => {
+  const containers = [
+    { kind: 'spec', progress: { done: 0, total: 0, percent: 0 } },
+    { kind: 'spec', progress: { done: 1, total: 3, percent: 33 } },
+    { kind: 'spec', progress: { done: 3, total: 3, percent: 100 } },
+    { kind: 'map', progress: { done: 0, total: 0, percent: 0 } },
+    { kind: 'map', progress: { done: 1, total: 3, percent: 33 } },
+    { kind: 'map', progress: { done: 3, total: 3, percent: 100 } },
+  ];
+  for (const overrides of containers) {
+    const result = buildActionPrompt(parent(overrides));
+    assert.ok(result.text, `${overrides.kind} ${JSON.stringify(overrides.progress)}`);
+    assertFullyExpanded(result.text);
+  }
+});
+
+test('the synthetic unknown parent has no action', () => {
+  const result = buildActionPrompt(parent({ kind: 'virtual-parent', virtual: true, progress: null }));
+  assert.equal(result.actionKind, null);
+  assert.match(result.unavailableReason, /合成/);
+});
+
+test('every ticket action kind produces text without leftover placeholders or shared markers', () => {
+  const statuses = [
+    ['needs-triage', ['bug']], ['ready-for-human', []], ['needs-info', []], ['open', ['bug']],
+    ['open', ['wayfinder:task']], ['ready-for-agent', []],
+  ];
+  for (const [status, labels] of statuses) {
+    const result = buildActionPrompt(ticket({ status, labels }));
+    assert.ok(result.text, `status=${status} labels=${labels.join(',')}`);
+    assertFullyExpanded(result.text);
+  }
+  for (const ticketType of ['grilling', 'research', 'prototype']) {
+    const result = buildActionPrompt(ticket({ ticketType, labels: [] }));
+    assertFullyExpanded(result.text);
+  }
+});
+
+test('shortcut actions that solve their placeholders are copyable', () => {
+  const fixate = buildShortcutPrompt('fixate');
+  assert.equal(fixate.label, '沉淀');
+  assertFullyExpanded(fixate.text);
+
+  const checkup = buildShortcutPrompt('checkup');
+  assert.equal(checkup.label, '体检');
+  assert.match(checkup.text, /游离的开放票/);
+  assert.match(checkup.text, /matt-issue_list/);
+  assertFullyExpanded(checkup.text);
+
+  const handoff1 = buildShortcutPrompt('handoff1', { timestamp: '20260101-000000-000' });
+  assert.equal(handoff1.label, '交接（写交接文档）');
+  assert.ok(handoff1.text.includes('20260101-000000-000'));
+  assertFullyExpanded(handoff1.text);
+});
+
+test('handoff without a resolvable document path is unavailable, not guessed', () => {
+  for (const result of [buildShortcutPrompt('handoff1'), buildShortcutPrompt('handoff2')]) {
+    assert.equal(result.text, undefined);
+    assert.match(result.unavailableReason, /交接文档/);
+  }
+});
+
+test('the combined handoff shortcut writes a document when none exists, and reads it when it does', () => {
+  const documentPath = path.join('E:', 'demo', '.scratch', 'handoff', '20260607-080910-011-demo.md');
+  const writing = buildShortcutPrompt('handoff', { timestamp: '20260607-080910-011' });
+  assert.equal(writing.actionKind, 'handoff1');
+  assert.ok(writing.text.includes('20260607-080910-011'));
+  assertFullyExpanded(writing.text);
+
+  const reading = buildShortcutPrompt('handoff', { path: documentPath });
+  assert.equal(reading.actionKind, 'handoff2');
+  assert.ok(reading.text.includes(documentPath));
+  assertFullyExpanded(reading.text);
+
+  const generated = buildShortcutPrompt('handoff');
+  assert.equal(generated.actionKind, 'handoff1');
+  assert.match(generated.text, /\d{8}-\d{6}-\d{3}/);
+});
+
+test('handoff actions stay copyable once their parameter is known', () => {
+  const stamp = handoffTimestamp(new Date(2026, 5, 7, 8, 9, 10, 11));
+  assert.equal(stamp, '20260607-080910-011');
+  const first = buildShortcutPrompt('handoff1', { timestamp: stamp });
+  assert.ok(first.text.includes(stamp));
+  assertFullyExpanded(first.text);
+
+  const documentPath = path.join('E:', 'demo', '.scratch', 'handoff', `${stamp}-demo.md`);
+  const second = buildShortcutPrompt('handoff2', { path: documentPath });
+  assert.ok(second.text.includes(documentPath));
+  assertFullyExpanded(second.text);
+});
+
+test('handoff timestamps keep the reference sorting format', () => {
+  const stamp = handoffTimestamp(new Date(2026, 0, 2, 3, 4, 5, 6));
+  assert.equal(stamp, '20260102-030405-006');
+});
+
+async function createWorkspace(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'matt-actions-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+async function postPanel(panel, endpoint, body = {}) {
+  const origin = new URL(panel.url).origin;
+  return fetch(`${origin}${endpoint}`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+test('the handoff endpoint reports the newest handoff document of the selected root', async (t) => {
+  const root = await createWorkspace(t);
+  await mkdir(path.join(root, '.scratch', 'demo', 'issues'), { recursive: true });
+  await writeFile(path.join(root, '.scratch', 'demo', 'spec.md'), '# Spec\n');
+  await mkdir(path.join(root, '.scratch', 'handoff'), { recursive: true });
+  await writeFile(path.join(root, '.scratch', 'handoff', '20260101-000000-000-old.md'), '# Old\n');
+  await writeFile(path.join(root, '.scratch', 'handoff', '20260607-080910-011-new.md'), '# New\n');
+  await writeFile(path.join(root, '.scratch', 'handoff', 'notes.txt'), 'not a doc\n');
+  await writeFile(path.join(root, '.scratch', 'handoff', 'zzz-notes.md'), 'not a handoff name\n');
+
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
+  t.after(() => panel.close());
+  await postPanel(panel, '/api/select-root', { root });
+  const response = await postPanel(panel, '/api/handoff');
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.file, '20260607-080910-011-new.md');
+  assert.ok(body.path.endsWith(path.join('.scratch', 'handoff', '20260607-080910-011-new.md')));
+});
+
+test('the handoff endpoint reports no document instead of inventing a path', async (t) => {
+  const root = await createWorkspace(t);
+  await mkdir(path.join(root, '.scratch', 'demo'), { recursive: true });
+  await writeFile(path.join(root, '.scratch', 'demo', 'spec.md'), '# Spec\n');
+
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
+  t.after(() => panel.close());
+  await postPanel(panel, '/api/select-root', { root });
+  const body = await (await postPanel(panel, '/api/handoff')).json();
+  assert.equal(body.file, null);
+  assert.equal(body.path, null);
+});
+
+test('the handoff endpoint requires a confirmed workspace root', async (t) => {
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
+  t.after(() => panel.close());
+  const response = await postPanel(panel, '/api/handoff');
+  assert.equal(response.status, 409);
+});
+
+test('every object in a real scan resolves to an action or an explained reason', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'demo');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Demo spec\n');
+  await writeFile(path.join(feature, 'map.md'), '# Demo map\n');
+  await writeFile(path.join(issues, '01-todo.md'), '# Todo\n\nType: task\nStatus: ready-for-agent\n');
+  await writeFile(path.join(issues, '02-done.md'), '# Done\n\nType: task\nStatus: done\n');
+  await writeFile(path.join(issues, '03-grill.md'), '# Grill\n\nType: grilling\nStatus: open\n');
+  await writeFile(path.join(issues, '04-typed.md'), '# No type\n\nStatus: claimed\n');
+  // 04 缺 Type 也没有可用的状态线索，按归属兜底：目录里 spec/map 都在，只能落进未知父级。
+  await writeFile(path.join(issues, '05-needs-triage.md'), '# Needs triage\n\nStatus: needs-triage\n');
+
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
+  t.after(() => panel.close());
+  const origin = new URL(panel.url).origin;
+  const snapshot = await (await fetch(`${origin}/api/select-root`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ root }),
+  })).json();
+
+  assert.equal(snapshot.errors.length, 0);
+  const byPath = (suffix) => snapshot.tickets.find((item) => item.relativePath.endsWith(suffix));
+  assert.equal(buildActionPrompt(byPath('01-todo.md')).actionKind, 'implement');
+  assert.equal(buildActionPrompt(byPath('02-done.md')).actionKind, null);
+  assert.equal(buildActionPrompt(byPath('03-grill.md')).actionKind, 'discuss');
+  // 04 缺 Type、状态也不给线索：目录里有 spec 也有 map，归属只能是未知父级。
+  // 这种票不能按状态分流，先分诊补齐 Type 与归属。
+  assert.equal(byPath('04-typed.md').parentKind, null);
+  assert.equal(buildActionPrompt(byPath('04-typed.md')).actionKind, 'triage');
+
+  const spec = snapshot.parents.find((item) => item.kind === 'spec');
+  const map = snapshot.parents.find((item) => item.kind === 'map');
+  assert.ok(buildActionPrompt(spec).actionKind);
+  assert.ok(buildActionPrompt(map).actionKind);
+  for (const item of [...snapshot.parents, ...snapshot.tickets]) {
+    const result = buildActionPrompt(item);
+    assert.ok(result.text || result.unavailableReason, item.relativePath);
+    if (result.text) assertFullyExpanded(result.text);
+  }
+});

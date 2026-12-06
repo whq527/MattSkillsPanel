@@ -1,0 +1,368 @@
+import { createInterface } from 'node:readline';
+import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import process from 'node:process';
+import { createIssueTools } from './tools.mjs';
+import { createPanelService } from './panel-service.mjs';
+import {
+  McpRpcError,
+  clientSupportsMcpApps,
+  createPanelMcpTools,
+  getPanelUiResourceDescriptor,
+  readPanelUiResource,
+} from './mcp-apps.mjs';
+
+const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
+const SERVER_INFO = { name: 'matt-local-markdown', version: '1.0.0' };
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function rpcError(id, code, message) {
+  return { jsonrpc: '2.0', id, error: { code, message } };
+}
+
+function toolResult(id, value) {
+  const isError = !value || value.status !== 'saved';
+  return {
+    jsonrpc: '2.0',
+    id,
+    result: {
+      content: [{ type: 'text', text: JSON.stringify(value) }],
+      isError,
+    },
+  };
+}
+
+function rawToolResult(id, value) {
+  return {
+    jsonrpc: '2.0',
+    id,
+    result: {
+      content: Array.isArray(value?.content) ? value.content : [{ type: 'text', text: '' }],
+      ...(value && Object.hasOwn(value, 'structuredContent') ? { structuredContent: value.structuredContent } : {}),
+      isError: Boolean(value?.isError),
+    },
+  };
+}
+
+function serializeToolDescriptor(tool) {
+  return {
+    name: tool.name,
+    title: tool.title,
+    description: tool.description,
+    inputSchema: tool.parameters,
+    ...(tool._meta ? { _meta: tool._meta } : {}),
+  };
+}
+
+const VALUE_FLAG_SPECS = new Map([
+  ['--data-dir', { key: 'dataDirectory', label: '非空目录路径' }],
+  ['--app-html', { key: 'appHtmlPath', label: '非空 HTML 文件路径' }],
+  ['--root', { key: 'root', label: '非空工作区目录路径' }],
+]);
+
+export function parseMcpServerArgs(argv = []) {
+  const options = {
+    enableUi: false,
+    dataDirectory: undefined,
+    appHtmlPath: undefined,
+    root: undefined,
+  };
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--ui' || arg === '--plugin-ui') {
+      options.enableUi = true;
+      continue;
+    }
+
+    const eqIndex = arg.indexOf('=');
+    const flag = eqIndex === -1 ? arg : arg.slice(0, eqIndex);
+    const spec = VALUE_FLAG_SPECS.get(flag);
+    if (!spec) {
+      throw new Error(`未知参数：${arg}`);
+    }
+
+    let value;
+    if (eqIndex === -1) {
+      const next = argv[index + 1];
+      if (!next || !next.trim() || next.startsWith('-')) {
+        throw new Error(`${flag} 后面必须紧跟一个${spec.label}。`);
+      }
+      value = next.trim();
+      index += 1;
+    } else {
+      value = arg.slice(eqIndex + 1).trim();
+      if (!value) {
+        throw new Error(`${flag}= 后面必须紧跟一个${spec.label}。`);
+      }
+    }
+
+    if (options[spec.key] !== undefined) {
+      throw new Error(`只接受一个 ${flag} 参数。`);
+    }
+    options[spec.key] = value;
+  }
+
+  return options;
+}
+
+// Protocol dispatch is isolated from transport: callers supply the registered handlers.
+export function handleMessage(message, tools, options = {}) {
+  if (!isRecord(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
+    return rpcError(isRecord(message) && Object.hasOwn(message, 'id') ? message.id : null, -32600, 'Invalid Request');
+  }
+
+  const hasId = Object.hasOwn(message, 'id');
+  const id = hasId ? message.id : null;
+  const respond = (response) => hasId ? response : null;
+  const params = isRecord(message.params) ? message.params : {};
+  const resourcesEnabled = Boolean(options.resourcesEnabled);
+
+  if (message.method === 'notifications/initialized') return null;
+  if (message.method === 'initialize') {
+    const capabilities = resourcesEnabled ? { tools: {}, resources: {} } : { tools: {} };
+    return respond({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: typeof params.protocolVersion === 'string' && params.protocolVersion
+          ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION,
+        capabilities,
+        serverInfo: SERVER_INFO,
+      },
+    });
+  }
+  if (message.method === 'ping') return respond({ jsonrpc: '2.0', id, result: {} });
+  if (message.method === 'tools/list') {
+    return respond({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        tools: (Array.isArray(tools) ? tools : []).map(serializeToolDescriptor),
+      },
+    });
+  }
+  if (message.method === 'tools/call') {
+    const name = params.name;
+    if (typeof name !== 'string' || !name) return respond(rpcError(id, -32602, 'tools/call requires a tool name.'));
+    const tool = (Array.isArray(tools) ? tools : []).find((candidate) => candidate.name === name);
+    if (!tool) return respond(rpcError(id, -32602, `Unknown tool: ${name}`));
+    const args = isRecord(params.arguments) ? params.arguments : {};
+    return { type: 'tool-call', hasId, id, tool, args };
+  }
+  if (resourcesEnabled && message.method === 'resources/list') {
+    const resources = typeof options.listResources === 'function' ? options.listResources() : [];
+    return respond({
+      jsonrpc: '2.0',
+      id,
+      result: { resources },
+    });
+  }
+  if (resourcesEnabled && message.method === 'resources/read') {
+    const uri = params.uri;
+    if (typeof uri !== 'string' || !uri) {
+      return respond(rpcError(id, -32602, 'resources/read requires a resource uri.'));
+    }
+    return { type: 'resource-read', hasId, id, uri };
+  }
+  return respond(rpcError(id, -32601, `Method not found: ${message.method}`));
+}
+
+export async function dispatchMessage(message, tools, options = {}) {
+  const action = handleMessage(message, tools, options);
+  if (!action) return null;
+  if (action.type === 'tool-call') {
+    try {
+      const value = await action.tool.handler(action.args);
+      if (!action.hasId) return null;
+      return action.tool.rawResult ? rawToolResult(action.id, value) : toolResult(action.id, value);
+    } catch {
+      if (!action.hasId) return null;
+      return action.tool.rawResult
+        ? rawToolResult(action.id, {
+          content: [{ type: 'text', text: '工具调用失败。' }],
+          structuredContent: { error: '工具调用失败。', status: 500 },
+          isError: true,
+        })
+        : toolResult(action.id, { status: 'rejected', message: '工具调用失败。', data: {} });
+    }
+  }
+  if (action.type === 'resource-read') {
+    if (typeof options.readResource !== 'function') {
+      return action.hasId ? rpcError(action.id, -32601, 'Method not found: resources/read') : null;
+    }
+    try {
+      const result = await options.readResource(action.uri);
+      return action.hasId ? { jsonrpc: '2.0', id: action.id, result } : null;
+    } catch (error) {
+      if (!action.hasId) return null;
+      const code = error instanceof McpRpcError ? error.code : -32603;
+      const messageText = error instanceof Error ? error.message : String(error);
+      return rpcError(action.id, code, messageText);
+    }
+  }
+  return action;
+}
+
+export function createMcpSession({
+  root = process.cwd(),
+  enableUi = false,
+  dataDirectory,
+  appHtmlPath,
+  defaultHtmlPath,
+  env = process.env,
+  now,
+  panelService: providedPanelService,
+  panelServiceOptions = {},
+} = {}) {
+  const issueTools = createIssueTools(now ? { now } : undefined);
+  let uiEnabled = Boolean(enableUi);
+  let ownedPanelServicePromise = null;
+  let ownedPanelService = null;
+  let disposed = false;
+
+  const getPanelService = async () => {
+    if (providedPanelService) return providedPanelService;
+    if (!ownedPanelServicePromise) {
+      ownedPanelServicePromise = createPanelService({
+        sessionWorkingDirectory: root,
+        ...(dataDirectory !== undefined ? { dataDirectory } : {}),
+        env,
+        ...panelServiceOptions,
+      }).then((service) => {
+        if (disposed) {
+          service.dispose();
+        } else {
+          ownedPanelService = service;
+        }
+        return service;
+      }, (error) => {
+        ownedPanelServicePromise = null;
+        throw error;
+      });
+    }
+    return ownedPanelServicePromise;
+  };
+
+  let panelTools = null;
+  const activeTools = () => {
+    if (!uiEnabled) return issueTools;
+    if (!panelTools) {
+      panelTools = createPanelMcpTools({ getPanelService });
+    }
+    return [...issueTools, ...panelTools];
+  };
+
+  const readResource = (uri) => readPanelUiResource({
+    uri,
+    appHtmlPath,
+    env,
+    ...(defaultHtmlPath !== undefined ? { defaultHtmlPath } : {}),
+  });
+
+  const dispatch = async (message) => {
+    if (isRecord(message) && message.jsonrpc === '2.0' && message.method === 'initialize') {
+      if (!uiEnabled && clientSupportsMcpApps(message.params)) {
+        uiEnabled = true;
+      }
+    }
+    return dispatchMessage(message, activeTools(), {
+      resourcesEnabled: uiEnabled,
+      listResources: () => (uiEnabled ? [getPanelUiResourceDescriptor()] : []),
+      readResource,
+    });
+  };
+
+  const dispose = () => {
+    disposed = true;
+    if (ownedPanelService) {
+      ownedPanelService.dispose();
+      ownedPanelService = null;
+    }
+  };
+
+  return {
+    get uiEnabled() {
+      return uiEnabled;
+    },
+    dispatchMessage: dispatch,
+    dispose,
+  };
+}
+
+export async function startStdioServer({
+  input = process.stdin,
+  output = process.stdout,
+  errorOutput = process.stderr,
+  root = process.cwd(),
+  enableUi = false,
+  dataDirectory,
+  appHtmlPath,
+  defaultHtmlPath,
+  env = process.env,
+  now,
+  panelService,
+  panelServiceOptions,
+} = {}) {
+  const session = createMcpSession({
+    root,
+    enableUi,
+    dataDirectory,
+    appHtmlPath,
+    defaultHtmlPath,
+    env,
+    now,
+    panelService,
+    panelServiceOptions,
+  });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        output.write(`${JSON.stringify(rpcError(null, -32700, 'Parse error'))}\n`);
+        continue;
+      }
+      try {
+        const response = await session.dispatchMessage(message);
+        if (response !== null) output.write(`${JSON.stringify(response)}\n`);
+      } catch (error) {
+        errorOutput.write(`MCP request failed: ${error instanceof Error ? error.message : String(error)}\n`);
+        if (message && Object.hasOwn(message, 'id')) {
+          output.write(`${JSON.stringify(rpcError(message.id, -32603, 'Internal error'))}\n`);
+        }
+      }
+    }
+  } finally {
+    session.dispose();
+  }
+}
+
+// import.meta.url is already realpath-resolved, so the entry must be resolved the same way.
+// Resolving argv[1] alone breaks when the extension lives behind a junction (e.g. ~/.copilot).
+function entryUrl(argv) {
+  if (!argv) return null;
+  try {
+    return pathToFileURL(realpathSync(argv)).href;
+  } catch {
+    return pathToFileURL(path.resolve(argv)).href;
+  }
+}
+
+const entryPath = entryUrl(process.argv[1]);
+if (entryPath && import.meta.url === entryPath) {
+  let cliOptions;
+  try {
+    cliOptions = parseMcpServerArgs(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`MCP server argument error: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
+  startStdioServer(cliOptions).catch((error) => {
+    process.stderr.write(`MCP server stopped: ${error instanceof Error ? error.message : String(error)}\n`);
+  });
+}

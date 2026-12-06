@@ -1,0 +1,23 @@
+# Current-session and new-session prefill research
+
+## Conclusion
+
+Neither investigated path is proven to satisfy the revised first-version requirements. MCP Apps is close to “prefill only when empty,” but the inspected implementation treats whitespace-only content as empty, replaces it, clears existing attachments, and does not prove the widget is still the user-selected session. The internal new-session command uses a prefill path rather than sending, but does not reliably accept the current project/provider as explicit parameters and has source-level risks of replacing a reused new-session draft or targeting an active session after workspace-trust rejection.
+
+## Current session: MCP Apps
+
+- The [VS Code MCP Apps documentation](https://code.visualstudio.com/api/extension-guides/ai/mcp#mcp-apps) describes filling the input without automatically sending; the integration is experimental.
+- In the pinned [MCP Apps handler](https://github.com/microsoft/vscode/blob/69047191fc427f2f92828279aae1d90d8eeda7ab/src/vs/workbench/contrib/chat/browser/widget/chatContentParts/toolInvocationParts/chatMcpAppModel.ts#L831-L855), non-whitespace text returns an error without changing the text. Whitespace-only input passes the guard and is replaced via `setInput`; attachments are also set/cleared. The [attachment implementation](https://github.com/microsoft/vscode/blob/69047191fc427f2f92828279aae1d90d8eeda7ab/src/vs/workbench/contrib/chat/browser/attachments/chatAttachmentModel.ts#L113-L114) clears the existing attachment model.
+- A missing widget and non-whitespace input return the same error shape, so a caller cannot reliably distinguish “nonempty” from “target unavailable” from that result alone. A conservative user message would need to say prefill did not occur and ask them to check the input/target.
+- [Widget lookup by session resource](https://github.com/microsoft/vscode/blob/69047191fc427f2f92828279aae1d90d8eeda7ab/src/vs/workbench/contrib/chat/browser/widget/chatWidgetService.ts#L77-L86) does not prove the widget remains the user’s currently selected session. Switch/close fail-closed behavior was not verified.
+
+## New session: internal command
+
+- In the pinned [new session action](https://github.com/microsoft/vscode/blob/69047191fc427f2f92828279aae1d90d8eeda7ab/src/vs/workbench/contrib/sessions/browser/chat/newSessionAction.ts#L98-L166), `prefillPrompt` follows a prefill path rather than sending. Workspace/provider are inherited from the active session and are not reliably specified by an explicit current-project/provider parameter on this path.
+- The [new-session slot creation](https://github.com/microsoft/vscode/blob/69047191fc427f2f92828279aae1d90d8eeda7ab/src/vs/workbench/contrib/sessions/browser/sessionsManagementService.ts#L714-L723) can encounter an existing draft; the [replacement path](https://github.com/microsoft/vscode/blob/69047191fc427f2f92828279aae1d90d8eeda7ab/src/vs/workbench/contrib/sessions/browser/sessionsManagementService.ts#L594-L609) replaces/removes the old draft.
+- On workspace-trust rejection, [session creation may return no session](https://github.com/microsoft/vscode/blob/69047191fc427f2f92828279aae1d90d8eeda7ab/src/vs/workbench/contrib/sessions/browser/sessionsService.ts#L1979-L2000), while the [command continues by looking up the active session and invoking prefill](https://github.com/microsoft/vscode/blob/69047191fc427f2f92828279aae1d90d8eeda7ab/src/vs/workbench/contrib/sessions/browser/chat/newSessionAction.ts#L110-L125). The applicable [composer prefill implementation](https://github.com/microsoft/vscode/blob/69047191fc427f2f92828279aae1d90d8eeda7ab/src/vs/workbench/contrib/sessions/browser/chat/sharedChatInputComposer.ts#L688-L704) replaces text without checking that it is empty. These are source-level conditional risks, not runtime reproductions.
+- The command implementation does not itself enforce a user gesture; a caller could invoke it only after an explicit click, but that would not remove the replacement/targeting risks. It is not established as a stable public extension API; the [official commands reference](https://code.visualstudio.com/api/references/commands) documents only a subset.
+
+## Limits and next boundary
+
+These findings apply to the cited documentation and pinned VS Code source. No running session was accessed and no command/runtime experiment was performed. They do not prove there is no other supported prefill path. The revised requirements remain unresolved pending a path that safely binds the intended current/project session, does not alter nonempty input (including whitespace/attachments as decided), never sends, and reports failure without touching another session.

@@ -1,0 +1,12 @@
+{
+  "name": "matt-panel",
+  "displayName": "Matt Panel",
+  "version": "1.0.0",
+  "description": "Local Markdown issue board, prompt template editor, and read-only Matt Skills catalog for Antigravity, powered by a unified Matt MCP server.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开当前项目的 Matt Panel 面板",
+    "列出当前项目 .scratch 下的所有规格与未完成任务票",
+    "在当前项目中创建一个新的本地任务票并检查前置依赖"
+  ]
+}

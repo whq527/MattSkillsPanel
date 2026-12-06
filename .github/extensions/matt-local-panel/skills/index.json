@@ -1,0 +1,112 @@
+{
+  "skills": [
+    {
+      "name": "ask-matt",
+      "summary": "技能路由：说清处境，让它推荐该用哪个技能或流程"
+    },
+    {
+      "name": "setup-matt-pocock-skills",
+      "summary": "仓库初始化：配好 issue tracker、triage 标签与领域文档路径"
+    },
+    {
+      "name": "wayfinder",
+      "summary": "把一次会话装不下的大活拆成决策地图，逐张票问到路清"
+    },
+    {
+      "name": "grill-me",
+      "summary": "纯对话里反复追问，把计划或设计磨到站得住"
+    },
+    {
+      "name": "grill-with-docs",
+      "summary": "边追问边写文档（ADR 与词汇表），把计划磨到站得住"
+    },
+    {
+      "name": "to-spec",
+      "summary": "把已经聊过的内容固化成规格并发到 issue tracker，不做访谈"
+    },
+    {
+      "name": "to-tickets",
+      "summary": "把计划或规格切成能独立验证的票，并标清各自的阻塞边"
+    },
+    {
+      "name": "implement",
+      "summary": "按规格或票逐项实现，必要时用 tdd，最后 code-review 并提交"
+    },
+    {
+      "name": "handoff",
+      "summary": "把当前对话压成交接文档，供新会话接手"
+    },
+    {
+      "name": "research",
+      "summary": "派后台代理查一手来源，把结论连同引用写进仓库 Markdown"
+    },
+    {
+      "name": "prototype",
+      "summary": "写一次性原型回答设计问题：逻辑状态或界面长相"
+    },
+    {
+      "name": "triage",
+      "summary": "让 issue 与外部 PR 走分诊状态机：分类、核实、追问到可派工"
+    },
+    {
+      "name": "wizard",
+      "summary": "生成 bash 向导，一步步带人完成只有人才能做的操作"
+    },
+    {
+      "name": "code-review",
+      "summary": "按仓库规范与原规格两条轴，各派子代理并排审查同一份改动"
+    },
+    {
+      "name": "diagnosing-bugs",
+      "summary": "难缠缺陷与性能回归：先搭出红绿反馈回路，再复现定位、假设、验证"
+    },
+    {
+      "name": "retro",
+      "summary": "复盘这次编码会话，只提能改进后续运行的环境改动"
+    },
+    {
+      "name": "grilling",
+      "summary": "按轮次盘问设计树，直到每个分叉都拍板"
+    },
+    {
+      "name": "domain-modeling",
+      "summary": "边设计边打磨领域词汇，落成 GLOSSARY 与 ADR"
+    },
+    {
+      "name": "to-questionnaire",
+      "summary": "把答不了的决定做成问卷，交给知道答案的人填写"
+    },
+    {
+      "name": "implement-spec",
+      "summary": "把整份规格拆出的票在一个集成分支上全部跑完"
+    },
+    {
+      "name": "tdd",
+      "summary": "测试驱动：先写失败的测试，再写最小实现，只在约定接缝测"
+    },
+    {
+      "name": "codebase-design",
+      "summary": "深模块词汇：接口、实现、深度、接缝与适配器"
+    },
+    {
+      "name": "improve-codebase-architecture",
+      "summary": "扫出可深化的重构机会，出 HTML 报告后逐项盘问"
+    },
+    {
+      "name": "pr",
+      "summary": "按 Summary、Evidence、Merge Danger 三段写 PR 正文"
+    },
+    {
+      "name": "teach",
+      "summary": "在工作区里跨会话教你一项技能或概念：知识、练习课与反馈回路"
+    },
+    {
+      "name": "wait-what",
+      "summary": "没听懂时喊停：用大白话重讲上一段，并补上下文"
+    },
+    {
+      "name": "writing-for-agents",
+      "summary": "写给 agent 读的文档：上下文指针、信息层级与完成判据"
+    }
+  ]
+}

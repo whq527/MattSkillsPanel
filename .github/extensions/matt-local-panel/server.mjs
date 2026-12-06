@@ -1,0 +1,337 @@
+import { createServer } from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { RequestError } from './workspace.mjs';
+import {
+  INSTANCE_ID_PATTERN,
+  createPanelService,
+  scanWorkspace,
+} from './panel-service.mjs';
+
+export { scanWorkspace };
+
+const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
+const MAX_REQUEST_BYTES = 16 * 1024;
+
+function jsonResponse(response, status, value) {
+  const body = JSON.stringify(value);
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  });
+  response.end(body);
+}
+
+function sendFile(response, body, contentType) {
+  response.writeHead(200, {
+    'Content-Type': contentType,
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  });
+  response.end(body);
+}
+
+async function readJsonBody(request) {
+  const contentType = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (contentType !== 'application/json') throw new RequestError(415, '只接受 application/json 请求。');
+  const declaredLength = Number(request.headers['content-length'] || 0);
+  if (declaredLength > MAX_REQUEST_BYTES) {
+    request.resume();
+    throw new RequestError(413, '请求内容过大。');
+  }
+
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request) {
+    length += chunk.length;
+    if (length > MAX_REQUEST_BYTES) throw new RequestError(413, '请求内容过大。');
+    chunks.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('请求必须是 JSON 对象。');
+    }
+    return value;
+  } catch (error) {
+    throw new RequestError(400, `请求 JSON 无效：${error.message}`);
+  }
+}
+
+function readInstanceIdHeader(request) {
+  const raw = request.headers['x-panel-instance'];
+  if (raw === undefined) return null;
+  if (Array.isArray(raw)) throw new RequestError(400, '标签页实例标识无效。');
+  const value = String(raw).trim();
+  if (!value) return null;
+  if (!INSTANCE_ID_PATTERN.test(value)) {
+    throw new RequestError(400, '标签页实例标识无效。');
+  }
+  return value;
+}
+
+function isAllowedQuery(request, url) {
+  if (!url.search) return true;
+  if (request.method !== 'GET' || url.pathname !== '/') return false;
+  const keys = [...url.searchParams.keys()];
+  return keys.length === 1 && keys[0] === 'root';
+}
+
+const STATIC_ASSETS = [
+  ['/', 'index.html', 'text/html; charset=utf-8'],
+  ['/client.js', 'client.js', 'text/javascript; charset=utf-8'],
+  ['/http-entry.mjs', 'http-entry.mjs', 'text/javascript; charset=utf-8'],
+  ['/panel-host.mjs', 'panel-host.mjs', 'text/javascript; charset=utf-8'],
+  ['/http-host-adapter.mjs', 'http-host-adapter.mjs', 'text/javascript; charset=utf-8'],
+  ['/styles.css', 'styles.css', 'text/css; charset=utf-8'],
+  ['/prompts.mjs', 'prompts.mjs', 'text/javascript; charset=utf-8'],
+  ['/prompt-overrides.mjs', 'prompt-overrides.mjs', 'text/javascript; charset=utf-8'],
+  ['/actions.mjs', 'actions.mjs', 'text/javascript; charset=utf-8'],
+  ['/action-templates.mjs', 'action-templates.mjs', 'text/javascript; charset=utf-8'],
+  ['/markdown.mjs', 'markdown.mjs', 'text/javascript; charset=utf-8'],
+  ['/refresh-change.mjs', 'refresh-change.mjs', 'text/javascript; charset=utf-8'],
+  ['/card-filter.mjs', 'card-filter.mjs', 'text/javascript; charset=utf-8'],
+  ['/group-order.mjs', 'group-order.mjs', 'text/javascript; charset=utf-8'],
+  ['/card-search.mjs', 'card-search.mjs', 'text/javascript; charset=utf-8'],
+  ['/card-search-state.mjs', 'card-search-state.mjs', 'text/javascript; charset=utf-8'],
+  ['/card-search-debounce.mjs', 'card-search-debounce.mjs', 'text/javascript; charset=utf-8'],
+  ['/markdown-highlight.mjs', 'markdown-highlight.mjs', 'text/javascript; charset=utf-8'],
+  ['/card-search-keyboard.mjs', 'card-search-keyboard.mjs', 'text/javascript; charset=utf-8'],
+  ['/scrollbar-metrics.mjs', 'scrollbar-metrics.mjs', 'text/javascript; charset=utf-8'],
+  ['/tick-rail-state.mjs', 'tick-rail-state.mjs', 'text/javascript; charset=utf-8'],
+  ['/tab-instance.mjs', 'tab-instance.mjs', 'text/javascript; charset=utf-8'],
+  ['/back-to-parent.mjs', 'back-to-parent.mjs', 'text/javascript; charset=utf-8'],
+  ['/docs-view-state.mjs', 'docs-view-state.mjs', 'text/javascript; charset=utf-8'],
+  ['/module-preflight.mjs', 'module-preflight.mjs', 'text/javascript; charset=utf-8'],
+];
+
+export async function createPanelServer({
+  port = 0,
+  ...serviceOptions
+} = {}) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new TypeError('port 必须是 0 到 65535 之间的整数。');
+  }
+
+  const service = await createPanelService(serviceOptions);
+
+  const staticFiles = new Map();
+  try {
+    await Promise.all(STATIC_ASSETS.map(async ([routePath, fileName, contentType]) => {
+      const content = await fs.readFile(path.join(extensionDirectory, fileName));
+      staticFiles.set(routePath, { content, contentType });
+    }));
+  } catch (error) {
+    service.dispose();
+    throw error;
+  }
+
+  let origin;
+
+  const handle = async (request, response) => {
+    const host = request.headers.host;
+    const remote = request.socket.remoteAddress;
+    if (host !== new URL(origin).host
+      || !['127.0.0.1', '::ffff:127.0.0.1'].includes(remote)) {
+      throw new RequestError(403, '拒绝非本地面板请求。');
+    }
+
+    let url;
+    try {
+      url = new URL(request.url, origin);
+    } catch {
+      throw new RequestError(400, '请求路径无效。');
+    }
+    if (url.origin !== origin || url.hash || !isAllowedQuery(request, url)) {
+      throw new RequestError(400, '请求来源或路径无效。');
+    }
+
+    if (request.method === 'GET') {
+      const asset = staticFiles.get(url.pathname);
+      if (asset) return sendFile(response, asset.content, asset.contentType);
+
+      if (url.pathname === '/api/skills') {
+        return jsonResponse(response, 200, await service.listSkills());
+      }
+      const skillDetail = /^\/api\/skills\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+      if (skillDetail) {
+        const [, rawName, rawLang] = skillDetail;
+        let name;
+        let lang;
+        try {
+          name = decodeURIComponent(rawName);
+          lang = decodeURIComponent(rawLang);
+        } catch (error) {
+          throw new RequestError(404, error instanceof Error ? error.message : String(error));
+        }
+        return jsonResponse(response, 200, await service.getSkillDetail(name, lang));
+      }
+      if (url.pathname === '/api/session') {
+        const instanceId = readInstanceIdHeader(request);
+        return jsonResponse(response, 200, await service.getSession(instanceId));
+      }
+      if (url.pathname === '/api/prompt-template-config') {
+        return jsonResponse(response, 200, await service.getPromptTemplateConfig());
+      }
+      if (url.pathname === '/api/prompt-templates') {
+        return jsonResponse(response, 200, await service.getPromptTemplates());
+      }
+      if (url.pathname === '/api/recent-workspaces') {
+        return jsonResponse(response, 200, await service.listRecentWorkspaces());
+      }
+      throw new RequestError(404, '请求资源不存在。');
+    }
+
+    if (request.method !== 'POST') throw new RequestError(405, '该请求方法不可用。');
+    if (request.headers.origin !== origin) {
+      throw new RequestError(403, '拒绝跨来源读取本地文件。');
+    }
+    const fetchSite = request.headers['sec-fetch-site'];
+    if (fetchSite && fetchSite !== 'same-origin') {
+      throw new RequestError(403, '拒绝非同源页面读取本地文件。');
+    }
+    const body = await readJsonBody(request);
+
+    if (url.pathname === '/api/instance/release') {
+      const headerId = readInstanceIdHeader(request);
+      let bodyId = null;
+      if (body.instanceId !== undefined) {
+        const trimmed = typeof body.instanceId === 'string' ? body.instanceId.trim() : '';
+        if (!trimmed || !INSTANCE_ID_PATTERN.test(trimmed)) {
+          throw new RequestError(400, '标签页实例标识无效。');
+        }
+        bodyId = trimmed;
+      }
+      return jsonResponse(response, 200, service.releaseInstance(bodyId || headerId));
+    }
+
+    if (url.pathname === '/api/prompt-templates/preview') {
+      return jsonResponse(response, 200, await service.previewPromptTemplate(body.id, body.text));
+    }
+
+    if (url.pathname === '/api/prompt-templates/save') {
+      return jsonResponse(response, 200, await service.savePromptTemplate(body.id, body.text));
+    }
+
+    if (url.pathname === '/api/refresh') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.refresh(instanceId));
+    }
+
+    if (url.pathname === '/api/open-workspace') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.openWorkspace(instanceId));
+    }
+
+    if (url.pathname === '/api/open-file') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.openFile(body.id, instanceId));
+    }
+
+    if (url.pathname === '/api/handoff') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.getHandoff(instanceId));
+    }
+
+    if (url.pathname === '/api/list-directories') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.listDirectories(body.path, instanceId));
+    }
+
+    if (url.pathname === '/api/recent-workspaces/remove') {
+      return jsonResponse(response, 200, await service.removeRecentWorkspace(body.root));
+    }
+
+    if (url.pathname === '/api/select-root') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.selectRoot(body.root, instanceId));
+    }
+
+    if (url.pathname === '/api/read') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.readObject(body.id, instanceId));
+    }
+
+    if (url.pathname === '/api/docs/list') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.listDocs(instanceId));
+    }
+
+    if (url.pathname === '/api/docs/read') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.readDoc(body.path, instanceId));
+    }
+
+    if (url.pathname === '/api/docs/open') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.openDoc(body.path, instanceId));
+    }
+
+    // 检索端点只回数值：不把正文、片段或偏移下发给浏览器。
+    if (url.pathname === '/api/search') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.search(body.text, body.ids, instanceId));
+    }
+
+    throw new RequestError(404, '请求接口不存在。');
+  };
+
+  const server = createServer((request, response) => {
+    handle(request, response).catch((error) => {
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      const status = error instanceof RequestError ? error.status : 500;
+      const payload = {
+        error: error instanceof RequestError ? error.message : '面板请求失败；未将读取失败显示为空项目。',
+      };
+      if (error instanceof RequestError && error.code) payload.code = error.code;
+      jsonResponse(response, status, payload);
+    });
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
+    });
+  } catch (error) {
+    service.dispose();
+    throw error;
+  }
+
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    service.dispose();
+    await new Promise((resolve) => server.close(resolve));
+    throw new Error('无法取得本地面板监听地址。');
+  }
+  origin = `http://127.0.0.1:${address.port}`;
+
+  return {
+    url: `${origin}/`,
+    getRoot: service.getDefaultRoot,
+    setSessionWorkspace: service.setSessionWorkspace,
+    close: async () => {
+      service.dispose();
+      if (!server.listening) return;
+      await new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+    },
+  };
+}
