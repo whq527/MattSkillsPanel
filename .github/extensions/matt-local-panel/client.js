@@ -2228,6 +2228,7 @@ function renderDocsTree() {
         button.appendChild(main);
         const facts = makeElement('span', 'card-facts');
         if (doc.kind === 'yaml') addChip(facts, 'type-chip', 'YAML');
+        if (doc.kind === 'html') addChip(facts, 'type-chip', 'HTML');
         if (doc.feature) addChip(facts, 'label-chip', `特性：${doc.feature}`);
         if (doc.oversize) addChip(facts, 'label-chip', '超过 1 MiB');
         if (facts.childNodes.length) button.appendChild(facts);
@@ -2238,7 +2239,7 @@ function renderDocsTree() {
     docsTree.appendChild(section);
   }
   if (docsState.status === 'ready' && !docsState.groups.length) {
-    docsTree.appendChild(makeElement('p', 'empty-note', '当前工作区没有约定位置的 .md / .yaml 项目文档。'));
+    docsTree.appendChild(makeElement('p', 'empty-note', '当前工作区没有约定位置的 .md / .yaml / .html 项目文档。'));
   }
 }
 
@@ -2277,6 +2278,16 @@ async function openDocOriginal(doc) {
   }
 }
 
+// 独立浏览器「在新标签页打开」：失败只提示，面板内元信息预览保持不动。
+async function openDocInBrowser(doc) {
+  try {
+    const result = await host.openDocInBrowser(doc);
+    setNotice(result?.message || '已在新标签页打开。');
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
 function createDocActions(doc, { canOpen = true } = {}) {
   const bar = makeElement('div', 'docs-actions');
   bar.setAttribute('role', 'group');
@@ -2286,6 +2297,9 @@ function createDocActions(doc, { canOpen = true } = {}) {
     ['复制引用提示词', '复制引导 Agent 阅读该文档的提示词', () => copyDocReference(doc)],
   ];
   if (canOpen) actions.push(['打开原文件', host?.openFileActionTitle?.(doc) || '打开原文件', () => openDocOriginal(doc)]);
+  if (canOpen && doc.kind === 'html' && host?.canOpenDocInBrowser) {
+    actions.push(['在新标签页打开', '在独立浏览器新标签页中打开（独立源沙箱，不在面板内渲染）', () => openDocInBrowser(doc)]);
+  }
   if (doc.feature) {
     actions.push([
       '跳转到规格/探索地图',
@@ -2317,9 +2331,9 @@ function showDocUnavailable(doc, docPath, message) {
   docsPreview.appendChild(warning);
 }
 
-function renderDocPreview(doc, content) {
+function renderDocPreview(doc, content, { title = '' } = {}) {
   docsPreview.replaceChildren();
-  docsPreview.appendChild(makeElement('h3', 'preview-title', doc.name));
+  docsPreview.appendChild(makeElement('h3', 'preview-title', doc.kind === 'html' && title ? title : doc.name));
   docsPreview.appendChild(makeElement('code', 'card-path', doc.path));
   docsPreview.appendChild(createDocActions(doc));
   const fields = document.createElement('dl');
@@ -2327,7 +2341,7 @@ function renderDocPreview(doc, content) {
   const group = docsState.groups.find((item) => item.docs.some((entry) => entry.path === doc.path));
   const values = [
     ['分组', group?.label || '未知'],
-    ['类型', doc.kind === 'yaml' ? 'YAML（以代码块呈现）' : 'Markdown'],
+    ['类型', doc.kind === 'yaml' ? 'YAML（以代码块呈现）' : doc.kind === 'html' ? 'HTML（仅元信息，不在面板内渲染）' : 'Markdown'],
     ['相对路径', doc.path],
     ['修改时间', formatDocMtime(doc.mtimeMs)],
     ['大小', formatDocSize(doc.size)],
@@ -2338,6 +2352,15 @@ function renderDocPreview(doc, content) {
     fields.appendChild(makeElement('dd', '', value));
   }
   docsPreview.appendChild(fields);
+  if (doc.kind === 'html') {
+    // HTML 文档绝不在面板主 DOM 内联渲染或执行脚本：预览区只给元信息与快捷动作。
+    docsPreview.appendChild(makeElement(
+      'p',
+      'empty-note',
+      '出于安全，HTML 文档不在面板内渲染。可用上方快捷动作在独立浏览器新标签页或编辑器中打开。',
+    ));
+    return;
+  }
   const body = makeElement('div', 'markdown-body');
   renderMarkdown(body, docPreviewMarkdown(doc, content));
   docsPreview.appendChild(body);
@@ -2363,7 +2386,7 @@ async function loadDocPreview(docPath, { enterPreview = true } = {}) {
       setNotice(result.message || '当前文件不可读取。', true);
       return false;
     }
-    renderDocPreview(result.doc, result.content);
+    renderDocPreview(result.doc, result.content, { title: result.title });
     setNotice(`已只读预览：${result.doc.path}`);
     return true;
   } catch (error) {

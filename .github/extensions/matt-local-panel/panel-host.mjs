@@ -215,6 +215,14 @@ export function createHostSession(adapter) {
       }
       return adapter.files.openDoc(doc);
     },
+    // 仅独立浏览器宿主提供「在新标签页打开」.html；其他宿主为 false，界面不显示该动作。
+    canOpenDocInBrowser: typeof adapter.files.openDocInBrowser === 'function',
+    async openDocInBrowser(doc) {
+      if (typeof adapter.files.openDocInBrowser !== 'function') {
+        throw new Error('当前宿主不支持在新标签页打开 HTML 文档。');
+      }
+      return adapter.files.openDocInBrowser(doc);
+    },
     openFileActionLabel(item) {
       if (typeof adapter.files.openActionLabel === 'function') {
         return adapter.files.openActionLabel(item);

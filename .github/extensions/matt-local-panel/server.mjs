@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RequestError } from './workspace.mjs';
+import { createHtmlDocServer, isHtmlDocPath } from './html-doc-server.mjs';
 import {
   INSTANCE_ID_PATTERN,
   createPanelService,
@@ -137,6 +138,8 @@ export async function createPanelServer({
   }
 
   let origin;
+  // .html 文档的「新标签页打开」走独立源的专用服务，主面板源与 CSP 不承载任何项目 HTML。
+  const htmlDocs = createHtmlDocServer();
 
   const handle = async (request, response) => {
     const host = request.headers.host;
@@ -277,6 +280,20 @@ export async function createPanelServer({
       return jsonResponse(response, 200, await service.openDoc(body.path, instanceId));
     }
 
+    if (url.pathname === '/api/docs/open-html') {
+      const instanceId = readInstanceIdHeader(request);
+      const { relativePath, filePath } = await service.resolveDocFilePath(body.path, instanceId);
+      if (!isHtmlDocPath(filePath)) throw new RequestError(400, '只有 .html 文档支持在新标签页打开。');
+      let docUrl;
+      try {
+        docUrl = await htmlDocs.register(filePath);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new RequestError(500, `无法启动 HTML 文档服务：${detail}`);
+      }
+      return jsonResponse(response, 200, { relativePath, url: docUrl });
+    }
+
     // 检索端点只回数值：不把正文、片段或偏移下发给浏览器。
     if (url.pathname === '/api/search') {
       const instanceId = readInstanceIdHeader(request);
@@ -328,6 +345,7 @@ export async function createPanelServer({
     setSessionWorkspace: service.setSessionWorkspace,
     close: async () => {
       service.dispose();
+      await htmlDocs.close();
       if (!server.listening) return;
       await new Promise((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve());

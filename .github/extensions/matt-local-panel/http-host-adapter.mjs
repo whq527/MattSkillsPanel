@@ -281,6 +281,27 @@ export function createHttpHostAdapter(options = {}) {
     files: Object.freeze({
       openMarkdown: (item) => postJson('/api/open-file', { id: item.id }),
       openDoc: (doc) => postJson('/api/docs/open', { path: doc.path }),
+      // 独立浏览器专属：在点击手势内同步开空白标签页（避免弹窗拦截），拿到独立源的链接后再跳转；
+      // 失败时关闭空白页并抛错。opener 置空，页面无法反向操作面板窗口。
+      openDocInBrowser: async (doc) => {
+        if (typeof windowObj?.open !== 'function') {
+          throw new Error('当前环境无法打开新标签页。');
+        }
+        const tab = windowObj.open('about:blank', '_blank');
+        if (!tab) throw new Error('浏览器拦截了新标签页，请允许本页弹出窗口后重试。');
+        try {
+          const result = await postJson('/api/docs/open-html', { path: doc.path });
+          if (typeof result?.url !== 'string' || !/^http:\/\/127\.0\.0\.1:\d+\/d\//.test(result.url)) {
+            throw new Error('本地服务返回了无效的文档链接。');
+          }
+          try { tab.opener = null; } catch { /* 跨源后不可写时忽略 */ }
+          tab.location.href = result.url;
+          return { relativePath: result.relativePath, requested: true, message: '已在新标签页打开 HTML 文档（独立源沙箱）。' };
+        } catch (error) {
+          try { tab.close(); } catch { /* 忽略 */ }
+          throw error;
+        }
+      },
     }),
     preferences: Object.freeze({
       load: loadPreferences,

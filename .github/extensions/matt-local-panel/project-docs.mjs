@@ -14,7 +14,9 @@ export const DOC_GROUPS = Object.freeze([
   { id: 'learning', label: '学习材料' },
 ]);
 
-const DOC_EXTENSIONS = new Set(['.md', '.yaml']);
+const DOC_EXTENSIONS = new Set(['.md', '.yaml', '.html']);
+const HTML_TITLE_SCAN_BYTES = 64 * 1024;
+const HTML_TITLE_MAX_CHARS = 200;
 const MAX_DOCS = 2000;
 const MAX_DEPTH = 8;
 const MAX_GLOSSARY_MAP_BYTES = 256 * 1024;
@@ -25,7 +27,46 @@ function extensionOf(name) {
 }
 
 export function docKindOf(name) {
-  return extensionOf(name) === '.yaml' ? 'yaml' : 'markdown';
+  const extension = extensionOf(name);
+  if (extension === '.yaml') return 'yaml';
+  if (extension === '.html') return 'html';
+  return 'markdown';
+}
+
+const HTML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+// 只取 <title> 的纯文本：不执行、不渲染，实体只做最小解码，结果仅作 textContent 展示。
+export function extractHtmlTitle(source) {
+  const match = /<title[^>]*>([\s\S]*?)<\/title\s*>/i.exec(String(source));
+  if (!match) return '';
+  const text = match[1]
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, entity) => {
+      if (entity[0] === '#') {
+        const code = entity[1].toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
+        return Number.isInteger(code) && code > 31 && code < 0x110000 && !(code >= 0xd800 && code <= 0xdfff)
+          ? String.fromCodePoint(code)
+          : '';
+      }
+      return HTML_ENTITIES[entity.toLowerCase()] ?? whole;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.length > HTML_TITLE_MAX_CHARS ? `${text.slice(0, HTML_TITLE_MAX_CHARS)}…` : text;
+}
+
+async function readHtmlTitle(absolute) {
+  let handle;
+  try {
+    handle = await fs.open(absolute, 'r');
+    const buffer = Buffer.alloc(HTML_TITLE_SCAN_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, HTML_TITLE_SCAN_BYTES, 0);
+    return extractHtmlTitle(buffer.subarray(0, bytesRead).toString('utf8'));
+  } catch {
+    return '';
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 
 function joinRelative(...parts) {
@@ -130,7 +171,7 @@ async function addDocument(documents, seen, root, relativePath, group, extra = {
     group,
     size: info.size,
     mtimeMs: Math.round(info.mtimeMs),
-    ...(info.size > MAX_MARKDOWN_BYTES ? { oversize: true } : {}),
+    ...(info.size > MAX_MARKDOWN_BYTES && docKindOf(relativePath) !== 'html' ? { oversize: true } : {}),
     ...extra,
   });
 }
@@ -238,6 +279,22 @@ export async function readProjectDoc(root, requestedPath) {
   if (!doc) throw new RequestError(404, '该文档不在当前工作区的项目文档发现结果中；请刷新后重试。');
   const absolute = path.join(root, ...doc.path.split('/'));
   if (!isWithin(root, absolute)) throw new RequestError(400, '项目文档路径越出工作区根。');
+  if (doc.kind === 'html') {
+    // .html 只给元信息：绝不把正文下发给面板，也就不可能在主 DOM 内渲染或执行。
+    let info;
+    try {
+      info = await fs.lstat(absolute);
+      if (info.isSymbolicLink() || !info.isFile()) throw new Error('目标不是工作区内的普通文件。');
+      if (!isWithin(root, await fs.realpath(absolute))) throw new Error('真实路径越出工作区根。');
+    } catch (error) {
+      return { doc, unavailable: true, message: `当前文件不可读取：${error.message}` };
+    }
+    return {
+      doc: { ...doc, size: info.size, mtimeMs: Math.round(info.mtimeMs) },
+      metaOnly: true,
+      title: await readHtmlTitle(absolute) || doc.name,
+    };
+  }
   let content;
   try {
     content = await readSafeProjectFile(root, doc.path);
