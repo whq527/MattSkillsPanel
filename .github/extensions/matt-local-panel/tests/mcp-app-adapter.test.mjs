@@ -169,6 +169,7 @@ test('single-file HTML build produces CSP-safe artifact under 10 MiB without ext
     'panel_get_skill_detail',
     'panel_write_clipboard',
     'panel_resolve_file',
+    'panel_resolve_doc',
     'panel_get_ui_preferences',
     'panel_save_ui_preferences',
   ]) {
@@ -1126,4 +1127,30 @@ test('MCP App preferences persist to plugin data dir across view restarts and sy
     cardTitleFontSize: 13,
     cardLabelFontSize: 10,
   });
+});
+
+test('MCP App adapter openDoc 经 panel_resolve_doc 在辅助栏打开项目文档，未发现的路径被拒绝，缺少 openDoc 的适配器优雅降级', async (t) => {
+  const ws = await createSampleWorkspace(t, 'doc-open');
+  await writeFile(path.join(ws, 'AGENTS.md'), '# Agents\n', 'utf8');
+  const dataDir = await createTempDir(t, 'matt-doc-open-data-');
+  const session = createMcpSession({ root: ws, dataDirectory: dataDir, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+
+  const client = createMockMcpAppClient(session, { onRequest: async () => ({}) });
+  const adapter = createMcpAppHostAdapter({ app: client.app });
+  t.after(() => adapter.dispose());
+  const host = createHostSession(adapter);
+  await host.transport.selectRoot(ws);
+
+  const opened = await host.openDocFile({ path: 'AGENTS.md', name: 'AGENTS.md' });
+  assert.equal(opened.openedIn, 'aux_pane');
+  assert.equal(client.requestLog.length, 1);
+  assert.equal(client.requestLog[0].request.method, TOGGLE_AUX_PANE_METHOD);
+  assert.ok(client.requestLog[0].request.params.uri.startsWith('file:///'));
+  assert.ok(decodeURIComponent(client.requestLog[0].request.params.uri).endsWith('/AGENTS.md'));
+
+  await assert.rejects(() => host.openDocFile({ path: '../outside.md' }));
+  await assert.rejects(() => host.openDocFile({ path: '.scratch/doc-open/spec.md' }));
+  await assert.rejects(() => host.openDocFile({ name: 'no-path' }), /项目文档路径/);
+  assert.equal(client.requestLog.length, 1, '被拒绝的路径不得请求宿主打开');
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   buildActionPrompt as generateActionPrompt,
@@ -12,6 +12,11 @@ import {
 import { buildCopyPrompt as generateCopyPrompt } from '../prompts.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
 import { createPanelServer } from '../server.mjs';
+
+// 测试数据目录固定在系统临时目录（os.tmpdir() 读取 TEMP）下，
+// 套件结束即删除，绝不写进扩展安装目录。
+const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
+after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
 const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
@@ -576,7 +581,7 @@ test('the handoff endpoint reports the newest handoff document of the selected r
   await writeFile(path.join(root, '.scratch', 'handoff', 'notes.txt'), 'not a doc\n');
   await writeFile(path.join(root, '.scratch', 'handoff', 'zzz-notes.md'), 'not a handoff name\n');
 
-  const panel = await createPanelServer({});
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
   t.after(() => panel.close());
   await postPanel(panel, '/api/select-root', { root });
   const response = await postPanel(panel, '/api/handoff');
@@ -591,7 +596,7 @@ test('the handoff endpoint reports no document instead of inventing a path', asy
   await mkdir(path.join(root, '.scratch', 'demo'), { recursive: true });
   await writeFile(path.join(root, '.scratch', 'demo', 'spec.md'), '# Spec\n');
 
-  const panel = await createPanelServer({});
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
   t.after(() => panel.close());
   await postPanel(panel, '/api/select-root', { root });
   const body = await (await postPanel(panel, '/api/handoff')).json();
@@ -600,7 +605,7 @@ test('the handoff endpoint reports no document instead of inventing a path', asy
 });
 
 test('the handoff endpoint requires a confirmed workspace root', async (t) => {
-  const panel = await createPanelServer({});
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
   t.after(() => panel.close());
   const response = await postPanel(panel, '/api/handoff');
   assert.equal(response.status, 409);
@@ -620,7 +625,7 @@ test('every object in a real scan resolves to an action or an explained reason',
   // 04 缺 Type 也没有可用的状态线索，按归属兜底：目录里 spec/map 都在，只能落进未知父级。
   await writeFile(path.join(issues, '05-needs-triage.md'), '# Needs triage\n\nStatus: needs-triage\n');
 
-  const panel = await createPanelServer({});
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
   t.after(() => panel.close());
   const origin = new URL(panel.url).origin;
   const snapshot = await (await fetch(`${origin}/api/select-root`, {

@@ -2,9 +2,14 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { createPanelServer, scanWorkspace } from '../server.mjs';
 import { countBodyHits, searchableMarkdownText, splitSearchTerms } from '../card-search.mjs';
+
+// 测试数据目录固定在系统临时目录（os.tmpdir() 读取 TEMP）下，
+// 套件结束即删除，绝不写进扩展安装目录。
+const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
+after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 async function createWorkspace(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'matt-local-panel-cache-'));
@@ -13,7 +18,7 @@ async function createWorkspace(t) {
 }
 
 async function createPanel(t) {
-  const panel = await createPanelServer({});
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
   t.after(() => panel.close());
   return panel;
 }

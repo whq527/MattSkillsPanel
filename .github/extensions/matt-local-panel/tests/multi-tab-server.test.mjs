@@ -3,8 +3,13 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { createPanelServer } from '../server.mjs';
+
+// 测试数据目录固定在系统临时目录（os.tmpdir() 读取 TEMP）下，
+// 套件结束即删除，绝不写进扩展安装目录。
+const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
+after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 async function createSampleWorkspace(t, prefix, { feature, ticketTitle, ticketBody, handoffText } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -87,6 +92,7 @@ test('two tab instances isolate workspace selection, refresh, read, search, open
   const openedDirs = [];
   const openedFiles = [];
   const panel = await createPanelServer({
+    dataDirectory: suiteDataDirectory,
     sessionWorkingDirectory: rootA,
     openDirectory: async (dir) => { openedDirs.push(dir); },
     openFile: async (filePath) => { openedFiles.push(filePath); },
@@ -163,7 +169,7 @@ test('two tab instances on the same workspace remain independent', async (t) => 
     ticketTitle: 'Initial Title',
     ticketBody: 'initial-token',
   });
-  const panel = await createPanelServer({ sessionWorkingDirectory: rootA });
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory, sessionWorkingDirectory: rootA });
   t.after(() => panel.close());
 
   const s1 = await getApi(panel.url, '/api/session', 'tab-1');
@@ -190,7 +196,7 @@ test('two tab instances on the same workspace remain independent', async (t) => 
 
 test('GET / allows only whitelisted root query parameter and rejects others', async (t) => {
   const rootA = await createSampleWorkspace(t, 'matt-query-');
-  const panel = await createPanelServer({ sessionWorkingDirectory: rootA });
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory, sessionWorkingDirectory: rootA });
   t.after(() => panel.close());
 
   const okRoot = await fetch(new URL(`/?root=${encodeURIComponent(rootA)}`, panel.url));
@@ -222,6 +228,7 @@ test('LRU evicts least recently used tab instance and returns INSTANCE_EXPIRED f
   const rootC = await createSampleWorkspace(t, 'matt-lru-c-', { feature: 'fc', ticketBody: 'body-c' });
 
   const panel = await createPanelServer({
+    dataDirectory: suiteDataDirectory,
     sessionWorkingDirectory: rootA,
     maxTabInstances: 2,
   });
@@ -261,7 +268,7 @@ test('LRU evicts least recently used tab instance and returns INSTANCE_EXPIRED f
 
 test('POST /api/instance/release frees tab instance and ignores unknown or repeated releases', async (t) => {
   const rootA = await createSampleWorkspace(t, 'matt-release-');
-  const panel = await createPanelServer({ sessionWorkingDirectory: rootA });
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory, sessionWorkingDirectory: rootA });
   t.after(() => panel.close());
 
   await postApi(panel.url, '/api/select-root', { root: rootA }, 'tab-rel');
@@ -288,19 +295,19 @@ test('createPanelServer validates port option and rejects occupied ports with EA
   await assert.rejects(() => createPanelServer({ maxTabInstances: 0 }), TypeError);
 
   const freePort = await reserveFreePort();
-  const panel1 = await createPanelServer({ port: freePort });
+  const panel1 = await createPanelServer({ dataDirectory: suiteDataDirectory, port: freePort });
   t.after(() => panel1.close());
   assert.equal(Number(new URL(panel1.url).port), freePort);
 
   await assert.rejects(
-    () => createPanelServer({ port: freePort }),
+    () => createPanelServer({ dataDirectory: suiteDataDirectory, port: freePort }),
     (error) => error && error.code === 'EADDRINUSE',
   );
 });
 
 test('server serves tab-instance.mjs, rejects invalid X-Panel-Instance, and invalid select-root does not evict LRU', async (t) => {
   const rootA = await createSampleWorkspace(t, 'matt-edge-');
-  const panel = await createPanelServer({ sessionWorkingDirectory: rootA, maxTabInstances: 1 });
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory, sessionWorkingDirectory: rootA, maxTabInstances: 1 });
   t.after(() => panel.close());
 
   const moduleRes = await fetch(new URL('/tab-instance.mjs', panel.url));

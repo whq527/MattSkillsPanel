@@ -493,6 +493,47 @@ export function createPanelMcpTools({ getPanelService }) {
       }),
     },
     {
+      name: 'panel_list_docs',
+      title: '发现项目文档',
+      description: '仅应用内部调用：按 Matt 工程约定只读发现指定视图实例当前工作区的项目文档分组。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.listDocs(instanceId);
+      }),
+    },
+    {
+      name: 'panel_read_doc',
+      title: '读取单个项目文档',
+      description: '仅应用内部调用：只读读取已发现的单个项目文档正文，保持工作区根边界校验。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'path'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          path: { type: 'string', description: '项目文档相对工作区根的路径（来自发现结果）。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.readDoc(args.path, instanceId);
+      }),
+    },
+    {
       name: 'panel_get_handoff',
       title: '获取最新交接文档',
       description: '仅应用内部调用：查询指定视图实例当前工作区下最新的交接文档路径。',
@@ -713,6 +754,32 @@ export function createPanelMcpTools({ getPanelService }) {
         const instanceId = requireInstanceId(args);
         const service = await getPanelService();
         const { relativePath, filePath } = await service.resolveSafeFilePath(args.id, instanceId);
+        return {
+          relativePath,
+          filePath,
+          uri: pathToFileURL(filePath).href,
+        };
+      }),
+    },
+    {
+      name: 'panel_resolve_doc',
+      title: '解析项目文档本地文件 URI',
+      description: '仅应用内部调用：校验已发现的项目文档位于已确认工作区根内，并返回可供侧边栏预览的 file:// URI。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'path'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          path: { type: 'string', description: '项目文档相对工作区根的路径（来自发现结果）。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        const { relativePath, filePath } = await service.resolveDocFilePath(args.path, instanceId);
         return {
           relativePath,
           filePath,

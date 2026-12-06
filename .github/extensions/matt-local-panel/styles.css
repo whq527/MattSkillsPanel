@@ -1909,3 +1909,78 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
     forced-color-adjust: none;
   }
 }
+
+/* 一级视图标签页与「文档」视图 */
+.primary-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 8px 0 6px;
+  border-bottom: 2px solid var(--line);
+}
+.primary-tab {
+  min-height: 34px;
+  padding: 6px 18px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  color: var(--muted);
+  background: var(--surface-muted);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: none;
+  transform: none;
+}
+.primary-tab:hover:not(:disabled) { color: var(--hover-ink); background: var(--hover-bg); transform: none; box-shadow: none; }
+.primary-tab[aria-selected="true"] {
+  position: relative;
+  top: 2px;
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--accent);
+  box-shadow: inset 0 3px 0 var(--accent);
+}
+.primary-tab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.docs-view[hidden], .primary-tabs[hidden] { display: none; }
+.docs-group { display: grid; gap: 6px; }
+.docs-group + .docs-group { margin-top: 6px; }
+.docs-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  background: var(--surface-muted);
+  font: inherit;
+  font-weight: 750;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: none;
+  transform: none;
+}
+.docs-group-toggle:hover:not(:disabled) { color: var(--hover-ink); background: var(--hover-bg); transform: none; box-shadow: none; }
+.docs-group-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.docs-group-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.docs-group-count { color: var(--muted); font-size: .78rem; }
+.docs-group-list { display: grid; gap: 6px; padding-left: 10px; }
+.docs-item { width: 100%; }
+@media (min-width: 801px) {
+  .docs-view:not([hidden]) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .primary-tabs { flex: none; }
+  .docs-view .columns { flex: 1; }
+}
+@media (max-width: 800px) {
+  .primary-tab { flex: 1; }
+}
+/* ---- 「文档」视图：过滤框与预览区快捷动作 ---- */
+.docs-filter { margin: 6px 10px 0; }
+.docs-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.docs-action { min-height: 28px; padding: 2px 10px; font-size: .78rem; }

@@ -111,6 +111,7 @@ const STATIC_ASSETS = [
   ['/tick-rail-state.mjs', 'tick-rail-state.mjs', 'text/javascript; charset=utf-8'],
   ['/tab-instance.mjs', 'tab-instance.mjs', 'text/javascript; charset=utf-8'],
   ['/back-to-parent.mjs', 'back-to-parent.mjs', 'text/javascript; charset=utf-8'],
+  ['/docs-view-state.mjs', 'docs-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/module-preflight.mjs', 'module-preflight.mjs', 'text/javascript; charset=utf-8'],
 ];
 
@@ -259,6 +260,21 @@ export async function createPanelServer({
     if (url.pathname === '/api/read') {
       const instanceId = readInstanceIdHeader(request);
       return jsonResponse(response, 200, await service.readObject(body.id, instanceId));
+    }
+
+    if (url.pathname === '/api/docs/list') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.listDocs(instanceId));
+    }
+
+    if (url.pathname === '/api/docs/read') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.readDoc(body.path, instanceId));
+    }
+
+    if (url.pathname === '/api/docs/open') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.openDoc(body.path, instanceId));
     }
 
     // 检索端点只回数值：不把正文、片段或偏移下发给浏览器。

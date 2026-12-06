@@ -4,17 +4,24 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { DATA_DIRECTORY_ENV_VAR } from '../data-directory.mjs';
 
 const launcher = fileURLToPath(new URL('../launch-server.mjs', import.meta.url));
 const QUICK_EXIT_MS = 8000;
+
+// 启动的子进程不带显式 --data-dir，会让数据目录回退到扩展安装目录。
+// 用 MATT_PANEL_DATA_DIR 指向系统临时目录（os.tmpdir() 读取 TEMP），套件结束即删除。
+const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
+after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 // 启动真实子进程：只核对「能不能起来、报不报地址、收 SIGTERM 退不退出」，不碰浏览器。
 async function startLauncher(t, args) {
   const child = spawn(process.execPath, [launcher, ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
+    env: { ...process.env, [DATA_DIRECTORY_ENV_VAR]: suiteDataDirectory },
   });
   const result = { child, stdout: '', stderr: '', exit: null };
   child.stdout.setEncoding('utf8');

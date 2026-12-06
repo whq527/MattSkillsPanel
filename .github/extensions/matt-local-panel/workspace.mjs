@@ -129,6 +129,32 @@ export async function readSafeMarkdown(root, scratchRoot, relativePath) {
 }
 
 
+// 项目文档只读：边界是整个工作区根（不限 .scratch），其余纪律与 readSafeMarkdown 相同。
+export async function readSafeProjectFile(root, relativePath) {
+  const parts = String(relativePath).split('/');
+  if (!parts.length || parts.some((part) => !part || part === '.' || part === '..' || part.includes('\\'))) {
+    throw new Error('拒绝不安全的相对路径。');
+  }
+
+  let current = root;
+  for (let index = 0; index < parts.length; index += 1) {
+    current = path.join(current, parts[index]);
+    if (!isWithin(root, current)) throw new Error('目标路径越出已确认的工作区根。');
+    const info = await fs.lstat(current);
+    if (info.isSymbolicLink()) throw new Error('路径包含符号链接；为避免越界读取已拒绝。');
+    if (index === parts.length - 1) {
+      if (!info.isFile()) throw new Error('目标不再是普通文件。');
+      if (info.size > MAX_MARKDOWN_BYTES) throw new Error('文件超过 1 MiB 读取上限，未读取正文。');
+    } else if (!info.isDirectory()) {
+      throw new Error('路径中的目录已不可用。');
+    }
+  }
+
+  const realPath = await fs.realpath(current);
+  if (!isWithin(root, realPath)) throw new Error('真实文件路径越出已确认的工作区根。');
+  return fs.readFile(realPath, 'utf8');
+}
+
 // Ensure each directory component beneath the confirmed .scratch tree is a real directory.
 export async function ensureDirectoryWithin(root, absoluteDirectory) {
   const absoluteRoot = path.resolve(root);

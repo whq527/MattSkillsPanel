@@ -17,6 +17,10 @@ import {
   TICK_ANCHOR_RATIO, resolveScrollbarRail, scrollExtent, tickPlacement, tickRatioForOffset, tickSamples,
 } from './scrollbar-metrics.mjs';
 import { tickRailWidth } from './tick-rail-state.mjs';
+import {
+  buildDocReferencePrompt, createDocsViewState, docDirectory, docPreviewMarkdown, docsFilteredSummaryText,
+  docsSummaryText, filterDocGroups, findDocByPath, formatDocMtime, formatDocSize, resetDocsViewState,
+} from './docs-view-state.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
   FONT_SIZE_SPECS,
@@ -95,7 +99,7 @@ const workspaceView = document.getElementById('workspace-view');
 const snapshotStale = document.getElementById('snapshot-stale');
 const objectList = document.getElementById('object-list');
 // 宽版面把药丸与卡片收进同一个滚动容器；窄版面它不滚动，整页滚动照旧。
-const listScroll = document.querySelector('.list-scroll');
+const listScroll = document.querySelector('#workspace-view .list-scroll');
 // 刻度浮层挂在这两层上（滚动容器的上级），因此不会被滚走。
 const listPanel = listScroll?.closest('.list-panel') ?? listScroll;
 const childNavControls = document.getElementById('child-nav-controls');
@@ -119,7 +123,7 @@ const bodySearchSwitchAll = document.getElementById('body-search-switch-all');
 const preview = document.getElementById('preview');
 const previewPanel = preview.closest('.preview-panel');
 const previewActions = document.getElementById('preview-actions');
-const columns = document.querySelector('.columns');
+const columns = document.querySelector('#workspace-view .columns');
 const previewHeading = document.getElementById('preview-heading');
 const returnToListButton = document.getElementById('return-to-list');
 const promptTemplateView = document.getElementById('prompt-template-view');
@@ -133,6 +137,21 @@ const promptTemplatePreviewError = document.getElementById('prompt-template-prev
 const promptTemplatePreviewButton = document.getElementById('prompt-template-preview-button');
 const promptTemplateSaveButton = document.getElementById('prompt-template-save');
 const promptTemplateCancelButton = document.getElementById('prompt-template-cancel');
+
+const primaryTabs = document.getElementById('primary-tabs');
+const primaryTabButtons = [...primaryTabs.querySelectorAll('[data-primary-view]')];
+const docsView = document.getElementById('docs-view');
+const docsError = document.getElementById('docs-error');
+const docsColumns = document.getElementById('docs-columns');
+const docsSummary = document.getElementById('docs-summary');
+const docsFilterForm = document.getElementById('docs-filter');
+const docsFilterInput = document.getElementById('docs-filter-input');
+const docsFilterClear = document.getElementById('docs-filter-clear');
+const docsListScroll = document.getElementById('docs-list-scroll');
+const docsTree = document.getElementById('docs-tree');
+const docsPreview = document.getElementById('docs-preview');
+const docsPreviewHeading = document.getElementById('docs-preview-heading');
+const docsReturnButton = document.getElementById('docs-return-to-list');
 
 const FONT_SIZE_ELEMENTS = {
   baseFontSize: { input: panelFontSizeInput, output: panelFontSizeValue },
@@ -187,6 +206,11 @@ let activeSkillDetail = null;
 let skillDetailTrigger = null;
 let skillListScrollTop = 0;
 let detailRequest = 0;
+// 一级视图：「任务」与「文档」各自的状态互不影响；切换只改可见性，不重置任何一侧。
+let primaryView = 'tasks';
+const docsState = createDocsViewState();
+let tasksViewScroll = { list: 0, preview: 0, window: 0 };
+let docsViewScroll = { preview: 0 };
 
 function isNarrowCanvas() {
   return window.matchMedia('(max-width: 800px)').matches;
@@ -1633,6 +1657,7 @@ function renderSnapshot(nextSnapshot) {
   promptConfiguration = nextSnapshot?.promptTemplates || promptConfiguration;
   syncViewVisibility();
   updateDirectoryButton(snapshot);
+  syncDocsWithSnapshot();
   if (!snapshot?.root) {
     collapsedParents.clear();
     narrowPreviewOpen = false;
@@ -2113,8 +2138,348 @@ function showPathDialog() {
   rootInput.focus();
 }
 
+// ---- 一级「文档」视图：约定位置项目文档的只读发现与预览 ----
+// 文档只经 listDocs / readDoc 两条只读通道取得，不进入票据快照、卡片列表与正文搜索缓存。
+
+function syncPrimaryTabs() {
+  const showTabs = !!snapshot?.root && promptTemplateView.hidden && skillView.hidden && skillDetail.hidden;
+  primaryTabs.hidden = !showTabs;
+  for (const button of primaryTabButtons) {
+    const active = button.dataset.primaryView === primaryView;
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+  }
+  docsView.hidden = !showTabs || primaryView !== 'docs';
+}
+
+function updateDocsResponsive() {
+  const previewOnly = isNarrowCanvas() && docsState.narrowPreviewOpen;
+  docsColumns.classList.toggle('preview-view', previewOnly);
+  docsReturnButton.hidden = !previewOnly;
+}
+
+function setDocsError(message) {
+  docsError.hidden = !message;
+  docsError.textContent = message || '';
+}
+
+function renderDocsTree() {
+  docsTree.replaceChildren();
+  // 过滤只缩小「显示集合」：选中项与预览不因过滤被清掉，过滤状态随一级标签切换保留。
+  const shownGroups = filterDocGroups(docsState.groups, docsState.filter);
+  if (docsState.status === 'loading' && !docsState.groups.length) {
+    docsSummary.textContent = '正在只读发现项目文档…';
+  } else if (docsState.status === 'error') {
+    docsSummary.textContent = '项目文档发现失败。';
+  } else {
+    docsSummary.textContent = docsState.filter.trim()
+      ? docsFilteredSummaryText(docsState.groups, shownGroups)
+      : docsSummaryText(docsState.groups, docsState.truncated);
+  }
+  docsFilterClear.hidden = docsFilterInput.value === '';
+  setDocsError(docsState.status === 'error' ? docsState.error : '');
+  for (const group of shownGroups) {
+    const collapsed = docsState.collapsed.has(group.id);
+    const section = makeElement('section', 'docs-group');
+    const toggle = makeElement('button', 'docs-group-toggle');
+    toggle.type = 'button';
+    toggle.dataset.docsGroup = group.id;
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.appendChild(makeElement('span', 'docs-group-caret', collapsed ? '▸' : '▾'));
+    toggle.appendChild(makeElement('span', 'docs-group-label', group.label));
+    toggle.appendChild(makeElement('span', 'docs-group-count', String(group.docs.length)));
+    section.appendChild(toggle);
+    if (!collapsed) {
+      const list = makeElement('div', 'docs-group-list');
+      for (const doc of group.docs) {
+        const button = makeElement('button', 'object-card docs-item');
+        button.type = 'button';
+        button.dataset.docPath = doc.path;
+        button.setAttribute('aria-pressed', String(doc.path === docsState.selectedPath));
+        const main = makeElement('span', 'card-main');
+        main.appendChild(makeElement('span', 'card-title', doc.name));
+        const directory = docDirectory(doc.path);
+        main.appendChild(makeElement('code', 'card-path', directory ? `${directory}/` : '工作区根'));
+        button.appendChild(main);
+        const facts = makeElement('span', 'card-facts');
+        if (doc.kind === 'yaml') addChip(facts, 'type-chip', 'YAML');
+        if (doc.feature) addChip(facts, 'label-chip', `特性：${doc.feature}`);
+        if (doc.oversize) addChip(facts, 'label-chip', '超过 1 MiB');
+        if (facts.childNodes.length) button.appendChild(facts);
+        list.appendChild(button);
+      }
+      section.appendChild(list);
+    }
+    docsTree.appendChild(section);
+  }
+  if (docsState.status === 'ready' && !docsState.groups.length) {
+    docsTree.appendChild(makeElement('p', 'empty-note', '当前工作区没有约定位置的 .md / .yaml 项目文档。'));
+  }
+}
+
+async function copyDocPath(doc) {
+  try {
+    const absolutePath = absoluteMarkdownPath({ relativePath: doc.path });
+    await writeClipboard(absolutePath);
+    setNotice(`已复制文档绝对路径：${absolutePath}`);
+  } catch (error) {
+    setNotice(`复制文档路径失败：${error instanceof Error ? error.message : String(error)}`, true);
+  }
+}
+
+async function copyDocReference(doc) {
+  try {
+    let absolutePath = '';
+    try {
+      absolutePath = absoluteMarkdownPath({ relativePath: doc.path });
+    } catch {
+      absolutePath = '';
+    }
+    await writeClipboard(buildDocReferencePrompt(doc, absolutePath));
+    setNotice(`已复制「${doc.name}」引用提示词。仅复制，不会创建、切换、预填或发送会话。`);
+  } catch (error) {
+    setNotice(`复制引用提示词失败：${error instanceof Error ? error.message : String(error)}`, true);
+  }
+}
+
+// 宿主不支持或打开失败都只给提示，面板内只读预览保持不动。
+async function openDocOriginal(doc) {
+  try {
+    const result = await host.openDocFile(doc);
+    setNotice(result?.message || '已请求打开原文件。', result?.requested === false && result?.fallback !== 'preview');
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+function createDocActions(doc, { canOpen = true } = {}) {
+  const bar = makeElement('div', 'docs-actions');
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', `「${doc.name}」快捷动作`);
+  const actions = [
+    ['复制路径', '复制文档的绝对路径', () => copyDocPath(doc)],
+    ['复制引用提示词', '复制引导 Agent 阅读该文档的提示词', () => copyDocReference(doc)],
+  ];
+  if (canOpen) actions.push(['打开原文件', host?.openFileActionTitle?.(doc) || '打开原文件', () => openDocOriginal(doc)]);
+  for (const [label, title, run] of actions) {
+    const button = makeElement('button', 'secondary-button docs-action', label);
+    button.type = 'button';
+    button.title = title;
+    button.addEventListener('click', () => void withBusy([button], run));
+    bar.appendChild(button);
+  }
+  return bar;
+}
+
+function showDocsPlaceholder(message) {
+  docsPreview.replaceChildren(makeElement('p', 'empty-note', message));
+}
+
+function showDocUnavailable(doc, docPath, message) {
+  docsPreview.replaceChildren();
+  docsPreview.appendChild(makeElement('h3', 'preview-title', doc?.name || docPath || '文档不可用'));
+  docsPreview.appendChild(makeElement('code', 'card-path', doc?.path || docPath || '路径未知'));
+  if (doc) docsPreview.appendChild(createDocActions(doc, { canOpen: false }));
+  const warning = makeElement('p', 'preview-unavailable', message);
+  warning.setAttribute('role', 'alert');
+  docsPreview.appendChild(warning);
+}
+
+function renderDocPreview(doc, content) {
+  docsPreview.replaceChildren();
+  docsPreview.appendChild(makeElement('h3', 'preview-title', doc.name));
+  docsPreview.appendChild(makeElement('code', 'card-path', doc.path));
+  docsPreview.appendChild(createDocActions(doc));
+  const fields = document.createElement('dl');
+  fields.className = 'preview-meta';
+  const group = docsState.groups.find((item) => item.docs.some((entry) => entry.path === doc.path));
+  const values = [
+    ['分组', group?.label || '未知'],
+    ['类型', doc.kind === 'yaml' ? 'YAML（以代码块呈现）' : 'Markdown'],
+    ['相对路径', doc.path],
+    ['修改时间', formatDocMtime(doc.mtimeMs)],
+    ['大小', formatDocSize(doc.size)],
+  ];
+  if (doc.feature) values.push(['所属特性', doc.feature]);
+  for (const [label, value] of values) {
+    fields.appendChild(makeElement('dt', '', label));
+    fields.appendChild(makeElement('dd', '', value));
+  }
+  docsPreview.appendChild(fields);
+  const body = makeElement('div', 'markdown-body');
+  renderMarkdown(body, docPreviewMarkdown(doc, content));
+  docsPreview.appendChild(body);
+}
+
+async function loadDocPreview(docPath, { enterPreview = true } = {}) {
+  docsState.selectedPath = docPath;
+  renderDocsTree();
+  if (enterPreview) {
+    docsState.listScrollTop = docsListScroll.scrollTop;
+    docsState.windowScrollY = window.scrollY;
+    docsState.narrowPreviewOpen = true;
+    updateDocsResponsive();
+    if (isNarrowCanvas()) docsPreviewHeading.focus();
+  }
+  const requestId = ++docsState.readRequest;
+  showDocsPlaceholder('正在只读读取文件…');
+  try {
+    const result = await host.transport.readDoc(docPath);
+    if (requestId !== docsState.readRequest || docsState.selectedPath !== docPath) return false;
+    if (result.unavailable) {
+      showDocUnavailable(result.doc, docPath, result.message || '当前文件不可读取。');
+      setNotice(result.message || '当前文件不可读取。', true);
+      return false;
+    }
+    renderDocPreview(result.doc, result.content);
+    setNotice(`已只读预览：${result.doc.path}`);
+    return true;
+  } catch (error) {
+    if (requestId !== docsState.readRequest) return false;
+    showDocUnavailable(findDocByPath(docsState.groups, docPath), docPath, error.message);
+    setNotice(error.message, true);
+    return false;
+  }
+}
+
+async function loadDocs({ force = false } = {}) {
+  const root = snapshot?.root;
+  if (!root) return;
+  if (!force && docsState.root === root && (docsState.status === 'ready' || docsState.status === 'loading')) return;
+  const keepSelection = docsState.root === root;
+  const requestId = ++docsState.listRequest;
+  docsState.root = root;
+  docsState.status = 'loading';
+  docsState.error = null;
+  renderDocsTree();
+  try {
+    const result = await host.transport.listDocs();
+    if (requestId !== docsState.listRequest) return;
+    docsState.groups = Array.isArray(result.groups) ? result.groups : [];
+    docsState.truncated = !!result.truncated;
+    docsState.status = 'ready';
+    const selected = keepSelection ? findDocByPath(docsState.groups, docsState.selectedPath) : null;
+    if (!selected) {
+      docsState.selectedPath = null;
+      docsState.narrowPreviewOpen = false;
+      updateDocsResponsive();
+      showDocsPlaceholder('选择一份文档以只读预览。');
+    }
+    renderDocsTree();
+    // 刷新后选中文档仍在：重新读取，预览不拿旧正文冒充当前文件。
+    if (selected) void loadDocPreview(selected.path, { enterPreview: false });
+  } catch (error) {
+    if (requestId !== docsState.listRequest) return;
+    docsState.groups = [];
+    docsState.status = 'error';
+    docsState.error = error instanceof Error ? error.message : String(error);
+    renderDocsTree();
+  }
+}
+
+function resetDocsView() {
+  resetDocsViewState(docsState);
+  docsFilterInput.value = '';
+  docsViewScroll = { preview: 0 };
+  renderDocsTree();
+  showDocsPlaceholder('选择一份文档以只读预览。');
+  updateDocsResponsive();
+}
+
+// 每次快照落地都对一次账：换工作区就整体复位，同工作区（刷新）只标记过期，下次进入或当场重载。
+function syncDocsWithSnapshot() {
+  const root = snapshot?.root ?? null;
+  if (!root) {
+    if (docsState.root !== null) resetDocsView();
+    return;
+  }
+  if (docsState.root !== null && docsState.root !== root) resetDocsView();
+  if (docsState.root === root && docsState.status === 'ready') docsState.status = 'stale';
+  if (primaryView === 'docs') void loadDocs({ force: docsState.status === 'stale' });
+}
+
+function setPrimaryView(view) {
+  if ((view !== 'tasks' && view !== 'docs') || view === primaryView) return;
+  if (primaryView === 'tasks') {
+    tasksViewScroll = { list: listScrollTop(), preview: preview.scrollTop, window: window.scrollY };
+  } else {
+    docsState.listScrollTop = docsListScroll.scrollTop;
+    docsViewScroll = { preview: docsPreview.scrollTop };
+    docsState.windowScrollY = window.scrollY;
+  }
+  primaryView = view;
+  syncViewVisibility();
+  if (view === 'tasks') {
+    setListScrollTop(tasksViewScroll.list);
+    preview.scrollTop = tasksViewScroll.preview;
+    if (isNarrowCanvas()) window.scrollTo(0, tasksViewScroll.window);
+  } else {
+    updateDocsResponsive();
+    void loadDocs();
+    docsListScroll.scrollTop = docsState.listScrollTop;
+    docsPreview.scrollTop = docsViewScroll.preview;
+    if (isNarrowCanvas()) window.scrollTo(0, docsState.windowScrollY);
+  }
+}
+
+function returnToDocsList() {
+  docsState.narrowPreviewOpen = false;
+  updateDocsResponsive();
+  const selectedButton = [...docsTree.querySelectorAll('[data-doc-path]')]
+    .find((button) => button.dataset.docPath === docsState.selectedPath);
+  if (selectedButton) selectedButton.focus({ preventScroll: true });
+  else docsTree.focus({ preventScroll: true });
+  docsListScroll.scrollTop = docsState.listScrollTop;
+  if (isNarrowCanvas()) window.scrollTo(0, docsState.windowScrollY);
+}
+
+for (const button of primaryTabButtons) {
+  button.addEventListener('click', () => setPrimaryView(button.dataset.primaryView));
+  button.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const next = primaryTabButtons[(primaryTabButtons.indexOf(button) + 1) % primaryTabButtons.length];
+    setPrimaryView(next.dataset.primaryView);
+    next.focus();
+  });
+}
+docsTree.addEventListener('click', (event) => {
+  const toggle = event.target.closest('[data-docs-group]');
+  if (toggle) {
+    const id = toggle.dataset.docsGroup;
+    if (docsState.collapsed.has(id)) docsState.collapsed.delete(id);
+    else docsState.collapsed.add(id);
+    renderDocsTree();
+    docsTree.querySelector(`[data-docs-group="${id}"]`)?.focus({ preventScroll: true });
+    return;
+  }
+  const item = event.target.closest('[data-doc-path]');
+  if (item) void loadDocPreview(item.dataset.docPath);
+});
+docsReturnButton.addEventListener('click', returnToDocsList);
+docsFilterForm.addEventListener('submit', (event) => event.preventDefault());
+docsFilterInput.addEventListener('input', () => {
+  docsState.filter = docsFilterInput.value;
+  renderDocsTree();
+});
+docsFilterInput.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || docsFilterInput.value === '') return;
+  event.preventDefault();
+  docsFilterInput.value = '';
+  docsState.filter = '';
+  renderDocsTree();
+});
+docsFilterClear.addEventListener('click', () => {
+  docsFilterInput.value = '';
+  docsState.filter = '';
+  renderDocsTree();
+  docsFilterInput.focus();
+});
+window.addEventListener('resize', updateDocsResponsive);
+
 function syncViewVisibility() {
-  workspaceView.hidden = !snapshot?.root
+  syncPrimaryTabs();
+  workspaceView.hidden = primaryView !== 'tasks' || !snapshot?.root
     || !promptTemplateView.hidden
     || !skillView.hidden
     || !skillDetail.hidden;
@@ -2553,6 +2918,8 @@ function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
   updateResponsiveView();
   snapshot = null;
   workspaceView.hidden = true;
+  docsView.hidden = true;
+  primaryTabs.hidden = true;
   updateDirectoryButton(null);
   preview.replaceChildren(makeElement('p', 'empty-note', source === 'recent' ? '正在切换历史项目目录…' : '等待手动确认的目录…'));
   setNotice(source === 'recent'
@@ -3205,6 +3572,7 @@ function resetWorkspaceSelectionState() {
   savedWindowScrollY = 0;
   collapsedParents.clear();
   previewRequest += 1;
+  resetDocsView();
 }
 
 async function applyExternalRoot(nextRoot) {

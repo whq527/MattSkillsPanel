@@ -46,6 +46,8 @@ export const REQUIRED_TRANSPORT_METHODS = Object.freeze([
   'listDirectories',
   'openWorkspace',
   'getHandoff',
+  'listDocs',
+  'readDoc',
   'listRecentWorkspaces',
   'removeRecentWorkspace',
   'getPromptTemplateConfig',
@@ -200,6 +202,18 @@ export function createHostSession(adapter) {
     },
     async openMarkdownFile(item) {
       return adapter.files.openMarkdown(item);
+    },
+    // 「文档」视图的打开原文件：宿主适配器未提供时优雅降级为「不支持」，由调用方提示并保留面板内预览。
+    async openDocFile(doc) {
+      if (typeof adapter.files.openDoc !== 'function') {
+        return {
+          requested: false,
+          fallback: 'preview',
+          reason: 'method-not-supported',
+          message: '当前宿主不支持直接打开原文件，已保留面板内预览；可点击「复制路径」在外部打开。',
+        };
+      }
+      return adapter.files.openDoc(doc);
     },
     openFileActionLabel(item) {
       if (typeof adapter.files.openActionLabel === 'function') {

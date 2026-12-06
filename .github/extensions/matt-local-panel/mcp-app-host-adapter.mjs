@@ -471,6 +471,18 @@ export function createMcpAppHostAdapter(options = {}) {
     }
 
     const resolved = await callTool('panel_resolve_file', { instanceId, id: item.id });
+    return openResolvedFile(resolved);
+  }
+
+  async function openDoc(doc) {
+    if (!isRecord(doc) || typeof doc.path !== 'string' || !doc.path.trim()) {
+      throw new Error('缺少可打开的项目文档路径。');
+    }
+    const resolved = await callTool('panel_resolve_doc', { instanceId, path: doc.path });
+    return openResolvedFile(resolved);
+  }
+
+  async function openResolvedFile(resolved) {
     const { relativePath, filePath, uri } = resolved;
     if (typeof uri !== 'string' || !uri.startsWith('file://')) {
       throw new Error('未能解析有效的本地文件 file:// URI，请使用面板内置 Markdown 预览或复制文件路径。');
@@ -593,6 +605,8 @@ export function createMcpAppHostAdapter(options = {}) {
       ),
       openWorkspace: () => callTool('panel_open_workspace', { instanceId }),
       getHandoff: () => callTool('panel_get_handoff', { instanceId }),
+      listDocs: () => callTool('panel_list_docs', { instanceId }),
+      readDoc: (docPath) => callTool('panel_read_doc', { instanceId, path: docPath }),
       listRecentWorkspaces: () => callTool('panel_list_recent_workspaces', {}, { allowRecovery: false }),
       removeRecentWorkspace: (root) => callTool('panel_remove_recent_workspace', { root }, { allowRecovery: false }),
       getPromptTemplateConfig: () => callTool('panel_get_prompt_template_config', {}, { allowRecovery: false }),
@@ -625,6 +639,7 @@ export function createMcpAppHostAdapter(options = {}) {
     }),
     files: Object.freeze({
       openMarkdown,
+      openDoc,
       openActionLabel: (item) => `打开「${item?.title || '当前对象'}」Markdown 文件`,
       openActionTitle: () => '打开 Markdown 文件',
     }),

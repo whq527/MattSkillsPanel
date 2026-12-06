@@ -25,6 +25,7 @@ const MODULES = [
   'tick-rail-state.mjs',
   'tab-instance.mjs',
   'back-to-parent.mjs',
+  'docs-view-state.mjs',
 ];
 
 const IMPORT_RE = /import\s*\{([^}]+)\}\s*from\s*['"]\.\/([\w.-]+)['"]/g;

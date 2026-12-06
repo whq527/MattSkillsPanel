@@ -228,6 +228,47 @@
 
     <p id="notice" class="notice" role="status" aria-live="polite"></p>
 
+    <nav id="primary-tabs" class="primary-tabs" role="tablist" aria-label="一级视图" hidden>
+      <button type="button" id="tab-tasks" class="primary-tab" role="tab" data-primary-view="tasks"
+        aria-selected="true" aria-controls="workspace-view">任务</button>
+      <button type="button" id="tab-docs" class="primary-tab" role="tab" data-primary-view="docs"
+        aria-selected="false" aria-controls="docs-view" tabindex="-1">文档</button>
+    </nav>
+
+    <section id="docs-view" class="docs-view" role="tabpanel" aria-labelledby="tab-docs" hidden>
+      <p id="docs-error" class="snapshot-stale" role="alert" hidden></p>
+      <div id="docs-columns" class="columns docs-columns">
+        <section class="list-panel" aria-labelledby="docs-list-heading">
+          <div class="panel-heading">
+            <h2 id="docs-list-heading">项目文档</h2>
+            <p id="docs-summary"></p>
+            <form id="docs-filter" class="card-search docs-filter" role="search" aria-label="按文件名或路径过滤文档">
+              <input type="search" id="docs-filter-input" class="card-search-input" autocomplete="off" spellcheck="false"
+                aria-label="过滤文档：匹配文件名或相对路径，空格分隔多个词" placeholder="过滤文件名或路径">
+              <button type="button" id="docs-filter-clear" class="card-search-clear" aria-label="清空文档过滤内容" hidden>×</button>
+            </form>
+          </div>
+          <div class="list-scroll" id="docs-list-scroll" tabindex="-1">
+            <div id="docs-tree" class="object-list docs-tree" tabindex="-1"></div>
+          </div>
+        </section>
+        <section class="preview-panel" aria-labelledby="docs-preview-heading">
+          <div class="panel-heading preview-panel-heading">
+            <div class="preview-panel-toolbar">
+              <div class="preview-heading-copy">
+                <h2 id="docs-preview-heading" tabindex="-1">文档预览</h2>
+                <p>安全的只读 Markdown 呈现；HTML 不执行。</p>
+              </div>
+              <button type="button" id="docs-return-to-list" class="secondary-button" hidden>返回列表</button>
+            </div>
+          </div>
+          <div id="docs-preview" class="preview-content" aria-live="polite">
+            <p class="empty-note">选择一份文档以只读预览。</p>
+          </div>
+        </section>
+      </div>
+    </section>
+
     <section id="workspace-view" hidden aria-label="当前工作区的只读 Markdown 内容">
       <p id="snapshot-stale" class="snapshot-stale" role="alert" hidden></p>
       <aside class="session-boundary" aria-label="会话能力状态">

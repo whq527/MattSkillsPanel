@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildActionPrompt } from '../actions.mjs';
 import { buildCopyPrompt } from '../prompts.mjs';
@@ -18,6 +18,11 @@ import { createPanelServer } from '../server.mjs';
 
 const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
 const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
+
+// 测试数据目录固定在系统临时目录（os.tmpdir() 读取 TEMP）下，
+// 套件结束即删除，绝不写进扩展安装目录。
+const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
+after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 function listPromptTemplates(configuration = defaultPromptConfiguration) {
   return getPromptTemplates(configuration);
@@ -274,9 +279,9 @@ test('a rejected save leaves the last valid configuration untouched', async (t) 
 test('the HTTP editor previews without side effects and saves only under the extension directory', async (t) => {
   const extensionDirectory = await createDirectory(t);
   const workspaceDirectory = await createDirectory(t);
-  const panel = await createPanelServer({ promptConfigDirectory: extensionDirectory });
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory, promptConfigDirectory: extensionDirectory });
   t.after(() => panel.close());
-  const stalePanel = await createPanelServer({ promptConfigDirectory: extensionDirectory });
+  const stalePanel = await createPanelServer({ dataDirectory: suiteDataDirectory, promptConfigDirectory: extensionDirectory });
   t.after(() => stalePanel.close());
 
   const catalog = await (await fetch(new URL('/api/prompt-templates', panel.url))).json();
@@ -322,7 +327,7 @@ test('the HTTP editor previews without side effects and saves only under the ext
   assert.equal(await readFile(path.join(extensionDirectory, 'prompt-templates.json'), 'utf8'), beforeRejectedSave);
 
   await panel.close();
-  const reloadedPanel = await createPanelServer({ promptConfigDirectory: extensionDirectory });
+  const reloadedPanel = await createPanelServer({ dataDirectory: suiteDataDirectory, promptConfigDirectory: extensionDirectory });
   t.after(() => reloadedPanel.close());
   const reloaded = await (await fetch(new URL('/api/prompt-templates', reloadedPanel.url))).json();
   assert.equal(reloaded.config.overrides[template.id], customized);

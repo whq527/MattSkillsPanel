@@ -18,6 +18,7 @@ import {
   validatePromptTemplate,
 } from './prompt-templates.mjs';
 import { loadSkillCatalog, loadSkillBody } from './skills.mjs';
+import { discoverProjectDocs, readProjectDoc, resolveProjectDocFile } from './project-docs.mjs';
 import { countBodyHits, hasSearchTerms, searchableMarkdownText, splitSearchTerms } from './card-search.mjs';
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace as deleteRecentWorkspace } from './recent-workspaces.mjs';
 import { resolvePanelDataDirectory } from './data-directory.mjs';
@@ -1112,6 +1113,47 @@ export async function createPanelService({
       const instance = instanceId ? (touchTabInstance(instanceId) ?? defaultInstance) : defaultInstance;
       const requested = typeof requestedPath === 'string' ? requestedPath : '';
       return listLocalDirectories(requested, [instance.root, instance.refreshRoot]);
+    },
+    // 项目文档只读发现与读取：不进入票据快照 / 正文缓存，因此不会混入任务卡片与正文搜索。
+    listDocs: async (rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      return enqueueOn(instance, async () => {
+        const root = await resolveConfirmedRoot(instance, '当前目录真实路径已变化；为避免读取其他目录，已拒绝本次操作。');
+        try {
+          return { root, ...await discoverProjectDocs(root) };
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new RequestError(500, `项目文档发现失败：${detail}`);
+        }
+      });
+    },
+    readDoc: async (docPath, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      return enqueueOn(instance, async () => {
+        const root = await resolveConfirmedRoot(instance, '当前目录真实路径已变化；为避免读取其他目录，已拒绝本次操作。');
+        return readProjectDoc(root, docPath);
+      });
+    },
+    resolveDocFilePath: async (docPath, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      return enqueueOn(instance, async () => {
+        const root = await resolveConfirmedRoot(instance, '当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
+        return resolveProjectDocFile(root, docPath);
+      });
+    },
+    openDoc: async (docPath, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      return enqueueOn(instance, async () => {
+        const root = await resolveConfirmedRoot(instance, '当前目录真实路径已变化；为避免打开其他目录，已拒绝本次操作。');
+        const { relativePath, filePath } = await resolveProjectDocFile(root, docPath);
+        try {
+          await openFile(filePath);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new RequestError(500, `无法在 VS Code 中打开项目文档：${detail}`);
+        }
+        return { relativePath, requested: true, message: '已请求在 VS Code 中打开项目文档。' };
+      });
     },
     getHandoff: async (rawInstanceId) => {
       const instance = resolveExistingInstance(rawInstanceId);

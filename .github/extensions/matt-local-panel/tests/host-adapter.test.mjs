@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import {
   DEFAULT_UI_PREFERENCES,
   FONT_SIZE_SPECS,
@@ -18,6 +18,11 @@ import { createPanelServer } from '../server.mjs';
 import { INSTANCE_EXPIRED_CODE, INSTANCE_HEADER_NAME } from '../tab-instance.mjs';
 
 const extensionDirectory = path.resolve(import.meta.dirname, '..');
+
+// 测试数据目录固定在系统临时目录（os.tmpdir() 读取 TEMP）下，
+// 套件结束即删除，绝不写进扩展安装目录。
+const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
+after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 function createMockAdapter(overrides = {}) {
   const calls = [];
@@ -198,6 +203,12 @@ test('createHostSession validates contract and routes all five capability groups
 
   const opened = await host.openMarkdownFile({ id: 'obj-1', title: 'Demo' });
   assert.equal(opened.message, 'opened obj-1');
+
+  // 适配器没有 openDoc：「打开原文件」优雅降级，不抛错也不声称已打开。
+  const degraded = await host.openDocFile({ path: 'AGENTS.md' });
+  assert.equal(degraded.requested, false);
+  assert.equal(degraded.fallback, 'preview');
+  assert.match(degraded.message, /不支持/);
   assert.match(host.openFileActionLabel({ title: 'Demo' }), /在 VS Code 中打开「Demo」Markdown 文件/);
   assert.equal(host.openFileActionTitle({ title: 'Demo' }), '在 VS Code 中打开 Markdown 文件');
 
@@ -415,6 +426,7 @@ test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance
   const openedDirs = [];
   const openedFiles = [];
   const panel = await createPanelServer({
+    dataDirectory: suiteDataDirectory,
     sessionWorkingDirectory: root,
     openDirectory: async (dir) => { openedDirs.push(dir); },
     openFile: async (filePath) => { openedFiles.push(filePath); },

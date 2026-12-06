@@ -254,6 +254,8 @@ export function createHttpHostAdapter(options = {}) {
       listDirectories: (targetPath) => postJson('/api/list-directories', { path: targetPath || '' }),
       openWorkspace: () => postJson('/api/open-workspace', {}),
       getHandoff: () => postJson('/api/handoff', {}),
+      listDocs: () => postJson('/api/docs/list', {}),
+      readDoc: (docPath) => postJson('/api/docs/read', { path: docPath }),
       listRecentWorkspaces: () => getJson('/api/recent-workspaces'),
       removeRecentWorkspace: (root) => postJson('/api/recent-workspaces/remove', { root }),
       getPromptTemplateConfig: () => getJson('/api/prompt-template-config'),
@@ -278,6 +280,7 @@ export function createHttpHostAdapter(options = {}) {
     }),
     files: Object.freeze({
       openMarkdown: (item) => postJson('/api/open-file', { id: item.id }),
+      openDoc: (doc) => postJson('/api/docs/open', { path: doc.path }),
     }),
     preferences: Object.freeze({
       load: loadPreferences,

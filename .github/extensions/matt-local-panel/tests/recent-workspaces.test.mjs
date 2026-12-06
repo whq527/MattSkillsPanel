@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import {
   MAX_RECENT_WORKSPACES,
   RECENT_WORKSPACES_FILENAME,
@@ -11,6 +11,20 @@ import {
   removeRecentWorkspace,
 } from '../recent-workspaces.mjs';
 import { createPanelServer } from '../server.mjs';
+
+// 测试数据目录固定在系统临时目录（os.tmpdir() 读取 TEMP）下，
+// 套件结束即删除，绝不写进扩展安装目录。
+const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
+after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
+
+async function fileExists(targetPath) {
+  try {
+    await readFile(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function makeTempDir(t, prefix) {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -117,7 +131,7 @@ test('server persists /api/select-root history across restarts on different port
 
   // Start server #1 with corrupted file — must still start and return []
   await writeFile(path.join(configDir, RECENT_WORKSPACES_FILENAME), 'corrupted!!!', 'utf8');
-  const server1 = await createPanelServer({ recentWorkspacesDirectory: configDir, port: 0 });
+  const server1 = await createPanelServer({ dataDirectory: configDir, recentWorkspacesDirectory: configDir, port: 0 });
   const port1 = new URL(server1.url).port;
 
   try {
@@ -159,7 +173,7 @@ test('server persists /api/select-root history across restarts on different port
   }
 
   // Start server #2 on a new random port — history must persist
-  const server2 = await createPanelServer({ recentWorkspacesDirectory: configDir, port: 0 });
+  const server2 = await createPanelServer({ dataDirectory: configDir, recentWorkspacesDirectory: configDir, port: 0 });
   const port2 = new URL(server2.url).port;
   assert.notEqual(port1, port2);
 
@@ -183,7 +197,7 @@ test('server persists /api/select-root history across restarts on different port
   }
 
   // Start server #3 — removal must remain persisted
-  const server3 = await createPanelServer({ recentWorkspacesDirectory: configDir, port: 0 });
+  const server3 = await createPanelServer({ dataDirectory: configDir, recentWorkspacesDirectory: configDir, port: 0 });
   try {
     const finalCheck = await getApi(server3.url, '/api/recent-workspaces');
     assert.equal(finalCheck.status, 200);
@@ -191,6 +205,18 @@ test('server persists /api/select-root history across restarts on different port
   } finally {
     await server3.close();
   }
+});
+
+test('no test suite leaves recent-workspaces data inside the extension install directory', async () => {
+  const installDirectory = path.resolve(import.meta.dirname, '..');
+  assert.equal(
+    await fileExists(path.join(installDirectory, RECENT_WORKSPACES_FILENAME)),
+    false,
+    '测试把最近工作区历史写进了扩展安装目录，请让 createPanelServer 指向临时数据目录',
+  );
+  const leftoverTemps = (await readdir(installDirectory))
+    .filter((name) => name.startsWith('.recent-workspaces-') && name.endsWith('.tmp'));
+  assert.deepEqual(leftoverTemps, [], '测试在扩展安装目录留下了未清理的临时文件');
 });
 
 test('client.js uses server recent-workspaces API instead of localStorage', async () => {
