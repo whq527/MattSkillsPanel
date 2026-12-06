@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { normalizeConfiguredPath, readProjectDocsConfig } from './project-docs-config.mjs';
 import { MAX_MARKDOWN_BYTES, RequestError, isWithin, readSafeProjectFile } from './workspace.mjs';
 
 // 「文档」视图的只读发现：按 Matt 工程约定把工作区里实际存在的 .md / .yaml 文档归入 5 个默认分组。
@@ -134,6 +135,21 @@ async function addDocument(documents, seen, root, relativePath, group, extra = {
   });
 }
 
+// 配置路径：父目录逐段 lstat（拒绝符号链接），目标是目录则递归收集，是文件则仅限 .md/.yaml。
+async function collectConfiguredPath(root, relativePath) {
+  const parent = path.posix.dirname(relativePath);
+  if (parent !== '.' && !await realDirectoryOrNull(root, parent)) return [];
+  let info;
+  try {
+    info = await fs.lstat(path.join(root, ...relativePath.split('/')));
+  } catch {
+    return [];
+  }
+  if (info.isSymbolicLink()) return [];
+  if (info.isDirectory()) return collectFiles(root, relativePath, { recursive: true });
+  return info.isFile() && DOC_EXTENSIONS.has(extensionOf(relativePath)) ? [relativePath] : [];
+}
+
 export async function discoverProjectDocs(root) {
   const documents = [];
   const seen = new Set();
@@ -184,6 +200,16 @@ export async function discoverProjectDocs(root) {
 
   // 5. 学习材料
   await add(await collectFiles(root, 'teach', { recursive: true }), 'learning');
+
+  // 6. docs/agents/workspace.yaml 的 projectDocs 扩展：只补充，已被默认规则收录的路径由 seen 去重。
+  const groupIds = new Set(DOC_GROUPS.map((group) => group.id));
+  for (const entry of await readProjectDocsConfig(root)) {
+    const group = groupIds.has(entry.group) ? entry.group : 'research';
+    for (const configured of entry.paths) {
+      const relativePath = normalizeConfiguredPath(configured);
+      if (relativePath) await add(await collectConfiguredPath(root, relativePath), group, { configured: true });
+    }
+  }
 
   const groups = DOC_GROUPS
     .map((group) => ({

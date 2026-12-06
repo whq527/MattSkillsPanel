@@ -130,3 +130,64 @@ test('符号链接文件与符号链接目录不被发现，也不能读取', as
   if (fileLinkCreated) await assert.rejects(() => readProjectDoc(root, 'CLAUDE.md'), (error) => error.status === 404);
   await assert.rejects(() => readProjectDoc(root, 'teach/in.md'), (error) => error.status === 404);
 });
+
+test('workspace.yaml 的 projectDocs 扩展：合并、去重、分组与回退', async () => {
+  const root = await makeWorkspace({
+    'docs/agents/workspace.yaml': [
+      'version: 2',
+      'backendId: markdown',
+      'projectDocs:',
+      '  - group: domain',
+      '    paths:',
+      '      - docs/design',
+      '      - "notes/extra.md"',
+      '      - AGENTS.md',
+      '  - src/loose.md',
+      '  - group: bogus',
+      '    paths: [../outside.md, /abs.md, notes/x.txt, docs\\bad.md]',
+      'layout: single',
+      '',
+    ].join('\r\n'),
+    'AGENTS.md': '# a',
+    'docs/design/a.md': '# a',
+    'docs/design/sub/b.yaml': 'k: 1',
+    'notes/extra.md': '# e',
+    'notes/x.txt': 'x',
+    'src/loose.md': '# l',
+  });
+  const byGroup = pathsOf(await discoverProjectDocs(root));
+  assert.ok(byGroup.domain.includes('docs/design/a.md'));
+  assert.ok(byGroup.domain.includes('docs/design/sub/b.yaml'));
+  assert.ok(byGroup.domain.includes('notes/extra.md'));
+  assert.ok(!byGroup.domain.includes('AGENTS.md'), '已被默认发现的文档不重复');
+  assert.deepEqual(byGroup.agents.filter((item) => item === 'AGENTS.md'), ['AGENTS.md']);
+  assert.ok(byGroup.research.includes('src/loose.md'));
+  assert.ok(!Object.values(byGroup).flat().includes('notes/x.txt'));
+  const before = await fs.readFile(path.join(root, 'docs/agents/workspace.yaml'), 'utf8');
+  await discoverProjectDocs(root);
+  assert.equal(await fs.readFile(path.join(root, 'docs/agents/workspace.yaml'), 'utf8'), before);
+});
+
+test('projectDocs 配置异常时不破坏默认发现', async () => {
+  const root = await makeWorkspace({
+    'docs/agents/workspace.yaml': 'projectDocs:\n  - : : [\n    paths: 5\n\t- \x00\n',
+    'AGENTS.md': '# a',
+  });
+  const byGroup = pathsOf(await discoverProjectDocs(root));
+  assert.ok(byGroup.agents.includes('AGENTS.md'));
+});
+
+test('projectDocs 拒绝目录穿越与符号链接越界', async () => {
+  const outside = await makeWorkspace({ 'secret.md': '# s', 'dir/in.md': '# i' });
+  const root = await makeWorkspace({
+    'docs/agents/workspace.yaml': 'projectDocs:\n  - paths:\n      - ../secret.md\n      - linkdir\n      - linkfile.md\n      - linkdir/in.md\n',
+  });
+  try {
+    await fs.symlink(path.join(outside, 'dir'), path.join(root, 'linkdir'), 'junction');
+    await fs.symlink(path.join(outside, 'secret.md'), path.join(root, 'linkfile.md'), 'file');
+  } catch {
+    // 无符号链接权限时仅验证 .. 拒绝
+  }
+  const all = Object.values(pathsOf(await discoverProjectDocs(root))).flat();
+  assert.ok(!all.some((item) => item.includes('secret') || item.startsWith('linkdir') || item === 'linkfile.md'));
+});
