@@ -76,8 +76,6 @@ Do NOT close or modify any parent issue.
 
 **Status:** ready-for-agent
 
-**Updated:** <written by the structured tools as 2026-11-29 12:05:00; use that format when writing by hand>
-
 - [ ] Acceptance criterion 1
 - [ ] Acceptance criterion 2
 
@@ -85,9 +83,9 @@ Do NOT close or modify any parent issue.
 
 <issue-template>
 
-## Parent
+## Parent (optional)
 
-A reference to the parent issue on the tracker (if the source was an existing issue, otherwise omit this section).
+The parent issue's title followed by its reference on the tracker.
 
 ## What to build
 
