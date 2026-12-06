@@ -150,6 +150,13 @@ async function collectConfiguredPath(root, relativePath) {
   return info.isFile() && DOC_EXTENSIONS.has(extensionOf(relativePath)) ? [relativePath] : [];
 }
 
+// 特性调研文档数量：与 discoverProjectDocs 的「特性目录」规则一致（.scratch/<feature>/research/** 的 .md/.yaml）。
+export async function countFeatureResearchDocs(root, feature) {
+  if (typeof feature !== 'string' || !feature || feature.startsWith('.') || /[\\/]/.test(feature)
+    || feature === 'research' || feature === 'handoff') return 0;
+  return (await collectFiles(root, `.scratch/${feature}/research`, { recursive: true })).length;
+}
+
 export async function discoverProjectDocs(root) {
   const documents = [];
   const seen = new Set();

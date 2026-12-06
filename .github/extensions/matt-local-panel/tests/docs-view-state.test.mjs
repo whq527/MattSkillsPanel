@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildDocReferencePrompt, countDocs, createDocsViewState, docDirectory, docPreviewMarkdown, docsFilteredSummaryText,
-  docsSummaryText, filterDocGroups, findDocByPath, formatDocMtime, formatDocSize, resetDocsViewState,
+  docsSummaryText, featureDocs, filterDocGroups, filterDocsByFeature, findDocByPath, formatDocMtime, formatDocSize,
+  planFeatureDocsJump, resetDocsViewState,
 } from '../docs-view-state.mjs';
 
 test('yaml 以代码块呈现，围栏长于正文里的反引号串', () => {
@@ -75,4 +76,34 @@ test('引用提示词引导阅读该文档，含绝对路径与相对路径且�
   const relOnly = buildDocReferencePrompt(doc, '');
   assert.match(relOnly, /请先阅读项目文档：docs\/a\.md/);
   assert.doesNotMatch(relOnly, /工作区相对路径/);
+});
+
+test('特性过滤独立于文件名过滤，reset 时一并清空', () => {
+  const groups = [{ id: 'research', label: 'r', docs: [
+    { path: '.scratch/a/research/1.md', feature: 'a' },
+    { path: '.scratch/a/research/2.md', feature: 'a' },
+    { path: '.scratch/b/research/3.md', feature: 'b' },
+    { path: 'docs/x.md' },
+  ] }];
+  assert.equal(filterDocsByFeature(groups, null), groups);
+  assert.deepEqual(featureDocs(groups, 'a').map((doc) => doc.path), ['.scratch/a/research/1.md', '.scratch/a/research/2.md']);
+  assert.deepEqual(filterDocsByFeature(groups, 'zzz'), []);
+  const both = filterDocGroups(filterDocsByFeature(groups, 'a'), '2.md');
+  assert.deepEqual(both[0].docs.map((doc) => doc.path), ['.scratch/a/research/2.md']);
+  const state = createDocsViewState();
+  state.featureFilter = 'a';
+  state.filter = 'x';
+  resetDocsViewState(state);
+  assert.equal(state.featureFilter, null);
+});
+
+test('跳转计划：单份直接打开，多份过滤并打开首份，无文档返回 null', () => {
+  const groups = [{ id: 'research', label: 'r', docs: [
+    { path: '.scratch/a/research/1.md', feature: 'a' },
+    { path: '.scratch/a/research/2.md', feature: 'a' },
+    { path: '.scratch/b/research/3.md', feature: 'b' },
+  ] }];
+  assert.deepEqual(planFeatureDocsJump(groups, 'b'), { openPath: '.scratch/b/research/3.md', applyFeatureFilter: false, count: 1 });
+  assert.deepEqual(planFeatureDocsJump(groups, 'a'), { openPath: '.scratch/a/research/1.md', applyFeatureFilter: true, count: 2 });
+  assert.equal(planFeatureDocsJump(groups, 'c'), null);
 });

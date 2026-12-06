@@ -67,6 +67,14 @@ test('docs endpoints list grouped project docs and read them read-only', async (
   assert.ok(!ids.includes('.scratch/demo/research/r.md'));
   const search = await (await post(panel, '/api/search', { text: '只在调研里出现' })).json();
   assert.equal(search.totalHits, 0);
+
+  // 轻关联：数量只挂在该特性的规格卡片上，票据不带该字段，且文档项仍标注所属特性。
+  const spec = selected.parents.find((item) => item.relativePath === '.scratch/demo/spec.md');
+  assert.equal(spec.researchDocCount, 1);
+  assert.ok(selected.tickets.every((item) => !('researchDocCount' in item)));
+  const researchDoc = listed.groups.find((group) => group.id === 'research').docs
+    .find((doc) => doc.path === '.scratch/demo/research/r.md');
+  assert.equal(researchDoc.feature, 'demo');
 });
 
 test('docs endpoints reject cross-origin requests', async (t) => {

@@ -11,6 +11,7 @@ export function createDocsViewState() {
     truncated: false,
     selectedPath: null,
     filter: '',
+    featureFilter: null, // 从「任务」视图跳转带来的特性过滤，独立于文件名过滤
     collapsed: new Set(),
     narrowPreviewOpen: false,
     listScrollTop: 0,
@@ -29,6 +30,7 @@ export function resetDocsViewState(state) {
   state.truncated = false;
   state.selectedPath = null;
   state.filter = '';
+  state.featureFilter = null;
   state.collapsed.clear();
   state.narrowPreviewOpen = false;
   state.listScrollTop = 0;
@@ -94,6 +96,26 @@ export function filterDocGroups(groups, query) {
       }),
     }))
     .filter((group) => group.docs.length > 0);
+}
+
+// 特性过滤：只保留 doc.feature 等于给定特性的文档；空分组隐藏，未设置时原样返回。
+export function filterDocsByFeature(groups, feature) {
+  if (!feature) return groups;
+  return groups
+    .map((group) => ({ ...group, docs: group.docs.filter((doc) => doc.feature === feature) }))
+    .filter((group) => group.docs.length > 0);
+}
+
+// 某特性下的调研文档（按分组与路径顺序）。
+export function featureDocs(groups, feature) {
+  return filterDocsByFeature(groups, feature).flatMap((group) => group.docs);
+}
+
+// 「任务」→「文档」跳转的目标：单份直接打开，多份按特性过滤并打开首份；无文档返回 null。
+export function planFeatureDocsJump(groups, feature) {
+  const docs = featureDocs(groups, feature);
+  if (!docs.length) return null;
+  return { openPath: docs[0].path, applyFeatureFilter: docs.length > 1, count: docs.length };
 }
 
 export function countDocs(groups) {

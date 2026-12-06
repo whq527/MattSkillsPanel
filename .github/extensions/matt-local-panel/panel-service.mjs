@@ -18,7 +18,7 @@ import {
   validatePromptTemplate,
 } from './prompt-templates.mjs';
 import { loadSkillCatalog, loadSkillBody } from './skills.mjs';
-import { discoverProjectDocs, readProjectDoc, resolveProjectDocFile } from './project-docs.mjs';
+import { countFeatureResearchDocs, discoverProjectDocs, readProjectDoc, resolveProjectDocFile } from './project-docs.mjs';
 import { countBodyHits, hasSearchTerms, searchableMarkdownText, splitSearchTerms } from './card-search.mjs';
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace as deleteRecentWorkspace } from './recent-workspaces.mjs';
 import { resolvePanelDataDirectory } from './data-directory.mjs';
@@ -63,7 +63,7 @@ function publicObject(record) {
     'id', 'relativePath', 'featureName', 'ticketNumber', 'kind', 'typeLabel', 'ticketType', 'ticketTypeSource', 'category', 'title', 'description',
     'status', 'statusSource', 'assignee', 'blockedBy', 'blocked', 'labels', 'parentKind', 'parentId',
     'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'childrenKnown', 'progress', 'readError', 'virtual', 'virtualReason', 'contentHash',
-    'updatedAt',
+    'researchDocCount', 'updatedAt',
   ];
   return Object.fromEntries(keys.filter((key) => key in record).map((key) => [key, record[key]]));
 }
@@ -476,6 +476,17 @@ export async function scanWorkspace(root) {
     const total = children.length;
     const done = children.filter((child) => isProgressCompleteStatus(child.status)).length;
     parent.progress = { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
+  }
+
+  // 特性级调研文档只做轻关联：数量挂在规格/探索地图上，调研文档本身不进卡片列表。
+  const researchCounts = new Map();
+  for (const parent of result.parents) {
+    if (parent.virtual || !parent.featureName) continue;
+    if (!researchCounts.has(parent.featureName)) {
+      researchCounts.set(parent.featureName, await countFeatureResearchDocs(root, parent.featureName));
+    }
+    const count = researchCounts.get(parent.featureName);
+    if (count > 0) parent.researchDocCount = count;
   }
 
   return { result, internals, bodies };

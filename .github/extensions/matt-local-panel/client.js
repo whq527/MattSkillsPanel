@@ -19,7 +19,8 @@ import {
 import { tickRailWidth } from './tick-rail-state.mjs';
 import {
   buildDocReferencePrompt, createDocsViewState, docDirectory, docPreviewMarkdown, docsFilteredSummaryText,
-  docsSummaryText, filterDocGroups, findDocByPath, formatDocMtime, formatDocSize, resetDocsViewState,
+  docsSummaryText, filterDocGroups, filterDocsByFeature, findDocByPath, formatDocMtime, formatDocSize,
+  planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
@@ -1179,6 +1180,16 @@ function createCard(item, child = false, hitCount = 0) {
 
   entry.appendChild(createCardAction(item));
 
+  if (item.researchDocCount > 0 && !item.virtual) {
+    const link = makeElement('button', 'secondary-button card-research-link', `调研 ${item.researchDocCount}`);
+    link.type = 'button';
+    link.dataset.researchFeature = item.featureName;
+    link.title = `在「文档」视图查看特性「${item.featureName}」的 ${item.researchDocCount} 份调研文档`;
+    link.setAttribute('aria-label', `查看特性「${item.featureName}」的 ${item.researchDocCount} 份调研文档`);
+    link.addEventListener('click', () => void jumpToFeatureDocs(item.featureName));
+    entry.appendChild(link);
+  }
+
   if (item.findings?.length) {
     const list = makeElement('ul', 'findings');
     for (const finding of item.findings) list.appendChild(makeElement('li', '', finding));
@@ -2166,11 +2177,15 @@ function setDocsError(message) {
 function renderDocsTree() {
   docsTree.replaceChildren();
   // 过滤只缩小「显示集合」：选中项与预览不因过滤被清掉，过滤状态随一级标签切换保留。
-  const shownGroups = filterDocGroups(docsState.groups, docsState.filter);
+  const shownGroups = filterDocGroups(filterDocsByFeature(docsState.groups, docsState.featureFilter), docsState.filter);
   if (docsState.status === 'loading' && !docsState.groups.length) {
     docsSummary.textContent = '正在只读发现项目文档…';
   } else if (docsState.status === 'error') {
     docsSummary.textContent = '项目文档发现失败。';
+  } else if (docsState.featureFilter) {
+    docsSummary.textContent = docsState.filter.trim()
+      ? docsFilteredSummaryText(filterDocsByFeature(docsState.groups, docsState.featureFilter), shownGroups)
+      : `特性「${docsState.featureFilter}」的调研文档，共 ${shownGroups.reduce((total, group) => total + group.docs.length, 0)} 份`;
   } else {
     docsSummary.textContent = docsState.filter.trim()
       ? docsFilteredSummaryText(docsState.groups, shownGroups)
@@ -2178,6 +2193,16 @@ function renderDocsTree() {
   }
   docsFilterClear.hidden = docsFilterInput.value === '';
   setDocsError(docsState.status === 'error' ? docsState.error : '');
+  if (docsState.featureFilter) {
+    const bar = makeElement('div', 'docs-feature-filter');
+    bar.appendChild(makeElement('span', 'label-chip', `特性：${docsState.featureFilter}`));
+    const clear = makeElement('button', 'secondary-button docs-action', '清除特性过滤');
+    clear.type = 'button';
+    clear.dataset.docsFeatureClear = '1';
+    clear.title = '只清除特性过滤，文件名过滤保持不变';
+    bar.appendChild(clear);
+    docsTree.appendChild(bar);
+  }
   for (const group of shownGroups) {
     const collapsed = docsState.collapsed.has(group.id);
     const section = makeElement('section', 'docs-group');
@@ -2261,6 +2286,13 @@ function createDocActions(doc, { canOpen = true } = {}) {
     ['复制引用提示词', '复制引导 Agent 阅读该文档的提示词', () => copyDocReference(doc)],
   ];
   if (canOpen) actions.push(['打开原文件', host?.openFileActionTitle?.(doc) || '打开原文件', () => openDocOriginal(doc)]);
+  if (doc.feature) {
+    actions.push([
+      '跳转到规格/探索地图',
+      `在「任务」视图中定位特性「${doc.feature}」的规格或探索地图`,
+      () => jumpToFeatureSpec(doc.feature),
+    ]);
+  }
   for (const [label, title, run] of actions) {
     const button = makeElement('button', 'secondary-button docs-action', label);
     button.type = 'button';
@@ -2342,10 +2374,21 @@ async function loadDocPreview(docPath, { enterPreview = true } = {}) {
   }
 }
 
-async function loadDocs({ force = false } = {}) {
+// 在途加载的 Promise 供跨视图跳转等待：状态为 loading 时复用，不重复请求。
+let docsLoadPromise = Promise.resolve();
+function loadDocs({ force = false } = {}) {
   const root = snapshot?.root;
-  if (!root) return;
-  if (!force && docsState.root === root && (docsState.status === 'ready' || docsState.status === 'loading')) return;
+  if (!root) return Promise.resolve();
+  if (!force && docsState.root === root) {
+    if (docsState.status === 'loading') return docsLoadPromise;
+    if (docsState.status === 'ready') return Promise.resolve();
+  }
+  docsLoadPromise = loadDocsNow();
+  return docsLoadPromise;
+}
+
+async function loadDocsNow() {
+  const root = snapshot?.root;
   const keepSelection = docsState.root === root;
   const requestId = ++docsState.listRequest;
   docsState.root = root;
@@ -2453,9 +2496,53 @@ docsTree.addEventListener('click', (event) => {
     docsTree.querySelector(`[data-docs-group="${id}"]`)?.focus({ preventScroll: true });
     return;
   }
+  if (event.target.closest('[data-docs-feature-clear]')) {
+    docsState.featureFilter = null;
+    renderDocsTree();
+    return;
+  }
   const item = event.target.closest('[data-doc-path]');
   if (item) void loadDocPreview(item.dataset.docPath);
 });
+
+// 「文档」→「任务」：定位该特性的规格（优先）或探索地图。两个视图各自的筛选一律不改；
+// 目标卡片被当前筛选隐藏时只提示，不替用户清筛选。
+async function jumpToFeatureSpec(feature) {
+  const target = ['spec', 'map']
+    .map((kind) => (snapshot?.parents || []).find((item) => item.featureName === feature && item.kind === kind && !item.virtual))
+    .find(Boolean);
+  if (!target) {
+    setNotice(`特性「${feature}」没有可跳转的规格或探索地图。`, true);
+    return;
+  }
+  setPrimaryView('tasks');
+  const visibleIds = renderedCardIds(listView(), { isCollapsed: (id) => collapsedParents.has(id) });
+  if (!visibleIds.includes(target.id)) {
+    setNotice(`「${target.title || feature}」已被「任务」视图当前的筛选或搜索隐藏；清除筛选后即可查看（筛选状态已保留）。`, true);
+    return;
+  }
+  await loadPreview(target.id);
+  const card = [...objectList.querySelectorAll('[data-object-id]')].find((button) => button.dataset.objectId === target.id);
+  card?.scrollIntoView({ block: 'center' });
+}
+
+// 「任务」→「文档」：单份直接打开；多份按特性过滤并打开首份。文件名过滤保持不变。
+async function jumpToFeatureDocs(feature) {
+  setPrimaryView('docs');
+  await loadDocs();
+  const plan = planFeatureDocsJump(docsState.groups, feature);
+  if (!plan) {
+    setNotice(`特性「${feature}」当前没有可发现的调研文档；请刷新后重试。`, true);
+    return;
+  }
+  if (plan.applyFeatureFilter) docsState.featureFilter = feature;
+  else if (docsState.featureFilter && docsState.featureFilter !== feature) docsState.featureFilter = null;
+  const doc = findDocByPath(docsState.groups, plan.openPath);
+  if (doc) docsState.collapsed.delete(doc.group);
+  await loadDocPreview(plan.openPath);
+  const item = [...docsTree.querySelectorAll('[data-doc-path]')].find((button) => button.dataset.docPath === plan.openPath);
+  item?.scrollIntoView({ block: 'nearest' });
+}
 docsReturnButton.addEventListener('click', returnToDocsList);
 docsFilterForm.addEventListener('submit', (event) => event.preventDefault());
 docsFilterInput.addEventListener('input', () => {
