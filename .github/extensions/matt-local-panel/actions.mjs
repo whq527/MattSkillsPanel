@@ -16,12 +16,15 @@ export const ACTION_LABELS = Object.freeze({
   prototype: '原型',
   execute: '执行',
   implement: '实施',
+  review: '评审',
+  route: '路由',
 });
 
 // 命令是动作的稳定标识，也是卡片上唯一的可见线索：提示词不以命令开头时不发放执行按钮。
 const ACTION_WITHOUT_COMMAND = '这个动作的提示词没有以命令开头，按钮上无法说明它会调用什么；已停止生成。';
 
 export const CONTAINER_LABELS = Object.freeze({
+  specSupplement: '补充规格并建票',
   specSplit: '拆票',
   specExecute: '执行',
   specComplete: '完成',
@@ -72,13 +75,18 @@ function ticketActionKind(item) {
   if (status === 'needs-triage') return 'diagnose';
   if (status === 'ready-for-human') return 'takeover';
   if (status === 'needs-info') return 'supplement';
+  // review 是「代码已落地、等待人工复验与评审」的生命周期信号，优先于标签推断：
+  // 过去它和 open / in-progress 一起落进末尾兜底，误发了 wayfinder 推进模板。
+  if (status === 'review') return 'review';
   const decision = decisionActionKind(item);
   if (!hasRecordedStatus(item)) return decision || 'diagnose';
   if (normalized(item.category) === 'bug' || hasLabel(item.labels, 'bug')) return 'fix';
   if (decision) return decision;
   if (hasLabel(item.labels, 'wayfinder:task')) return 'execute';
   if (status === 'ready-for-agent') return 'implement';
-  return 'execute';
+  // 兜底不再预设 /wayfinder：状态与标签都没给出可判定线索时，让会话按 ask-matt 路由图
+  // 读完票面再选技能并直接推进。带 wayfinder:task 的探索地图子票仍走上面的 execute。
+  return 'route';
 }
 
 const REFUSING_RECOGNITION = new Set(['格式冲突']);
@@ -239,6 +247,31 @@ export function buildActionPrompt(item, configuration, root = '') {
     ACTION_LABELS[kind],
     template.template,
     { url: absoluteUrl(item, root) },
+    configuration,
+  );
+}
+
+// 规格卡片上的常驻第二动作：与按子票进度派生的主按钮并列，不替换它。
+// 增量建票必须能确认已有子票，否则无法判断哪些内容已经拆过票。
+export function buildSpecSupplementPrompt(item, configuration, root = '') {
+  if (!item || typeof item !== 'object') throw new TypeError('需要一个已解析的本地 Markdown 对象。');
+  if (isUnreadable(item)) {
+    return unavailable('这个文件当前无法读取；没有以缓存内容生成提示词。修复读取原因后再试。');
+  }
+  const refusal = refusesAction(item);
+  if (refusal) return unavailable(refusal);
+  if (item.kind !== 'spec' || item.virtual) {
+    return unavailable('「补充规格并建票」只对已确认的规格可用。');
+  }
+  if (item.childrenKnown === false || !item.progress) {
+    return unavailable('无法确定该规格的子票集合，不能判断哪些实施票已经存在；请刷新后再试。');
+  }
+  const template = CONTAINER_TEMPLATES.specSupplement;
+  return describeAction(
+    'specSupplement',
+    CONTAINER_LABELS.specSupplement,
+    template.template,
+    containerValues(item, 'specSupplement', root),
     configuration,
   );
 }

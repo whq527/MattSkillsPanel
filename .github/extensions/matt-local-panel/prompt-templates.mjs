@@ -31,8 +31,11 @@ const ACTION_LABELS = Object.freeze({
   prototype: '原型',
   execute: '执行',
   implement: '实施',
+  review: '评审',
+  route: '路由',
 });
 const CONTAINER_LABELS = Object.freeze({
+  specSupplement: '补充规格并建票',
   specSplit: '拆分规格',
   specExecute: '执行规格',
   specComplete: '完成规格',

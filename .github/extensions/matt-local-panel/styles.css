@@ -1465,6 +1465,17 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 .card-action-button:hover:not(:disabled) { color: var(--on-accent); background: var(--accent-hover); }
 .card-action-button:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 1px 0 var(--frame); }
 .card-action-button:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+/* 规格卡片的第二个动作：与主按钮并列但用纸面底色区分，caption 说明它做什么、命令仍可见。 */
+.card-action-button--secondary {
+  color: var(--ink);
+  background: var(--surface-muted);
+}
+.card-action-button--secondary:hover:not(:disabled) { color: var(--hover-ink); background: var(--hover-bg); }
+.card-action-caption {
+  font-size: .72rem;
+  font-weight: 650;
+  letter-spacing: .01em;
+}
 .action-unavailable {
   color: var(--muted);
   font-size: .72rem;

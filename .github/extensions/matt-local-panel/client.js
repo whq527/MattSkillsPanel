@@ -1,4 +1,4 @@
-import { buildActionPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
+import { buildActionPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
@@ -1228,30 +1228,45 @@ function createCardTools(item) {
 }
 
 // 卡片动作只有「复制提示词」一件事：按钮文字取派生出的动作名，条件不足时按钮禁用并给出原因。
+// 规格卡片额外并列一个常驻的「补充规格并建票」按钮，不替换按进度派生的主按钮。
+function actionBuildersFor(item) {
+  return item.kind === 'spec'
+    ? [buildActionPrompt, buildSpecSupplementPrompt]
+    : [buildActionPrompt];
+}
+
 function createCardAction(item) {
   const row = makeElement('div', 'card-actions');
-  let prepared;
-  try {
-    prepared = buildActionPrompt(item, promptConfiguration, snapshot?.root);
-  } catch (error) {
-    prepared = { actionKind: null, label: null, text: undefined, unavailableReason: error.message };
-  }
+  const preparedList = actionBuildersFor(item).map((build) => {
+    try {
+      return build(item, promptConfiguration, snapshot?.root);
+    } catch (error) {
+      return { actionKind: null, label: null, text: undefined, unavailableReason: error.message };
+    }
+  });
 
-  if (!prepared.actionKind) {
-    const reason = makeElement('span', 'action-unavailable', prepared.unavailableReason || '条件不足，未生成提示词。');
+  const usable = preparedList.filter((prepared) => prepared.actionKind);
+  if (!usable.length) {
+    const reason = makeElement('span', 'action-unavailable', preparedList[0]?.unavailableReason || '条件不足，未生成提示词。');
     reason.setAttribute('role', 'note');
     row.appendChild(reason);
     return row;
   }
 
-  const actionButton = makeElement('button', 'card-action-button');
-  actionButton.type = 'button';
-  actionButton.appendChild(makeIcon('play'));
-  actionButton.appendChild(makeElement('span', 'card-action-label', prepared.command));
-  actionButton.setAttribute('aria-label', `执行「${prepared.label}」：复制提示词`);
-  actionButton.title = `复制${prepared.label}动作的固定提示词；只写入剪贴板，不会创建、切换、预填或发送会话。`;
-  actionButton.addEventListener('click', () => void copyObjectAction(item));
-  row.appendChild(actionButton);
+  for (const prepared of usable) {
+    const isSupplement = prepared.actionKind === 'specSupplement';
+    const actionButton = makeElement('button', isSupplement ? 'card-action-button card-action-button--secondary' : 'card-action-button');
+    actionButton.type = 'button';
+    actionButton.appendChild(makeIcon('play'));
+    if (isSupplement) {
+      actionButton.appendChild(makeElement('span', 'card-action-caption', prepared.label));
+    }
+    actionButton.appendChild(makeElement('span', 'card-action-label', prepared.command));
+    actionButton.setAttribute('aria-label', `执行「${prepared.label}」：复制提示词`);
+    actionButton.title = `复制${prepared.label}动作的固定提示词；只写入剪贴板，不会创建、切换、预填或发送会话。`;
+    actionButton.addEventListener('click', () => void copyObjectAction(item, isSupplement ? buildSpecSupplementPrompt : buildActionPrompt));
+    row.appendChild(actionButton);
+  }
   return row;
 }
 
@@ -2809,7 +2824,7 @@ async function copyPreparedPrompt(prepared, label, prefix = '') {
   }
 }
 
-async function copyObjectAction(item) {
+async function copyObjectAction(item, build = buildActionPrompt) {
   if (!item) return;
   if (!snapshotStale.hidden) {
     setNotice('当前目录刷新失败，无法确认对象状态；请修复原因后刷新再复制提示词。', true);
@@ -2818,7 +2833,7 @@ async function copyObjectAction(item) {
   let configNotice;
   try {
     configNotice = await refreshPromptConfiguration();
-    await copyPreparedPrompt(buildActionPrompt(item, promptConfiguration, snapshot?.root), item.title || '该对象', configNotice || '');
+    await copyPreparedPrompt(build(item, promptConfiguration, snapshot?.root), item.title || '该对象', configNotice || '');
   } catch (error) {
     setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
   }

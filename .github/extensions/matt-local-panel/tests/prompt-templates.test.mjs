@@ -63,8 +63,8 @@ test('the template catalog covers each existing prompt entry and shared section'
   for (const id of [
     'newWayfinder', 'newSpec', 'newBugWayfinder', 'setupRun',
     'tpl.diagnose', 'tpl.takeover', 'tpl.supplement', 'tpl.fix',
-    'tpl.discuss', 'tpl.research', 'tpl.prototype', 'tpl.execute', 'tpl.implement',
-    'specSplit', 'specExecute', 'specComplete', 'mapInspect', 'mapExecute', 'complete',
+    'tpl.discuss', 'tpl.research', 'tpl.prototype', 'tpl.execute', 'tpl.implement', 'tpl.review', 'tpl.route',
+    'specSupplement', 'specSplit', 'specExecute', 'specComplete', 'mapInspect', 'mapExecute', 'complete',
     'tpl.handoff1', 'tpl.handoff2', 'fixate', 'checkup',
     'shared.firstPrinciples', 'shared.investigation', 'shared.sharedTools',
     'shared.mapTicketAdvance', 'shared.mapTicketAdvanceOpening', 'shared.mapTicketAdvanceWrapUp',
@@ -154,7 +154,7 @@ test('bundled JSON supplies the default prompt used by action generation', async
   defaults.shared.firstPrinciples = '来自默认 JSON 的共享片段。';
   await writeFile(path.join(directory, PROMPT_DEFAULTS_FILENAME), `${JSON.stringify(defaults, null, 2)}\n`);
 
-  const panel = await createPanelServer({ promptConfigDirectory: directory });
+  const panel = await createPanelServer({ dataDirectory: directory, promptConfigDirectory: directory });
   t.after(() => panel.close());
   const session = await (await fetch(new URL('/api/session', panel.url))).json();
   const catalog = await (await fetch(new URL('/api/prompt-templates', panel.url))).json();
@@ -193,7 +193,7 @@ test('panel startup fails explicitly when bundled default prompt data is missing
   let panel;
   let startupError;
   try {
-    panel = await createPanelServer({ promptConfigDirectory: directory });
+    panel = await createPanelServer({ dataDirectory: directory, promptConfigDirectory: directory });
   } catch (error) {
     startupError = error;
   }

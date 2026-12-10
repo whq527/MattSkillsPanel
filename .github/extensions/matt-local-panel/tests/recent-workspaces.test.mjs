@@ -17,12 +17,19 @@ import { createPanelServer } from '../server.mjs';
 const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
 after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
-async function fileExists(targetPath) {
+// 生产环境按 ADR 0004 默认把运行时数据写在扩展安装目录（.gitignore 也为此留了规则），
+// 开发机上留有、且被维护者手动编辑过最近工作区历史都是正常状态。
+// 所以这里不看「文件是否存在」也不比「内容是否变化」（会撞上人工编辑），只查测试污染的特征：
+// 测试临时工作区路径（os.tmpdir() 下的 matt-* 目录）或残留的 .tmp 文件。
+const installDirectory = path.resolve(import.meta.dirname, '..');
+const installRecentWorkspacesPath = path.join(installDirectory, RECENT_WORKSPACES_FILENAME);
+
+async function readFileOrNull(targetPath) {
   try {
-    await readFile(targetPath);
-    return true;
-  } catch {
-    return false;
+    return await readFile(targetPath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
   }
 }
 
@@ -207,13 +214,25 @@ test('server persists /api/select-root history across restarts on different port
   }
 });
 
-test('no test suite leaves recent-workspaces data inside the extension install directory', async () => {
-  const installDirectory = path.resolve(import.meta.dirname, '..');
-  assert.equal(
-    await fileExists(path.join(installDirectory, RECENT_WORKSPACES_FILENAME)),
-    false,
-    '测试把最近工作区历史写进了扩展安装目录，请让 createPanelServer 指向临时数据目录',
-  );
+test('no test suite writes recent-workspaces data into the extension install directory', async () => {
+  const current = await readFileOrNull(installRecentWorkspacesPath);
+  if (current !== null) {
+    let entries = [];
+    try {
+      const parsed = JSON.parse(current);
+      if (Array.isArray(parsed)) entries = parsed;
+    } catch {
+      // 运行时数据损坏由 loadRecentWorkspaces 降级处理，这里不算测试污染。
+    }
+    const tempRoot = path.resolve(os.tmpdir()).toLowerCase();
+    for (const entry of entries) {
+      const resolved = path.resolve(String(entry)).toLowerCase();
+      assert.ok(
+        !(resolved.startsWith(`${tempRoot}${path.sep}`) && resolved.includes('matt-')),
+        `安装目录里的最近工作区历史混入了测试临时工作区，请让 createPanelServer 指向临时数据目录：${entry}`,
+      );
+    }
+  }
   const leftoverTemps = (await readdir(installDirectory))
     .filter((name) => name.startsWith('.recent-workspaces-') && name.endsWith('.tmp'));
   assert.deepEqual(leftoverTemps, [], '测试在扩展安装目录留下了未清理的临时文件');

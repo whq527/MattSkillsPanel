@@ -11,6 +11,8 @@ export const TICKET_TEMPLATES = Object.freeze({
   prototype: Object.freeze({ template: 'tpl.prototype' }),
   execute: Object.freeze({ template: 'tpl.execute' }),
   implement: Object.freeze({ template: 'tpl.implement' }),
+  review: Object.freeze({ template: 'tpl.review' }),
+  route: Object.freeze({ template: 'tpl.route' }),
 });
 
 export const SHORTCUT_TEMPLATES = Object.freeze({
@@ -18,7 +20,9 @@ export const SHORTCUT_TEMPLATES = Object.freeze({
   handoff2: Object.freeze({ template: 'tpl.handoff2' }),
 });
 
+// specSupplement 是规格卡片上的常驻第二动作：不随子票进度替换 specSplit / specExecute / specComplete。
 export const CONTAINER_TEMPLATES = Object.freeze({
+  specSupplement: Object.freeze({ template: 'specSupplement' }),
   specSplit: Object.freeze({ template: 'specSplit' }),
   specExecute: Object.freeze({ template: 'specExecute' }),
   specComplete: Object.freeze({ template: 'specComplete' }),
