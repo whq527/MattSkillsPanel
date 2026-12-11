@@ -6,7 +6,7 @@ export const TICKET_TEMPLATES = Object.freeze({
   takeover: Object.freeze({ template: 'tpl.takeover' }),
   supplement: Object.freeze({ template: 'tpl.supplement' }),
   fix: Object.freeze({ template: 'tpl.fix' }),
-  discuss: Object.freeze({ template: 'tpl.discuss' }),
+  grill: Object.freeze({ template: 'tpl.grill' }),
   research: Object.freeze({ template: 'tpl.research' }),
   prototype: Object.freeze({ template: 'tpl.prototype' }),
   execute: Object.freeze({ template: 'tpl.execute' }),

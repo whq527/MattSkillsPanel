@@ -63,7 +63,7 @@ test('the template catalog covers each existing prompt entry and shared section'
   for (const id of [
     'newWayfinder', 'newSpec', 'newBugWayfinder', 'setupRun',
     'tpl.diagnose', 'tpl.takeover', 'tpl.supplement', 'tpl.fix',
-    'tpl.discuss', 'tpl.research', 'tpl.prototype', 'tpl.execute', 'tpl.implement', 'tpl.review', 'tpl.route',
+    'tpl.grill', 'tpl.research', 'tpl.prototype', 'tpl.execute', 'tpl.implement', 'tpl.review', 'tpl.route',
     'specSupplement', 'specSplit', 'specExecute', 'specComplete', 'mapInspect', 'mapExecute', 'complete',
     'tpl.handoff1', 'tpl.handoff2', 'fixate', 'checkup',
     'shared.firstPrinciples', 'shared.investigation', 'shared.sharedTools',

@@ -11,7 +11,7 @@ export const ACTION_LABELS = Object.freeze({
   takeover: '接手',
   supplement: '补充',
   fix: '修复',
-  discuss: '讨论',
+  grill: '盘问',
   research: '研究',
   prototype: '原型',
   execute: '执行',
@@ -57,8 +57,9 @@ function isUnreadable(item) {
 // 阶梯取自参考项目 row-actions.ts 的 rowActionKind，但分流状态的判据改用 Status 行
 // （见 docs/adr/0003-status-single-source.md：triage 标签只是 Status 的影射，不作独立事实）。
 // 未记录 Status 时：决策票按其 Type 继续走 wayfinder 动作，其余视为尚未分流，走诊断。
+// grilling 的产出是一个决定，人手参与的方式是被盘问并拍板，所以它自己的动作是 grill。
 const DECISION_ACTIONS = Object.freeze({
-  grilling: 'discuss', research: 'research', prototype: 'prototype',
+  grilling: 'grill', research: 'research', prototype: 'prototype',
 });
 
 function decisionActionKind(item) {
@@ -73,13 +74,16 @@ function decisionActionKind(item) {
 function ticketActionKind(item) {
   const status = normalized(item.status);
   if (status === 'needs-triage') return 'diagnose';
-  if (status === 'ready-for-human') return 'takeover';
   if (status === 'needs-info') return 'supplement';
   // review 是「代码已落地、等待人工复验与评审」的生命周期信号，优先于标签推断：
   // 过去它和 open / in-progress 一起落进末尾兜底，误发了 wayfinder 推进模板。
   if (status === 'review') return 'review';
+  // 决策票（Type 或 wayfinder:* 标签已表达「要的是盘问/调研/原型」）优先于人工状态：
+  // ready-for-human 只声明「这一步必须有人参与」，并不说明人要去做一件外部的事；
+  // 对决策票，人参与的方式是被盘问并拍板，若按接手处理会把它导向「列人工清单」。
   const decision = decisionActionKind(item);
   if (!hasRecordedStatus(item)) return decision || 'diagnose';
+  if (status === 'ready-for-human') return decision || 'takeover';
   if (normalized(item.category) === 'bug' || hasLabel(item.labels, 'bug')) return 'fix';
   if (decision) return decision;
   if (hasLabel(item.labels, 'wayfinder:task')) return 'execute';

@@ -141,9 +141,9 @@ test('saved prompt overrides affect generated text without changing action selec
   assert.match(shortcut.text, /自定义共享原则。/);
 });
 
-test('decision ticket types map to discuss, research and prototype', () => {
+test('decision ticket types map to grill, research and prototype', () => {
   const cases = [
-    [{ ticketType: 'grilling' }, 'discuss', '讨论'],
+    [{ ticketType: 'grilling' }, 'grill', '盘问'],
     [{ ticketType: 'research' }, 'research', '研究'],
     [{ ticketType: 'prototype' }, 'prototype', '原型'],
   ];
@@ -189,6 +189,21 @@ test('needs-info and ready-for-human map to supplement and takeover', () => {
   assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human' })).actionKind, 'takeover');
 });
 
+test('a decision ticket parked at ready-for-human keeps its own action instead of the takeover', () => {
+  // ready-for-human 只说「这一步必须有人参与」，不说明人要去做外部的事：
+  // 决策票的人参与方式是被盘问并拍板，按接手处理会把票导向「列人工清单」。
+  const grilling = buildActionPrompt(ticket({ status: 'ready-for-human', ticketType: 'grilling', labels: ['wayfinder:grilling', 'enhancement', 'ready-for-human'] }));
+  assert.equal(grilling.actionKind, 'grill');
+  assert.equal(grilling.command, '/grilling');
+  assert.ok(grilling.text.includes('/domain-modeling'));
+
+  for (const [ticketType, kind] of [['research', 'research'], ['prototype', 'prototype']]) {
+    assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human', ticketType, labels: [] })).actionKind, kind, ticketType);
+  }
+  // 没有决策 Type 的票仍按接手处理，这条阶梯的原有语义不变。
+  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human', ticketType: 'task', labels: [] })).actionKind, 'takeover');
+});
+
 test('a ticket without a recorded Status falls back to diagnose only when its Type says nothing', () => {
   for (const status of ['', undefined, '未记录']) {
     const result = buildActionPrompt(ticket({ status, ticketType: 'task' }));
@@ -198,7 +213,7 @@ test('a ticket without a recorded Status falls back to diagnose only when its Ty
 });
 
 test('a decision ticket that never recorded a Status still gets its own type action', () => {
-  for (const [ticketType, kind] of [['grilling', 'discuss'], ['research', 'research'], ['prototype', 'prototype']]) {
+  for (const [ticketType, kind] of [['grilling', 'grill'], ['research', 'research'], ['prototype', 'prototype']]) {
     const result = buildActionPrompt(ticket({ status: '未记录', ticketType, labels: [] }));
     assert.equal(result.actionKind, kind, ticketType);
     assertFullyExpanded(result.text);
@@ -232,7 +247,7 @@ test('every ticket action reports the skill command its prompt starts with', () 
     [ticket({ status: 'ready-for-human' }), '/triage'],
     [ticket({ status: 'open', category: 'bug' }), '/implement'],
     [ticket({ status: 'ready-for-agent' }), '/implement'],
-    [ticket({ status: 'open', ticketType: 'grilling', labels: [] }), '/wayfinder'],
+    [ticket({ status: 'open', ticketType: 'grilling', labels: [] }), '/grilling'],
     [ticket({ status: 'open', ticketType: 'research', labels: [] }), '/wayfinder'],
     [ticket({ status: 'open', ticketType: 'prototype', labels: [] }), '/wayfinder'],
     [ticket({ status: 'open', labels: ['wayfinder:task'] }), '/wayfinder'],
@@ -712,7 +727,7 @@ test('every object in a real scan resolves to an action or an explained reason',
   const byPath = (suffix) => snapshot.tickets.find((item) => item.relativePath.endsWith(suffix));
   assert.equal(buildActionPrompt(byPath('01-todo.md')).actionKind, 'implement');
   assert.equal(buildActionPrompt(byPath('02-done.md')).actionKind, null);
-  assert.equal(buildActionPrompt(byPath('03-grill.md')).actionKind, 'discuss');
+  assert.equal(buildActionPrompt(byPath('03-grill.md')).actionKind, 'grill');
   // 04 缺 Type、状态也不给线索：目录里有 spec 也有 map，归属只能是未知父级。
   // 这种票不能按状态分流，先分诊补齐 Type 与归属。
   assert.equal(byPath('04-typed.md').parentKind, null);

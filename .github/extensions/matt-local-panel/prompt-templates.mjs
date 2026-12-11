@@ -26,7 +26,7 @@ const ACTION_LABELS = Object.freeze({
   takeover: '接手',
   supplement: '补充',
   fix: '修复',
-  discuss: '讨论',
+  grill: '盘问',
   research: '研究',
   prototype: '原型',
   execute: '执行',
