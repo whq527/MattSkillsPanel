@@ -73,17 +73,18 @@ function decisionActionKind(item) {
 
 function ticketActionKind(item) {
   const status = normalized(item.status);
+  const decision = decisionActionKind(item);
   if (status === 'needs-triage') return 'diagnose';
   if (status === 'needs-info') return 'supplement';
-  // review 是「代码已落地、等待人工复验与评审」的生命周期信号，优先于标签推断：
+  // review 是实施票「代码已落地、等待人工复验与评审」的生命周期信号，优先于标签推断：
   // 过去它和 open / in-progress 一起落进末尾兜底，误发了 wayfinder 推进模板。
-  if (status === 'review') return 'review';
-  // 决策票（Type 或 wayfinder:* 标签已表达「要的是盘问/调研/原型」）优先于人工状态：
-  // ready-for-human 只声明「这一步必须有人参与」，并不说明人要去做一件外部的事；
-  // 对决策票，人参与的方式是被盘问并拍板，若按接手处理会把它导向「列人工清单」。
-  const decision = decisionActionKind(item);
+  // 决策票没有 diff 可评，遇 review 仍走它自己的决策动作，不给 /code-review。
+  if (status === 'review') return decision || 'review';
   if (!hasRecordedStatus(item)) return decision || 'diagnose';
-  if (status === 'ready-for-human') return decision || 'takeover';
+  // ready-for-human 只声明「这一步必须有人参与」，不说明人要去做一件外部的事。
+  // 但只有 grilling 天生 HITL——人参与的方式就是被盘问并拍板，所以它能覆盖这个人工信号；
+  // research / prototype 本身是 AFK 动作，人工信号优先，仍按接手处理。
+  if (status === 'ready-for-human') return decision === 'grill' ? 'grill' : 'takeover';
   if (normalized(item.category) === 'bug' || hasLabel(item.labels, 'bug')) return 'fix';
   if (decision) return decision;
   if (hasLabel(item.labels, 'wayfinder:task')) return 'execute';
@@ -106,6 +107,13 @@ function refusesAction(item) {
 // 归属未确认 = 落在合成的「未知父级」下：Type 与父文件都没定，状态不能替它分流。
 function ownershipUnconfirmed(item) {
   return item.kind === 'ticket' && (item.ownershipConfirmed === false || item.parentKind === null);
+}
+
+// 终态与 wontfix 的提示语按对象类型换称呼：票、规格、探索地图各自叫得准，不把父级说成「票」。
+function objectNoun(item) {
+  if (item.kind === 'spec') return '这张规格';
+  if (item.kind === 'map') return '这张探索地图';
+  return '这张票';
 }
 
 // 提示词里的票链接用绝对路径（正斜杠）；拿不到工作区根时退回相对路径。
@@ -211,6 +219,16 @@ export function buildActionPrompt(item, configuration, root = '') {
   }
   const refusal = refusesAction(item);
   if (refusal) return unavailable(refusal);
+  // 终态先于一切动作：票、规格与地图收口之后都不该再有推进动作。父级原先漏了这一步，
+  // 已 done / resolved / wontfix 的规格还会发「拆票」「执行」，地图还会发「推进」。
+  // 唯一例外是 spec 的「补充规格并建票」——它是随卡片常驻的第二动作，由
+  // buildSpecSupplementPrompt 单独判定，不经过这里（规格已完成、后续要调整或扩展时点它）。
+  if (normalized(item.status) === 'wontfix') {
+    return unavailable(`${objectNoun(item)}已标记为 wontfix，不会继续处理，因此没有可执行的提示词动作。`);
+  }
+  if (isCompletedStatus(item.status)) {
+    return unavailable(`${objectNoun(item)}已处于完成态（Status：${item.status}），没有可执行的后续动作。`);
+  }
   if (ownershipUnconfirmed(item)) {
     // 未知父级的票可能是决策票，但 Type 本身没定；分诊模板不依赖 ticketType。
     return describeActionText(
@@ -238,12 +256,6 @@ export function buildActionPrompt(item, configuration, root = '') {
       configuration,
     );
   }
-  if (normalized(item.status) === 'wontfix') {
-    return unavailable('这张票已标记为 wontfix，不会继续处理，因此没有可执行的提示词动作。');
-  }
-  if (isCompletedStatus(item.status)) {
-    return unavailable(`这张票已处于完成态（Status：${item.status}），没有可执行的后续动作。`);
-  }
   const kind = ticketActionKind(item);
   const template = TICKET_TEMPLATES[kind];
   return describeAction(
@@ -257,6 +269,8 @@ export function buildActionPrompt(item, configuration, root = '') {
 
 // 规格卡片上的常驻第二动作：与按子票进度派生的主按钮并列，不替换它。
 // 增量建票必须能确认已有子票，否则无法判断哪些内容已经拆过票。
+// 它是 buildActionPrompt 终态拦截的显式例外：规格已 done / resolved 后仍保留本动作，
+// 因为「规格收口之后要调整或扩展」正是这张卡片唯一还该提供的入口；主按钮此时已不可用。
 export function buildSpecSupplementPrompt(item, configuration, root = '') {
   if (!item || typeof item !== 'object') throw new TypeError('需要一个已解析的本地 Markdown 对象。');
   if (isUnreadable(item)) {

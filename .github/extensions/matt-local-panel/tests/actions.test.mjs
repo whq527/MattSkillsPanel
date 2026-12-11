@@ -191,17 +191,25 @@ test('needs-info and ready-for-human map to supplement and takeover', () => {
 
 test('a decision ticket parked at ready-for-human keeps its own action instead of the takeover', () => {
   // ready-for-human 只说「这一步必须有人参与」，不说明人要去做外部的事：
-  // 决策票的人参与方式是被盘问并拍板，按接手处理会把票导向「列人工清单」。
+  // grilling 天生 HITL，人参与的方式是被盘问并拍板，按接手处理会把票导向「列人工清单」。
   const grilling = buildActionPrompt(ticket({ status: 'ready-for-human', ticketType: 'grilling', labels: ['wayfinder:grilling', 'enhancement', 'ready-for-human'] }));
   assert.equal(grilling.actionKind, 'grill');
   assert.equal(grilling.command, '/grilling');
   assert.ok(grilling.text.includes('/domain-modeling'));
 
-  for (const [ticketType, kind] of [['research', 'research'], ['prototype', 'prototype']]) {
-    assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human', ticketType, labels: [] })).actionKind, kind, ticketType);
+  // research / prototype 是 AFK 动作，人工信号优先：它们不该借 ready-for-human 绕过接手。
+  for (const ticketType of ['research', 'prototype']) {
+    assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human', ticketType, labels: [] })).actionKind, 'takeover', ticketType);
   }
   // 没有决策 Type 的票仍按接手处理，这条阶梯的原有语义不变。
   assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human', ticketType: 'task', labels: [] })).actionKind, 'takeover');
+});
+
+test('a decision ticket in review is not sent to code review', () => {
+  assert.equal(buildActionPrompt(ticket({ status: 'review', ticketType: 'grilling' })).actionKind, 'grill');
+  assert.equal(buildActionPrompt(ticket({ status: 'review', ticketType: 'research' })).actionKind, 'research');
+  // 实施票的 review 语义不变。
+  assert.equal(buildActionPrompt(ticket({ status: 'review', ticketType: 'task' })).actionKind, 'review');
 });
 
 test('a ticket without a recorded Status falls back to diagnose only when its Type says nothing', () => {
@@ -524,6 +532,20 @@ test('map containers pick execute or complete from their own child progress', ()
   assert.ok(done.text.startsWith('/wayfinder'));
   assert.ok(done.text.includes('5/5'));
   assertFullyExpanded(done.text);
+});
+
+test('a finished spec or map offers no primary action but keeps the spec supplement entry', () => {
+  for (const kind of ['spec', 'map']) {
+    for (const status of ['done', 'resolved', 'closed', 'wontfix']) {
+      const result = buildActionPrompt(parent({ kind, status, progress: { done: 2, total: 2, percent: 100 } }));
+      assert.equal(result.actionKind, null, `${kind} ${status}`);
+      assert.equal(result.text, undefined, `${kind} ${status}`);
+      assert.match(result.unavailableReason, kind === 'spec' ? /这张规格/ : /这张探索地图/, `${kind} ${status}`);
+    }
+  }
+  // 「补充规格并建票」是终态拦截的显式例外：规格收口后要调整或扩展，仍从这张卡片进。
+  const supplement = buildSpecSupplementPrompt(parent({ status: 'done', progress: { done: 2, total: 2, percent: 100 } }));
+  assert.equal(supplement.actionKind, 'specSupplement');
 });
 
 test('a container whose child set is unknown has no action', () => {
