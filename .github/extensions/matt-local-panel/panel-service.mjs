@@ -630,7 +630,6 @@ export async function createPanelService({
   const resolvedDataDirectory = resolvePanelDataDirectory({
     dataDirectory,
     env,
-    fallbackDirectory: extensionDirectory,
   });
 
   if (promptConfigDirectory !== undefined) assertNonEmptyDirectory(promptConfigDirectory, 'promptConfigDirectory');

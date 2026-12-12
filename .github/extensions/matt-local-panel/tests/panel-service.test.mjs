@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -362,11 +363,39 @@ test('prompt template version upgrade writes backup into dataDirectory rather th
   assert.equal(await fileExists(path.join(installDir, PROMPT_CONFIGURATION_FILENAME)), false);
 });
 
-test('createPanelServer defaults to ADR 0004 extension directory and forwards custom dataDirectory', async (t) => {
+test('resolvePanelDataDirectory falls back to the .data subdirectory of the extension directory', () => {
+  const expected = path.resolve(extensionDirectory, '.data');
+
+  assert.equal(resolvePanelDataDirectory({ env: {} }), expected);
+  assert.equal(resolvePanelDataDirectory({ env: { [DATA_DIRECTORY_ENV_VAR]: '   ' } }), expected);
+  assert.notEqual(resolvePanelDataDirectory({ env: {} }), path.resolve(extensionDirectory));
+
+  // 显式目录与环境变量依旧优先于 .data 回退
+  assert.equal(resolvePanelDataDirectory({ dataDirectory: 'D:\\explicit', env: {} }), path.resolve('D:\\explicit'));
+  assert.equal(
+    resolvePanelDataDirectory({ dataDirectory: 'D:\\explicit', env: { [DATA_DIRECTORY_ENV_VAR]: 'D:\\from-env' } }),
+    path.resolve('D:\\from-env'),
+  );
+});
+
+test('the panel data directory carries its own git ignore rule', async (t) => {
+  const dataDirectory = path.join(extensionDirectory, '.data');
+  assert.equal((await readFile(path.join(dataDirectory, '.gitignore'), 'utf8')).trim(), '*');
+
+  const probe = path.join(dataDirectory, 'ignore-rule-probe.json');
+  await writeFile(probe, '{}\n', 'utf8');
+  t.after(() => rm(probe, { force: true }));
+
+  const checked = spawnSync('git', ['check-ignore', '-q', '--', probe], { cwd: extensionDirectory });
+  if (checked.error) return; // 无 git 的环境（例如分发出去的安装包）跳过该断言
+  assert.equal(checked.status, 0, `.data 下的状态文件应被目录自带规则忽略：${checked.stderr || ''}`);
+});
+
+test('createPanelServer defaults to the .data subdirectory and forwards custom dataDirectory', async (t) => {
   const defaultPanel = await createPanelServer({ env: {} });
   t.after(() => defaultPanel.close());
   const defaultTemplates = await (await fetch(new URL('/api/prompt-templates', defaultPanel.url))).json();
-  assert.equal(defaultTemplates.filePath, path.resolve(extensionDirectory, PROMPT_CONFIGURATION_FILENAME));
+  assert.equal(defaultTemplates.filePath, path.resolve(extensionDirectory, '.data', PROMPT_CONFIGURATION_FILENAME));
 
   const customDataDir = path.join(await createTempDir(t, 'matt-srv-data-'), 'custom');
   const workspaceRoot = await createSampleWorkspace(t, 'matt-srv-ws-');
