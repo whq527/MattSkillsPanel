@@ -192,6 +192,9 @@ export async function createPanelServer({
       if (url.pathname === '/api/recent-workspaces') {
         return jsonResponse(response, 200, await service.listRecentWorkspaces());
       }
+      if (url.pathname === '/api/preferences') {
+        return jsonResponse(response, 200, await service.getUiPreferences());
+      }
       throw new RequestError(404, '请求资源不存在。');
     }
 
@@ -249,6 +252,10 @@ export async function createPanelServer({
     if (url.pathname === '/api/list-directories') {
       const instanceId = readInstanceIdHeader(request);
       return jsonResponse(response, 200, await service.listDirectories(body.path, instanceId));
+    }
+
+    if (url.pathname === '/api/preferences') {
+      return jsonResponse(response, 200, await service.saveUiPreferences(body));
     }
 
     if (url.pathname === '/api/recent-workspaces/remove') {

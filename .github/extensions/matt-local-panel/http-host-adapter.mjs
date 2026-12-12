@@ -1,7 +1,4 @@
-import {
-  DEFAULT_UI_PREFERENCES,
-  FONT_SIZE_SPECS,
-} from './panel-host.mjs';
+import { DEFAULT_UI_PREFERENCES } from './panel-host.mjs';
 import {
   INSTANCE_HEADER_NAME,
   buildRootUrl,
@@ -10,20 +7,12 @@ import {
   readUrlRootParam,
 } from './tab-instance.mjs';
 
-export const HTTP_PREFERENCE_STORAGE_KEYS = Object.freeze({
-  theme: 'matt-local-panel.theme',
-  baseFontSize: 'matt-local-panel.font-size',
-  cardTitleFontSize: 'matt-local-panel.card-title-font-size',
-  cardLabelFontSize: 'matt-local-panel.card-label-font-size',
-});
-
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
 export function createHttpHostAdapter(options = {}) {
   const fetchFn = options.fetch ?? ((...args) => globalThis.fetch(...args));
-  const hasExplicitStorage = Object.hasOwn(options, 'storage');
   const hasExplicitClipboard = Object.hasOwn(options, 'clipboard');
   const locationObj = Object.hasOwn(options, 'location') ? options.location : globalThis.location;
   const historyObj = Object.hasOwn(options, 'history') ? options.history : globalThis.history;
@@ -38,10 +27,6 @@ export function createHttpHostAdapter(options = {}) {
     recoveryListeners.add(options.onInstanceRecovered);
   }
   let tabRecoveryPromise = null;
-
-  function resolveStorage() {
-    return hasExplicitStorage ? options.storage : globalThis.localStorage;
-  }
 
   function readInitialRoot() {
     return readUrlRootParam(locationObj?.search);
@@ -140,80 +125,19 @@ export function createHttpHostAdapter(options = {}) {
     await clipboard.writeText(text);
   }
 
-  function loadPreferences() {
-    const values = {};
-    const errors = [];
-    let storage;
-    try {
-      storage = resolveStorage();
-    } catch (error) {
-      errors.push(`无法读取界面偏好：${errorMessage(error)}`);
-      return { values, errors };
-    }
-    if (!storage || typeof storage.getItem !== 'function') {
-      errors.push('无法读取界面偏好：浏览器本地存储不可用。');
-      return { values, errors };
-    }
-
-    for (const spec of FONT_SIZE_SPECS) {
-      const storageKey = HTTP_PREFERENCE_STORAGE_KEYS[spec.id];
-      try {
-        values[spec.id] = storage.getItem(storageKey);
-      } catch (error) {
-        values[spec.id] = null;
-        errors.push(`无法读取${spec.label}字号：${errorMessage(error)}`);
-      }
-    }
-
-    try {
-      values.theme = storage.getItem(HTTP_PREFERENCE_STORAGE_KEYS.theme);
-    } catch (error) {
-      values.theme = null;
-      errors.push(`无法读取外观风格：${errorMessage(error)}`);
-    }
-
-    return { values, errors };
+  async function loadPreferences() {
+    return getJson('/api/preferences');
   }
 
-  function savePreferences(patch) {
-    const storage = resolveStorage();
-    if (!storage || typeof storage.setItem !== 'function') {
-      throw new Error('浏览器本地存储不可用。');
+  async function savePreferences(patch) {
+    if (!patch || typeof patch !== 'object') {
+      throw new TypeError('界面偏好必须是对象。');
     }
-    if (!patch || typeof patch !== 'object') return;
-    for (const [key, value] of Object.entries(patch)) {
-      const storageKey = HTTP_PREFERENCE_STORAGE_KEYS[key];
-      if (!storageKey || value === undefined) continue;
-      storage.setItem(storageKey, String(value));
-    }
+    return postJson('/api/preferences', patch);
   }
 
-  function resetPreferences() {
-    const errors = [];
-    let storage;
-    try {
-      storage = resolveStorage();
-    } catch (error) {
-      errors.push(`无法保存默认界面偏好：${errorMessage(error)}`);
-      return { errors };
-    }
-    if (!storage || typeof storage.setItem !== 'function') {
-      errors.push('无法保存默认界面偏好：浏览器本地存储不可用。');
-      return { errors };
-    }
-    try {
-      storage.setItem(HTTP_PREFERENCE_STORAGE_KEYS.theme, DEFAULT_UI_PREFERENCES.theme);
-    } catch (error) {
-      errors.push(`无法保存默认外观风格：${errorMessage(error)}`);
-    }
-    for (const spec of FONT_SIZE_SPECS) {
-      try {
-        storage.setItem(HTTP_PREFERENCE_STORAGE_KEYS[spec.id], String(spec.defaultValue));
-      } catch (error) {
-        errors.push(`无法保存${spec.label}默认字号：${errorMessage(error)}`);
-      }
-    }
-    return { errors };
+  async function resetPreferences() {
+    return postJson('/api/preferences', { ...DEFAULT_UI_PREFERENCES });
   }
 
   function syncUrlRoot(root) {
