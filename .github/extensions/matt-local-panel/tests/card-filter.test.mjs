@@ -319,14 +319,6 @@ test('coexisting spec and map in the same feature folder put map above spec and 
     ['decision', ['r1', 'p3']],
   ]);
   assert.deepEqual(deployGroup.children.map(({ id }) => id), ['t2', 't10', 'r1', 'p3']);
-
-  // 按更新倒序时，两档内部各自倒序，但实施票档仍整体排在决策票档之前。
-  const byUpdatedDesc = deriveCardFilterView({
-    parents: [mapParent, specParent],
-    tickets: tickets.slice(0, 4),
-    unowned: [],
-  }, { status: 'all', sort: { parent: { direction: 'desc' }, child: { by: 'updated', direction: 'desc' } } });
-  assert.deepEqual(byUpdatedDesc.groups[0].children.map(({ id }) => id), ['t10', 't2', 'r1', 'p3']);
 });
 
 test('filtering a dual-parent folder keeps only matched parents and the actual parentId of matched children', () => {

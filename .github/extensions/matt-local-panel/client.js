@@ -1631,33 +1631,10 @@ function syncPreviewVisibility(view) {
 // 定位完成后与 module-preflight.mjs 一起删除。
 window.__mlpDiag = false;
 
-function renderList() {
-  if (window.__mlpDiag) console.debug('[mlp-diag] renderList', { selectedId, status: cardFilters.status, parents: snapshot?.parents?.length, tickets: snapshot?.tickets?.length });
-  const scrollTop = listScrollTop();
-  const pageScrollTop = window.scrollY;
-  objectList.replaceChildren();
-  if (!snapshot) {
-    cardFilterControls.replaceChildren();
-    syncSearchResetButton();
-    updateBodySearchStatus();
-    renderBodySearchResult(null);
-    setListScrollTop(scrollTop);
-    window.scrollTo(0, pageScrollTop);
-    hideBackToParent();
-    return;
-  }
-
-  const view = listView();
-  if (window.__mlpDiag) console.debug('[mlp-diag] renderList view', { status: cardFilters.status, groups: view.groups.map((g) => `${g.key}:(${g.parents.map(({ parent }) => parent.kind).join('+')})[${g.children.length}]`), unowned: view.unowned.length, visibleCount: view.visibleCount });
-  // 预览核对必须在同一轮渲染内、且先于画卡片：清掉选中后画的卡片才不带旧高亮。
-  syncPreviewVisibility(view);
-  // 搜索模式只在命中的卡片上做标记，不改变可见集合：未命中的卡片与改动前逐像素一致。
-  const hitCounts = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
-  const createMarkedCard = (item, child = false) => createCard(item, child, hitCounts[item.id] || 0);
-  renderCardFilterControls(view);
-  for (const [groupIndex, folderGroup] of view.groups.entries()) {
+function appendObjectGroups(container, groups, createMarkedCard, isCollapsed) {
+  for (const [groupIndex, folderGroup] of groups.entries()) {
     const { key, featureName, virtual, parents: groupParents, children, childTiers, totalChildCount } = folderGroup;
-    const collapsed = collapsedParents.has(key);
+    const collapsed = isCollapsed(key);
     const groupLabel = virtual
       ? (featureName ? `${featureName} · 未知父级` : '未知父级')
       : (featureName || groupParents[0]?.parent?.title || '未命名目录');
@@ -1710,8 +1687,35 @@ function renderList() {
       }
       group.appendChild(childList);
     }
-    objectList.appendChild(group);
+    container.appendChild(group);
   }
+}
+
+function renderList() {
+  if (window.__mlpDiag) console.debug('[mlp-diag] renderList', { selectedId, status: cardFilters.status, parents: snapshot?.parents?.length, tickets: snapshot?.tickets?.length });
+  const scrollTop = listScrollTop();
+  const pageScrollTop = window.scrollY;
+  objectList.replaceChildren();
+  if (!snapshot) {
+    cardFilterControls.replaceChildren();
+    syncSearchResetButton();
+    updateBodySearchStatus();
+    renderBodySearchResult(null);
+    setListScrollTop(scrollTop);
+    window.scrollTo(0, pageScrollTop);
+    hideBackToParent();
+    return;
+  }
+
+  const view = listView();
+  if (window.__mlpDiag) console.debug('[mlp-diag] renderList view', { status: cardFilters.status, groups: view.groups.map((g) => `${g.key}:(${g.parents.map(({ parent }) => parent.kind).join('+')})[${g.children.length}]`), unowned: view.unowned.length, visibleCount: view.visibleCount });
+  // 预览核对必须在同一轮渲染内、且先于画卡片：清掉选中后画的卡片才不带旧高亮。
+  syncPreviewVisibility(view);
+  // 搜索模式只在命中的卡片上做标记，不改变可见集合：未命中的卡片与改动前逐像素一致。
+  const hitCounts = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
+  const createMarkedCard = (item, child = false) => createCard(item, child, hitCounts[item.id] || 0);
+  renderCardFilterControls(view);
+  appendObjectGroups(objectList, view.groups, createMarkedCard, (key) => collapsedParents.has(key));
 
   if (view.unowned.length) {
     const section = makeElement('section', 'unowned-section');
