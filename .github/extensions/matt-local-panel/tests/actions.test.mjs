@@ -169,7 +169,7 @@ test('a bug with no recorded Status is diagnosed, not fixed', () => {
 });
 
 test('a bug past triage that is also a wayfinder decision ticket keeps its decision action', () => {
-  assert.equal(buildActionPrompt(ticket({ status: 'open', labels: ['bug'], ticketType: 'grilling' })).actionKind, 'fix');
+  assert.equal(buildActionPrompt(ticket({ status: 'open', labels: ['bug'], ticketType: 'grilling' })).actionKind, 'grill');
 });
 
 test('a bug past triage gets the fix action', () => {
@@ -197,12 +197,21 @@ test('a decision ticket parked at ready-for-human keeps its own action instead o
   assert.equal(grilling.command, '/grilling');
   assert.ok(grilling.text.includes('/domain-modeling'));
 
-  // research / prototype 是 AFK 动作，人工信号优先：它们不该借 ready-for-human 绕过接手。
-  for (const ticketType of ['research', 'prototype']) {
-    assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human', ticketType, labels: [] })).actionKind, 'takeover', ticketType);
-  }
+  // prototype 同 grilling 一样是 HITL 决策票；research 才是 AFK，人工信号优先走接手。
+  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human', ticketType: 'prototype', labels: [] })).actionKind, 'prototype');
+  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human', ticketType: 'research', labels: [] })).actionKind, 'takeover');
   // 没有决策 Type 的票仍按接手处理，这条阶梯的原有语义不变。
   assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human', ticketType: 'task', labels: [] })).actionKind, 'takeover');
+});
+
+test('an explicit task Type is not overridden by a mismatched wayfinder decision label', () => {
+  const result = buildActionPrompt(ticket({
+    status: 'ready-for-agent',
+    ticketType: 'task',
+    labels: ['wayfinder:grilling'],
+  }));
+  assert.equal(result.actionKind, 'implement');
+  assert.equal(result.command, '/implement');
 });
 
 test('a decision ticket in review is not sent to code review', () => {
@@ -233,9 +242,14 @@ test('a task ticket with a real Status but no wayfinder label falls through to t
   assert.equal(buildActionPrompt(ticket({ status: 'needs-triage', ticketType: 'task', labels: [] })).actionKind, 'diagnose');
 });
 
-test('wayfinder:task wins over a ready-for-agent label', () => {
-  const result = buildActionPrompt(ticket({ labels: ['wayfinder:task'] }));
-  assert.equal(result.actionKind, 'execute');
+test('ready-for-agent wins over wayfinder:task for a map-derived implementation ticket', () => {
+  const result = buildActionPrompt(ticket({
+    labels: ['wayfinder:task', 'ready-for-agent'],
+    parentKind: 'map',
+    parentId: 'parent:.scratch/demo/map.md',
+  }));
+  assert.equal(result.actionKind, 'implement');
+  assert.equal(result.command, '/implement');
   assertFullyExpanded(result.text);
 });
 
@@ -766,7 +780,7 @@ test('every object in a real scan resolves to an action or an explained reason',
   }
 });
 
-test('map-only feature Type: task tickets do not fall back to triage and keep execute/implement actions', async (t) => {
+test('map-only feature routes map tasks and ready implementation tasks without triage fallback', async (t) => {
   const root = await createWorkspace(t);
   const feature = path.join(root, '.scratch', 'map-tasks');
   const issues = path.join(feature, 'issues');
@@ -774,11 +788,15 @@ test('map-only feature Type: task tickets do not fall back to triage and keep ex
   await writeFile(path.join(feature, 'map.md'), '# Map Tasks\n\nStatus: open\n\n- Goal\n');
   await writeFile(
     path.join(issues, '01-wf-task.md'),
-    '# 01: WF Task\n\nType: task\nStatus: ready-for-agent\nLabel: wayfinder:task\n\n- Step\n',
+    '# 01: WF Task\n\nType: task\nStatus: open\nLabel: wayfinder:task\n\n- Step\n',
   );
   await writeFile(
-    path.join(issues, '02-regular-task.md'),
-    '# 02: Regular Task\n\nType: task\nStatus: ready-for-agent\n\n- Step\n',
+    path.join(issues, '02-map-derived-task.md'),
+    '# 02: Map-derived Task\n\nType: task\nStatus: ready-for-agent\nLabel: wayfinder:task, enhancement, ready-for-agent\n\n- Step\n',
+  );
+  await writeFile(
+    path.join(issues, '03-regular-task.md'),
+    '# 03: Regular Task\n\nType: task\nStatus: ready-for-agent\n\n- Step\n',
   );
 
   const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
@@ -792,10 +810,13 @@ test('map-only feature Type: task tickets do not fall back to triage and keep ex
 
   assert.equal(snapshot.errors.length, 0);
   const wfTask = snapshot.tickets.find((item) => item.relativePath.endsWith('01-wf-task.md'));
-  const regularTask = snapshot.tickets.find((item) => item.relativePath.endsWith('02-regular-task.md'));
+  const mapDerivedTask = snapshot.tickets.find((item) => item.relativePath.endsWith('02-map-derived-task.md'));
+  const regularTask = snapshot.tickets.find((item) => item.relativePath.endsWith('03-regular-task.md'));
   assert.equal(wfTask.parentKind, 'map');
+  assert.equal(mapDerivedTask.parentKind, 'map');
   assert.equal(regularTask.parentKind, 'map');
   assert.equal(buildActionPrompt(wfTask).actionKind, 'execute');
+  assert.equal(buildActionPrompt(mapDerivedTask).actionKind, 'implement');
   assert.equal(buildActionPrompt(regularTask).actionKind, 'implement');
 
   const triagePrompt = buildActionPrompt(ticket({

@@ -63,12 +63,7 @@ const DECISION_ACTIONS = Object.freeze({
 });
 
 function decisionActionKind(item) {
-  const fromType = DECISION_ACTIONS[normalized(item.ticketType)];
-  if (fromType) return fromType;
-  for (const [type, kind] of Object.entries(DECISION_ACTIONS)) {
-    if (hasLabel(item.labels, `wayfinder:${type}`)) return kind;
-  }
-  return null;
+  return DECISION_ACTIONS[normalized(item.ticketType)] || null;
 }
 
 function ticketActionKind(item) {
@@ -81,16 +76,17 @@ function ticketActionKind(item) {
   // 决策票没有 diff 可评，遇 review 仍走它自己的决策动作，不给 /code-review。
   if (status === 'review') return decision || 'review';
   if (!hasRecordedStatus(item)) return decision || 'diagnose';
-  // ready-for-human 只声明「这一步必须有人参与」，不说明人要去做一件外部的事。
-  // 但只有 grilling 天生 HITL——人参与的方式就是被盘问并拍板，所以它能覆盖这个人工信号；
-  // research / prototype 本身是 AFK 动作，人工信号优先，仍按接手处理。
-  if (status === 'ready-for-human') return decision === 'grill' ? 'grill' : 'takeover';
-  if (normalized(item.category) === 'bug' || hasLabel(item.labels, 'bug')) return 'fix';
+  // grilling 与 prototype 都是 HITL 决策，直接按各自技能执行；
+  // research 与实施任务遇到人工信号则进入接手流程。
+  if (status === 'ready-for-human') return decision === 'grill' || decision === 'prototype' ? decision : 'takeover';
   if (decision) return decision;
-  if (hasLabel(item.labels, 'wayfinder:task')) return 'execute';
+  if (normalized(item.category) === 'bug' || hasLabel(item.labels, 'bug')) return 'fix';
+  // Status 是实施生命周期的真源；地图派生的实施票也可能沿用 wayfinder:task 标签。
+  // 只有未进入 agent-ready 实施态的 task 才按地图决策任务推进。
   if (status === 'ready-for-agent') return 'implement';
+  if (hasLabel(item.labels, 'wayfinder:task')) return 'execute';
   // 兜底不再预设 /wayfinder：状态与标签都没给出可判定线索时，让会话按 ask-matt 路由图
-  // 读完票面再选技能并直接推进。带 wayfinder:task 的探索地图子票仍走上面的 execute。
+  // 读完票面再选技能并直接推进；未进入实施态的 wayfinder:task 探索子票仍走 execute。
   return 'route';
 }
 
