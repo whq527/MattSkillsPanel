@@ -670,6 +670,97 @@ test('HTTP host adapter preference failures surface readable errors instead of f
   await assert.rejects(() => garbage.preferences.load(), /无法识别的响应/);
 });
 
+test('preference coordinator surfaces a rejected async load while keeping defaults applied', async () => {
+  const dom = createFakeDomHooks();
+  const mock = createMockAdapter({
+    preferences: {
+      load: () => Promise.reject(new Error('网络中断')),
+      save: () => {},
+    },
+  });
+  const coordinator = createPreferenceCoordinator(createHostSession(mock.adapter), dom.hooks);
+  const pending = coordinator.restore();
+  assert.ok(pending && typeof pending.then === 'function');
+
+  // 默认值先同步生效，读取失败不得把界面留在「看起来正常」的状态。
+  assert.equal(dom.getSelectedTheme(), DEFAULT_UI_PREFERENCES.theme);
+  assert.equal(dom.fontSizes.baseFontSize, DEFAULT_UI_PREFERENCES.baseFontSize);
+
+  await pending;
+  assert.match(dom.getError(), /无法读取界面偏好：网络中断/);
+  // 报错不应回退已生效的默认值。
+  assert.equal(dom.fontSizes.baseFontSize, DEFAULT_UI_PREFERENCES.baseFontSize);
+  assert.equal(dom.fontSizes.cardTitleFontSize, DEFAULT_UI_PREFERENCES.cardTitleFontSize);
+  assert.equal(dom.getSelectedTheme(), DEFAULT_UI_PREFERENCES.theme);
+});
+
+test('preference coordinator keeps user-edited values on a rejected async load and still reports the error', async () => {
+  let rejectLoad;
+  const dom = createFakeDomHooks();
+  const mock = createMockAdapter({
+    preferences: {
+      load: () => new Promise((_, reject) => { rejectLoad = reject; }),
+      save: () => Promise.resolve(),
+    },
+  });
+  const coordinator = createPreferenceCoordinator(createHostSession(mock.adapter), dom.hooks);
+  const pending = coordinator.restore();
+
+  // 用户在读取返回前改了值：错误仍要报出，但用户刚设置的值不能被默认值覆盖。
+  await coordinator.saveFontSize('cardLabelFontSize', 13);
+  assert.equal(dom.fontSizes.cardLabelFontSize, 13);
+
+  rejectLoad(new Error('连接被拒绝'));
+  await pending;
+  assert.match(dom.getError(), /无法读取界面偏好：连接被拒绝/);
+  assert.equal(dom.fontSizes.cardLabelFontSize, 13, '用户已改动的字段不被失败后的默认值回写');
+  assert.equal(dom.fontSizes.baseFontSize, DEFAULT_UI_PREFERENCES.baseFontSize);
+});
+
+test('previewFontSize updates the DOM and marks the field touched without persisting', async () => {
+  const dom = createFakeDomHooks();
+  const savedPatches = [];
+  let resolveLoad;
+  const mock = createMockAdapter({
+    preferences: {
+      load: () => new Promise((resolve) => { resolveLoad = resolve; }),
+      save: (patch) => { savedPatches.push(patch); },
+      reset: () => ({ errors: [] }),
+    },
+  });
+  const coordinator = createPreferenceCoordinator(createHostSession(mock.adapter), dom.hooks);
+  const pending = coordinator.restore();
+
+  // 拖动过程中的即时反馈：界面立刻变，但一次请求都不发。
+  assert.equal(coordinator.previewFontSize('baseFontSize', 17), 17);
+  assert.equal(dom.fontSizes.baseFontSize, 17);
+  assert.deepEqual(savedPatches, []);
+
+  // 越界输入不改界面，也不算用户改动。
+  assert.equal(coordinator.previewFontSize('baseFontSize', 99), null);
+  assert.equal(dom.fontSizes.baseFontSize, 17);
+
+  // 迟到的异步读取不得覆盖正在拖动的字段。
+  resolveLoad({ baseFontSize: 12, cardTitleFontSize: 18 });
+  await pending;
+  assert.equal(dom.fontSizes.baseFontSize, 17);
+  assert.equal(dom.fontSizes.cardTitleFontSize, 18);
+
+  // 防抖计时结束后才真正落盘，且只发一次。
+  await coordinator.saveFontSize('baseFontSize', 17);
+  assert.deepEqual(savedPatches, [{ baseFontSize: 17 }]);
+});
+
+test('client.js debounces font-size persistence and flushes it on change, pointerup and blur', async () => {
+  const clientSource = await readFile(path.join(extensionDirectory, 'client.js'), 'utf8');
+  assert.match(clientSource, /const FONT_SIZE_SAVE_DEBOUNCE_MS = 200;/, '字号落盘必须有约 200ms 的防抖窗口');
+  assert.match(clientSource, /createDebounce\(FONT_SIZE_SAVE_DEBOUNCE_MS/, '防抖应复用 card-search-debounce 的计时器');
+  for (const eventName of ['change', 'pointerup', 'blur']) {
+    assert.match(clientSource, new RegExp(`'${eventName}'`), `${eventName} 必须立即落盘，保证最后一次取值不丢失`);
+  }
+  assert.match(clientSource, /debounce\.flush\(\)/, '收尾事件应调用 flush 而不是重新排期');
+});
+
 test('client.js core controller contains no direct browser network, storage, clipboard, URL or unload calls', async () => {
   const clientSource = await readFile(path.join(extensionDirectory, 'client.js'), 'utf8');
   assert.doesNotMatch(clientSource, /\bfetch\s*\(/, 'client.js 不得直接调用 fetch');
@@ -680,6 +771,7 @@ test('client.js core controller contains no direct browser network, storage, cli
   assert.doesNotMatch(clientSource, /sendBeacon/, 'client.js 不得直接调用 sendBeacon');
   assert.doesNotMatch(clientSource, /'pagehide'|"pagehide"/, 'client.js 不得直接绑定 pagehide 释放逻辑');
   assert.doesNotMatch(clientSource, /\/api\//, 'client.js 不得硬编码 HTTP /api/ 路径');
+  assert.doesNotMatch(clientSource, /matt-local-panel\.(?:theme|font-size|card-)/, 'client.js 不得残留旧存储键字面量');
 });
 
 test('http-host-adapter.mjs routes theme and font-size preferences through /api/preferences without browser storage', async () => {
@@ -692,4 +784,9 @@ test('http-host-adapter.mjs routes theme and font-size preferences through /api/
   assert.match(adapterSource, /\/api\/preferences/, 'HTTP 适配器必须调用偏好端点');
   assert.match(adapterSource, /getHostTheme/, 'system 主题宿主跟随能力必须保留');
   assert.match(adapterSource, /subscribeHostTheme/, 'system 主题宿主跟随能力必须保留');
+
+  // 字号偏好规格里已无 storageKey：偏好统一走数据目录，旧 localStorage 键名不得复活。
+  const hostSource = await readFile(path.join(extensionDirectory, 'panel-host.mjs'), 'utf8');
+  assert.doesNotMatch(hostSource, /\bstorageKey\b/, 'FONT_SIZE_SPECS 不应再有无人读取的 storageKey 字段');
+  assert.doesNotMatch(hostSource, /matt-local-panel\.(?:theme|font-size|card-)/, 'panel-host.mjs 不得残留旧存储键字面量');
 });

@@ -81,16 +81,14 @@ test('preferences POST rejects invalid patches with the existing Chinese message
   assert.equal(foreign.status, 403);
 });
 
-test('preferences survive a server restart on a different port', async (t) => {
+test('preferences persist across server restarts that share a data directory', async (t) => {
   const dataDirectory = await createDataDir(t);
   const first = await createPanelServer({ dataDirectory });
-  const firstPort = new URL(first.url).port;
   await postPreferences(first, { theme: 'dark', cardTitleFontSize: 16 });
   await first.close();
 
   const second = await createPanelServer({ dataDirectory });
   t.after(() => second.close());
-  assert.notEqual(new URL(second.url).port, firstPort);
   assert.deepEqual(await (await getPreferences(second)).json(), {
     ...DEFAULT_UI_PREFERENCES,
     theme: 'dark',

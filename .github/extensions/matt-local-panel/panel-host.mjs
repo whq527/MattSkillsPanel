@@ -3,7 +3,6 @@ export const THEME_OPTIONS = Object.freeze(['system', 'light', 'dark']);
 export const FONT_SIZE_SPECS = Object.freeze([
   Object.freeze({
     id: 'baseFontSize',
-    storageKey: 'matt-local-panel.font-size',
     property: '--base-font-size',
     defaultValue: 14,
     min: 12,
@@ -12,7 +11,6 @@ export const FONT_SIZE_SPECS = Object.freeze([
   }),
   Object.freeze({
     id: 'cardTitleFontSize',
-    storageKey: 'matt-local-panel.card-title-font-size',
     property: '--card-title-font-size',
     defaultValue: 13,
     min: 11,
@@ -21,7 +19,6 @@ export const FONT_SIZE_SPECS = Object.freeze([
   }),
   Object.freeze({
     id: 'cardLabelFontSize',
-    storageKey: 'matt-local-panel.card-label-font-size',
     property: '--card-label-font-size',
     defaultValue: 10,
     min: 9,
@@ -392,16 +389,32 @@ export function createPreferenceCoordinator(host, domHooks) {
         (resolved) => {
           applyLoadedPreferences(resolved, { respectTouched: true });
         },
+        // 读取失败必须让用户看到：默认值已生效，但静默失败会让人误以为偏好丢失。
         (error) => {
-          if (touchedFields.size === 0) {
-            domHooks.setError(`无法读取界面偏好：${errorMessage(error)}`);
-          }
+          domHooks.setError(`无法读取界面偏好：${errorMessage(error)}`);
         },
       );
     }
 
     applyLoadedPreferences(loaded, { respectTouched: false });
     return null;
+  }
+
+  // 拖动滑块的即时反馈：只更新界面并把字段标记为「用户已改动」，落盘交给调用方防抖后的 saveFontSize，
+  // 这样迟到的异步读取不会覆盖正在拖动的值，也不会为每次 input 触发一次磁盘写。
+  function previewFontSize(specOrId, value) {
+    const spec = findFontSizeSpec(specOrId);
+    if (!spec) return null;
+    let fontSize;
+    try {
+      fontSize = validateFontSizePreference(spec, value);
+    } catch {
+      return null;
+    }
+    domHooks.applyFontSizeValue(spec, fontSize);
+    domHooks.setError('');
+    touchedFields.add(spec.id);
+    return fontSize;
   }
 
   function saveFontSize(specOrId, value) {
@@ -528,6 +541,7 @@ export function createPreferenceCoordinator(host, domHooks) {
 
   return Object.freeze({
     restore,
+    previewFontSize,
     saveFontSize,
     saveTheme,
     reset,
