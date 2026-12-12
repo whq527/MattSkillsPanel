@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { openWorkspaceDirectory } from '../panel-service.mjs';
+import { openWorkspaceDirectory, scanWorkspace } from '../panel-service.mjs';
 import {
   DATA_DIRECTORY_ENV_VAR,
   resolvePanelDataDirectory,
@@ -481,4 +481,90 @@ test('openWorkspaceDirectory normalizes Windows paths and spawns visible detache
     () => openWorkspaceDirectory('   ', { spawnProcess: fakeSpawn, platform: 'win32' }),
     /不能为空/,
   );
+});
+
+test('map-only feature assigns Type: task tickets (with or without wayfinder:task) to map.md without virtual parent', async (t) => {
+  const root = await createTempDir(t, 'matt-map-only-task-');
+  const feature = path.join(root, '.scratch', 'explore-only');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'map.md'), '# Explore Map\n\nStatus: open\n\n## Destination\n\n- Goal A\n');
+  await writeFile(
+    path.join(issues, '01-wayfinder-task.md'),
+    '# 01: Wayfinder Task\n\nType: task\nStatus: done\nLabel: wayfinder:task\n\n## 目标\n\n- Item 1\n',
+  );
+  await writeFile(
+    path.join(issues, '02-plain-task.md'),
+    '# 02: Plain Task\n\nType: task\nStatus: ready-for-agent\n\n## 目标\n\n- Item 2\n',
+  );
+
+  const { result } = await scanWorkspace(root);
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.parents.some((parent) => parent.virtual), false);
+
+  const map = result.parents.find((parent) => parent.kind === 'map');
+  assert.ok(map);
+  assert.equal(map.recognition, '已识别');
+  assert.deepEqual(map.findings, []);
+  assert.deepEqual(map.progress, { done: 1, total: 2, percent: 50 });
+
+  for (const suffix of ['01-wayfinder-task.md', '02-plain-task.md']) {
+    const ticket = result.tickets.find((item) => item.relativePath.endsWith(suffix));
+    assert.ok(ticket, suffix);
+    assert.equal(ticket.parentKind, 'map');
+    assert.equal(ticket.parentId, map.id);
+    assert.equal(ticket.ownershipConfirmed, true);
+    assert.equal(ticket.recognition, '已识别');
+    assert.deepEqual(ticket.findings, []);
+  }
+});
+
+test('dual-parent feature routes wayfinder:task and decision tickets to map.md and plain task to spec.md', async (t) => {
+  const root = await createTempDir(t, 'matt-dual-parent-');
+  const feature = path.join(root, '.scratch', 'dual');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'spec.md'), '# Dual Spec\n\nStatus: open\n\n## Scope\n\n- S1\n');
+  await writeFile(path.join(feature, 'map.md'), '# Dual Map\n\nStatus: open\n\n## Destination\n\n- M1\n');
+  await writeFile(
+    path.join(issues, '01-map-task.md'),
+    '# 01: Map Task\n\nType: task\nStatus: done\nLabel: wayfinder:task, enhancement\n\n- Bullet only\n',
+  );
+  await writeFile(
+    path.join(issues, '02-spec-task.md'),
+    '# 02: Spec Task\n\nType: task\nStatus: ready-for-agent\nLabel: enhancement\n\n- Bullet only\n',
+  );
+  await writeFile(
+    path.join(issues, '03-grill.md'),
+    '# 03: Grill Decision\n\nType: grilling\nStatus: resolved\n\n- Bullet only\n',
+  );
+  await writeFile(
+    path.join(issues, '04-research.md'),
+    '# 04: Research Decision\n\nType: research\nStatus: open\n\n- Bullet only\n',
+  );
+  await writeFile(
+    path.join(issues, '05-prototype.md'),
+    '# 05: Prototype Decision\n\nType: prototype\nStatus: open\n\n- Bullet only\n',
+  );
+
+  const { result } = await scanWorkspace(root);
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.parents.some((parent) => parent.virtual), false);
+
+  const spec = result.parents.find((parent) => parent.kind === 'spec');
+  const map = result.parents.find((parent) => parent.kind === 'map');
+  assert.ok(spec && map);
+  assert.equal(spec.recognition, '已识别');
+  assert.equal(map.recognition, '已识别');
+  assert.deepEqual(spec.progress, { done: 0, total: 1, percent: 0 });
+  assert.deepEqual(map.progress, { done: 2, total: 4, percent: 50 });
+
+  const bySuffix = (suffix) => result.tickets.find((item) => item.relativePath.endsWith(suffix));
+  assert.equal(bySuffix('01-map-task.md').parentKind, 'map');
+  assert.equal(bySuffix('01-map-task.md').recognition, '已识别');
+  assert.equal(bySuffix('02-spec-task.md').parentKind, 'spec');
+  assert.equal(bySuffix('02-spec-task.md').recognition, '已识别');
+  assert.equal(bySuffix('03-grill.md').parentKind, 'map');
+  assert.equal(bySuffix('04-research.md').parentKind, 'map');
+  assert.equal(bySuffix('05-prototype.md').parentKind, 'map');
 });

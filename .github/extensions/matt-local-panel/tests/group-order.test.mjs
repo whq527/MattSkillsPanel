@@ -8,9 +8,13 @@ import {
   DEFAULT_PARENT_SORT,
   cardSortOf,
   childSortOf,
+  isImplementationTicket,
+  latestUpdatedAt,
   orderChildren,
+  orderFolderParents,
   orderGroups,
   parentSortOf,
+  partitionChildrenByTier,
   sortNote,
   updateCardSort,
 } from '../group-order.mjs';
@@ -184,4 +188,50 @@ test('sort options come from one table so the panel cannot drift from the state'
     assert.equal(typeof option.label, 'string');
     assert.ok(option.label.length > 0);
   }
+});
+
+test('folder parents always stack spec above map regardless of input order', () => {
+  const mapParent = parent('parent:map', 'deploy', 900, { kind: 'map', relativePath: '.scratch/deploy/map.md' });
+  const specParent = parent('parent:spec', 'deploy', 100, { kind: 'spec', relativePath: '.scratch/deploy/spec.md' });
+  assert.deepEqual(ids(orderFolderParents([mapParent, specParent])), ['parent:spec', 'parent:map']);
+  assert.deepEqual(ids(orderFolderParents([specParent, mapParent])), ['parent:spec', 'parent:map']);
+});
+
+test('latestUpdatedAt picks the newest numeric timestamp across folder parents and children', () => {
+  assert.equal(latestUpdatedAt([{ updatedAt: null }, { updatedAt: 200 }, { updatedAt: 500 }, { updatedAt: 300 }]), 500);
+  assert.equal(latestUpdatedAt([{ updatedAt: null }, {}]), null);
+});
+
+test('partitionChildrenByTier puts implementation tasks before decision tickets and preserves in-tier sorting', () => {
+  const items = [
+    ticket('r1', '01', 900, 'deploy', { ticketType: 'research' }),
+    ticket('t2', '02', 100, 'deploy', { ticketType: 'task' }),
+    ticket('p3', '03', 300, 'deploy', { ticketType: 'prototype' }),
+    ticket('t10', '10', 500, 'deploy', { ticketType: 'TASK' }),
+    ticket('g4', '04', 400, 'deploy', { ticketType: 'grilling' }),
+  ];
+
+  assert.equal(isImplementationTicket(items[1]), true);
+  assert.equal(isImplementationTicket(items[3]), true);
+  assert.equal(isImplementationTicket(items[0]), false);
+
+  const byNumberAsc = partitionChildrenByTier(items, { by: 'number', direction: 'asc' });
+  assert.deepEqual(byNumberAsc.tiers.map(({ key, label, children }) => [key, label, ids(children)]), [
+    ['implementation', '实施票', ['t2', 't10']],
+    ['decision', '决策票', ['r1', 'p3', 'g4']],
+  ]);
+  assert.deepEqual(ids(byNumberAsc.children), ['t2', 't10', 'r1', 'p3', 'g4']);
+
+  const byNumberDesc = partitionChildrenByTier(items, { by: 'number', direction: 'desc' });
+  assert.deepEqual(ids(byNumberDesc.children), ['t10', 't2', 'g4', 'p3', 'r1']);
+
+  const byUpdatedDesc = partitionChildrenByTier(items, { by: 'updated', direction: 'desc' });
+  assert.deepEqual(ids(byUpdatedDesc.children), ['t10', 't2', 'r1', 'g4', 'p3']);
+
+  const byUpdatedAsc = partitionChildrenByTier(items, { by: 'updated', direction: 'asc' });
+  assert.deepEqual(ids(byUpdatedAsc.children), ['t2', 't10', 'p3', 'g4', 'r1']);
+
+  // 仅存在一档时只返回该档，便于 UI 省略冗余分隔。
+  const onlyTasks = partitionChildrenByTier([items[1], items[3]], { by: 'number', direction: 'asc' });
+  assert.deepEqual(onlyTasks.tiers.map(({ key }) => key), ['implementation']);
 });

@@ -1,6 +1,13 @@
 import { countHeaderHits, hasSearchTerms, splitSearchTerms } from './card-search.mjs';
 import { isCompletedStatus, normalized } from './markdown.mjs';
-import { cardSortOf, orderChildren, orderGroups } from './group-order.mjs';
+import {
+  cardSortOf,
+  latestUpdatedAt,
+  orderChildren,
+  orderFolderParents,
+  orderGroups,
+  partitionChildrenByTier,
+} from './group-order.mjs';
 
 const FILTER_STATUSES = new Set(['unfinished', 'ended', 'all', 'blocked']);
 
@@ -37,15 +44,36 @@ function ticketKey(featureName, ticketNumber) {
   return `${featureName}\u0000${canonicalNumber}`;
 }
 
+function featureNameOf(item) {
+  if (typeof item?.featureName === 'string' && item.featureName.trim()) return item.featureName.trim();
+  const segments = String(item?.relativePath || '').split('/').filter(Boolean);
+  if (segments[0] === '.scratch' && segments[1]) return segments[1];
+  return '';
+}
+
+export function folderGroupKey(parent) {
+  if (!parent) return '';
+  if (parent.virtual || parent.kind === 'virtual-parent') return parent.id;
+  const feature = featureNameOf(parent);
+  return feature ? `feature:${feature}` : parent.id;
+}
+
 /**
  * 列表此刻能看到的卡片 id，按渲染顺序：分组内的父级与其子票，再接归属不明确区。
  * 结果行只该统计这些卡片上的命中，与卡片徽标同源。
  */
 export function viewVisibleIds(view) {
   const ids = [];
-  for (const { parent, showParent, children } of view?.groups || []) {
-    if (showParent) ids.push(parent.id);
-    for (const child of children) ids.push(child.id);
+  for (const group of view?.groups || []) {
+    if (Array.isArray(group.parents)) {
+      for (const entry of group.parents) {
+        const parent = entry?.parent ?? entry;
+        if (parent?.id) ids.push(parent.id);
+      }
+    } else if (group.showParent && group.parent?.id) {
+      ids.push(group.parent.id);
+    }
+    for (const child of group.children || []) ids.push(child.id);
   }
   for (const item of view?.unowned || []) ids.push(item.id);
   return ids;
@@ -57,10 +85,18 @@ export function viewVisibleIds(view) {
  */
 export function renderedCardIds(view, { isCollapsed = () => false } = {}) {
   const ids = [];
-  for (const { parent, showParent, children } of view?.groups || []) {
-    if (showParent) ids.push(parent.id);
-    if (isCollapsed(parent.id)) continue;
-    for (const child of children) ids.push(child.id);
+  for (const group of view?.groups || []) {
+    const collapseKey = group.key ?? group.id ?? group.parent?.id;
+    if (Array.isArray(group.parents)) {
+      for (const entry of group.parents) {
+        const parent = entry?.parent ?? entry;
+        if (parent?.id) ids.push(parent.id);
+      }
+    } else if (group.showParent && group.parent?.id) {
+      ids.push(group.parent.id);
+    }
+    if (collapseKey && isCollapsed(collapseKey)) continue;
+    for (const child of group.children || []) ids.push(child.id);
   }
   for (const item of view?.unowned || []) ids.push(item.id);
   return ids;
@@ -154,15 +190,80 @@ export function deriveCardFilterView(snapshot, filters = {}) {
 
   const ticketsById = new Map(tickets.map((ticket) => [ticket.id, ticket]));
   const sort = cardSortOf(filters.sort);
-  const groups = [];
-  for (const parent of orderGroups(parents, sort.parent)) {
-    const children = orderChildren((parent.childIds || [])
-      .map((id) => ticketsById.get(id))
-      .filter((ticket) => ticket && visibleIds.has(ticket.id)), sort.child);
-    const showParent = visibleIds.has(parent.id);
-    if (!showParent && !children.length) continue;
-    groups.push({ parent, showParent, children });
+
+  // 同目录实存父对象（spec.md / map.md）聚合到同一个文件夹大框；合成「未知父级」保持独立分组。
+  const buckets = new Map();
+  for (const parent of parents) {
+    const virtual = Boolean(parent.virtual || parent.kind === 'virtual-parent');
+    const featureName = featureNameOf(parent);
+    const key = folderGroupKey(parent);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        key,
+        featureName,
+        virtual,
+        parents: [],
+      };
+      buckets.set(key, bucket);
+    }
+    bucket.parents.push(parent);
   }
+
+  const rawGroups = [];
+  for (const bucket of buckets.values()) {
+    const orderedParents = orderFolderParents(bucket.parents);
+    const allChildren = [];
+    const seenChildIds = new Set();
+    for (const parent of orderedParents) {
+      for (const childId of parent.childIds || []) {
+        if (seenChildIds.has(childId)) continue;
+        const ticket = ticketsById.get(childId);
+        if (!ticket) continue;
+        seenChildIds.add(childId);
+        allChildren.push(ticket);
+      }
+    }
+
+    const visibleChildren = allChildren.filter((ticket) => visibleIds.has(ticket.id));
+    const { tiers: childTiers, children } = partitionChildrenByTier(visibleChildren, sort.child);
+
+    // 仅子票命中时，只保留该命中子票实际所属的父卡（parentId）作为上下文，不强制带出同目录未命中的另一张父卡。
+    const contextParentIds = new Set();
+    for (const child of children) {
+      if (child.parentId) {
+        contextParentIds.add(child.parentId);
+      } else {
+        for (const parent of orderedParents) {
+          if ((parent.childIds || []).includes(child.id)) contextParentIds.add(parent.id);
+        }
+      }
+    }
+
+    const shownParents = orderedParents
+      .filter((parent) => visibleIds.has(parent.id) || contextParentIds.has(parent.id))
+      .map((parent) => ({ parent, matched: visibleIds.has(parent.id) }));
+
+    if (!shownParents.length && !children.length) continue;
+
+    const primaryParent = orderedParents[0];
+    rawGroups.push({
+      id: bucket.key,
+      key: bucket.key,
+      featureName: bucket.featureName,
+      virtual: bucket.virtual,
+      relativePath: bucket.virtual
+        ? (primaryParent?.relativePath || '')
+        : (bucket.featureName ? `.scratch/${bucket.featureName}` : (primaryParent?.relativePath || '')),
+      updatedAt: latestUpdatedAt([...orderedParents, ...allChildren]),
+      parents: shownParents,
+      children,
+      childTiers,
+      totalChildCount: allChildren.length,
+    });
+  }
+
+  const groups = orderGroups(rawGroups, sort.parent);
 
   const visibleUnowned = orderChildren(unowned.filter((ticket) => visibleIds.has(ticket.id)), sort.child);
   const typeOptions = new Map();
@@ -181,13 +282,15 @@ export function deriveCardFilterView(snapshot, filters = {}) {
   }
   for (const label of selectedLabels) labelOptions.add(label);
 
+  const visibleCount = groups.reduce((sum, group) => sum + group.parents.length, 0)
+    + tickets.filter((ticket) => visibleIds.has(ticket.id)).length;
+
   return {
     groups,
     unowned: visibleUnowned,
     typeOptions: [...typeOptions].map(([value, label]) => ({ value, label })),
     labelOptions: [...labelOptions].sort((a, b) => a.localeCompare(b)),
-    visibleCount: parents.filter((parent) => visibleIds.has(parent.id)).length
-      + tickets.filter((ticket) => visibleIds.has(ticket.id)).length,
+    visibleCount,
     totalCount: parents.length + tickets.length,
   };
 }

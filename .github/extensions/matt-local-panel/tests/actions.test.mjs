@@ -765,3 +765,46 @@ test('every object in a real scan resolves to an action or an explained reason',
     if (result.text) assertFullyExpanded(result.text);
   }
 });
+
+test('map-only feature Type: task tickets do not fall back to triage and keep execute/implement actions', async (t) => {
+  const root = await createWorkspace(t);
+  const feature = path.join(root, '.scratch', 'map-tasks');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'map.md'), '# Map Tasks\n\nStatus: open\n\n- Goal\n');
+  await writeFile(
+    path.join(issues, '01-wf-task.md'),
+    '# 01: WF Task\n\nType: task\nStatus: ready-for-agent\nLabel: wayfinder:task\n\n- Step\n',
+  );
+  await writeFile(
+    path.join(issues, '02-regular-task.md'),
+    '# 02: Regular Task\n\nType: task\nStatus: ready-for-agent\n\n- Step\n',
+  );
+
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
+  t.after(() => panel.close());
+  const origin = new URL(panel.url).origin;
+  const snapshot = await (await fetch(`${origin}/api/select-root`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ root }),
+  })).json();
+
+  assert.equal(snapshot.errors.length, 0);
+  const wfTask = snapshot.tickets.find((item) => item.relativePath.endsWith('01-wf-task.md'));
+  const regularTask = snapshot.tickets.find((item) => item.relativePath.endsWith('02-regular-task.md'));
+  assert.equal(wfTask.parentKind, 'map');
+  assert.equal(regularTask.parentKind, 'map');
+  assert.equal(buildActionPrompt(wfTask).actionKind, 'execute');
+  assert.equal(buildActionPrompt(regularTask).actionKind, 'implement');
+
+  const triagePrompt = buildActionPrompt(ticket({
+    parentKind: null,
+    ownershipConfirmed: false,
+    ticketType: null,
+    findings: ['缺少可识别的 Type，无法确定归属父对象。'],
+  }));
+  assert.equal(triagePrompt.actionKind, 'triage');
+  assert.doesNotMatch(triagePrompt.text, /归属与 Type 是固定组合/);
+  assert.match(triagePrompt.text, /wayfinder:task/);
+});

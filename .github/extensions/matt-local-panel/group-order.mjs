@@ -86,7 +86,7 @@ function compareFallback(left, right) {
   if (featureDelta) return featureDelta;
   const pathDelta = pathOf(left).localeCompare(pathOf(right), 'zh-Hans-CN');
   if (pathDelta) return pathDelta;
-  return left.id.localeCompare(right.id);
+  return String(left.id ?? left.key ?? '').localeCompare(String(right.id ?? right.key ?? ''));
 }
 
 // 缺值永远垫底（先于方向判定）；两侧都有有效主键值时再按方向比较，并列交由 compareFallback。
@@ -104,6 +104,30 @@ function compareWith(sort, left, right) {
   return compareFallback(left, right);
 }
 
+const PARENT_KIND_RANK = Object.freeze({ spec: 0, map: 1 });
+
+export function orderFolderParents(parents) {
+  return [...parents].sort((left, right) => {
+    const leftRank = PARENT_KIND_RANK[left?.kind] ?? 2;
+    const rightRank = PARENT_KIND_RANK[right?.kind] ?? 2;
+    if (leftRank !== rightRank) return leftRank - rightRank;
+    return compareFallback(left, right);
+  });
+}
+
+export function latestUpdatedAt(items) {
+  let newest = null;
+  for (const item of items || []) {
+    if (!hasTime(item)) continue;
+    if (newest === null || item.updatedAt > newest) newest = item.updatedAt;
+  }
+  return newest;
+}
+
+export function isImplementationTicket(item) {
+  return String(item?.ticketType || '').trim().toLowerCase() === 'task';
+}
+
 export function orderGroups(groups, sort = DEFAULT_PARENT_SORT) {
   const { direction } = parentSortOf(sort?.parent ?? sort);
   return [...groups].sort((left, right) => compareWith({ by: 'updated', direction }, left, right));
@@ -112,4 +136,28 @@ export function orderGroups(groups, sort = DEFAULT_PARENT_SORT) {
 export function orderChildren(children, sort = DEFAULT_CHILD_SORT) {
   const normalized = childSortOf(sort?.child ?? sort);
   return [...children].sort((left, right) => compareWith(normalized, left, right));
+}
+
+// 展开区子票按两档呈现：实施票（Type: task）优先，决策票（research / prototype / grilling 等）其次；
+// 每档内部继续遵循用户当前选择的子票排序规则。
+export function partitionChildrenByTier(children, sort = DEFAULT_CHILD_SORT) {
+  const implementation = [];
+  const decision = [];
+  for (const child of children || []) {
+    if (isImplementationTicket(child)) implementation.push(child);
+    else decision.push(child);
+  }
+  const orderedImplementation = orderChildren(implementation, sort);
+  const orderedDecision = orderChildren(decision, sort);
+  const tiers = [];
+  if (orderedImplementation.length) {
+    tiers.push({ key: 'implementation', label: '实施票', children: orderedImplementation });
+  }
+  if (orderedDecision.length) {
+    tiers.push({ key: 'decision', label: '决策票', children: orderedDecision });
+  }
+  return {
+    tiers,
+    children: [...orderedImplementation, ...orderedDecision],
+  };
 }

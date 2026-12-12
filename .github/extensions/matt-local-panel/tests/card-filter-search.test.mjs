@@ -5,11 +5,21 @@ import { previewRetained } from '../card-search-keyboard.mjs';
 import { countHeaderHits, splitSearchTerms } from '../card-search.mjs';
 
 function spec(id, status, childIds, overrides = {}) {
-  return { id, kind: 'spec', status, title: `${id} title`, typeLabel: '规格', childIds, labels: [], ...overrides };
+  return {
+    id, kind: 'spec', status, title: `${id} title`, typeLabel: '规格', childIds, labels: [],
+    featureName: overrides.featureName ?? 'demo',
+    relativePath: `.scratch/${overrides.featureName ?? 'demo'}/spec.md`,
+    ...overrides,
+  };
 }
 
 function map(id, status, childIds, overrides = {}) {
-  return { id, kind: 'map', status, title: `${id} title`, typeLabel: '探索地图', childIds, labels: [], ...overrides };
+  return {
+    id, kind: 'map', status, title: `${id} title`, typeLabel: '探索地图', childIds, labels: [],
+    featureName: overrides.featureName ?? 'demo',
+    relativePath: `.scratch/${overrides.featureName ?? 'demo'}/map.md`,
+    ...overrides,
+  };
 }
 
 function ticket(id, status, parentId, overrides = {}) {
@@ -29,8 +39,8 @@ function snapshotOf(parents, tickets, unowned) {
 }
 
 const ids = (view) => [
-  ...view.groups.flatMap(({ parent, showParent, children }) => [
-    ...(showParent ? [parent.id] : []),
+  ...view.groups.flatMap(({ parents, children }) => [
+    ...parents.filter(({ matched }) => matched).map(({ parent }) => parent.id),
     ...children.map(({ id }) => id),
   ]),
   ...view.unowned.map(({ id }) => id),
@@ -109,7 +119,9 @@ test('text filtering stacks with status, type and label pills and keeps the tota
     status: 'unfinished', types: ['ticket:task'], labels: ['bug'], text: '检索',
   });
   assert.deepEqual(ids(combined), ['a', 'b']);
-  assert.equal(combined.visibleCount, 2);
+  // spec 作为命中子票 a/b 的上下文父卡保留（matched: false），计入展示卡片总数。
+  assert.deepEqual(combined.groups[0].parents.map(({ parent: p, matched }) => [p.id, matched]), [['spec', false]]);
+  assert.equal(combined.visibleCount, 3);
   assert.equal(combined.totalCount, 4);
 
   const byNumber = deriveCardFilterView(snapshot, { status: 'unfinished', types: ['ticket:task'], text: '3' });
@@ -186,30 +198,33 @@ test('the toolbar search view answers visibility and header hit counts for the c
 
 test('visible ids are the exact cards the list shows, in render order', () => {
   const parent = spec('spec', 'open', ['t1', 't2']);
+  const siblingMap = map('map', 'open', ['r9']);
   const tickets = [
     ticket('t1', 'open', parent.id, { ticketNumber: 1, title: '甲' }),
     ticket('t2', 'open', parent.id, { ticketNumber: 2, title: '乙' }),
+    ticket('r9', 'open', siblingMap.id, { ticketType: 'research', ticketNumber: 9, title: '丁' }),
     ticket('t3', 'open', null, { ticketNumber: 3, title: '丙' }),
   ];
-  const snapshot = snapshotOf([parent], tickets);
-  // 文本筛选真的会藏卡片：命中乙就只剩它；搜索模式的词条不收窄集合。
-  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all', text: '乙' })), ['t2']);
-  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all' })), ['spec', 't1', 't2', 't3']);
-  // 搜索模式的视图与筛选无关，可见集合就是状态与药丸之后的集合。
+  const snapshot = snapshotOf([parent, siblingMap], tickets);
+  // 文本筛选命中乙时，保留乙及其实际所属上下文父卡 spec，不带出同目录未命中的 map。
+  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all', text: '乙' })), ['spec', 't2']);
+  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all' })), ['spec', 'map', 't1', 't2', 'r9', 't3']);
+  // 搜索模式的词条不收窄集合。
   const searched = deriveCardSearchView(snapshot, { status: 'all', text: '乙', mode: 'search' });
-  assert.deepEqual(viewVisibleIds(searched.view), ['spec', 't1', 't2', 't3']);
-  // 父级被筛掉、子票还在时，父级不出现在可见 id 里。
-  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all', text: '1' })), ['t1']);
+  assert.deepEqual(viewVisibleIds(searched.view), ['spec', 'map', 't1', 't2', 'r9', 't3']);
+  // 仅数字命中 t1 时，同样只保留其所属父卡 spec，不带出 map。
+  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all', text: '1' })), ['spec', 't1']);
 });
 
 test('switching status with a selected card keeps every card and exits the preview cleanly', () => {
-  const parent = spec('spec', 'done', ['t1', 't2']);
+  const parent = spec('spec', 'done', ['t1']);
+  const openMap = map('map', 'open', ['t2'], { featureName: 'other' });
   const tickets = [
     ticket('t1', 'done', parent.id, { ticketNumber: 1 }),
-    ticket('t2', 'open', parent.id, { ticketNumber: 2 }),
+    ticket('t2', 'open', openMap.id, { ticketNumber: 2, featureName: 'other' }),
     ticket('t3', 'open', null, { ticketNumber: 3 }),
   ];
-  const snapshot = snapshotOf([parent], tickets);
+  const snapshot = snapshotOf([parent, openMap], tickets);
   const idsFor = (status, isCollapsed) => renderedCardIds(
     deriveCardFilterView(snapshot, { status }),
     { isCollapsed },
@@ -224,7 +239,7 @@ test('switching status with a selected card keeps every card and exits the previ
     assert.equal(previewRetained({ selectedId, visibleIds: after }), false, `${selectedId} 切到未完成后预览退出`);
     // 渲染集合非空，且与「未选中任何卡片时」的同一视图逐项一致：卡片数不变。
     assert.ok(after.length > 0);
-    assert.deepEqual(after, ids(deriveCardFilterView(snapshot, { status: 'unfinished' })));
+    assert.deepEqual(after, viewVisibleIds(deriveCardFilterView(snapshot, { status: 'unfinished' })));
     assert.ok(after.includes('t2') && after.includes('t3'));
   }
 
@@ -233,12 +248,16 @@ test('switching status with a selected card keeps every card and exits the previ
   assert.equal(previewRetained({ selectedId: 't3', visibleIds: idsFor('all', never) }), true);
 });
 
-test('rendered card ids drop children hidden by a collapsed group but not the parent card', () => {
-  const parent = spec('spec', 'open', ['t1']);
-  const snapshot = snapshotOf([parent], [ticket('t1', 'open', parent.id, { ticketNumber: 1 })]);
+test('rendered card ids drop children hidden by a collapsed folder group but keep all parent cards', () => {
+  const specParent = spec('spec', 'open', ['t1']);
+  const mapParent = map('map', 'open', ['r2']);
+  const snapshot = snapshotOf([specParent, mapParent], [
+    ticket('t1', 'open', specParent.id, { ticketNumber: 1 }),
+    ticket('r2', 'open', mapParent.id, { ticketType: 'research', ticketNumber: 2 }),
+  ]);
   const view = deriveCardFilterView(snapshot, { status: 'all' });
-  assert.deepEqual(renderedCardIds(view, { isCollapsed: () => false }), ['spec', 't1']);
-  assert.deepEqual(renderedCardIds(view, { isCollapsed: (id) => id === 'spec' }), ['spec']);
+  assert.deepEqual(renderedCardIds(view, { isCollapsed: () => false }), ['spec', 'map', 't1', 'r2']);
+  assert.deepEqual(renderedCardIds(view, { isCollapsed: (key) => key === 'feature:demo' }), ['spec', 'map']);
   // 结果行统计用的集合不受折叠影响：两套语义互不串用。
-  assert.deepEqual(viewVisibleIds(view), ['spec', 't1']);
+  assert.deepEqual(viewVisibleIds(view), ['spec', 'map', 't1', 'r2']);
 });

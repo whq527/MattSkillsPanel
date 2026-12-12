@@ -19,6 +19,47 @@ export function formatJumpToLastChildLabel(parentTitle) {
   return title ? `跳到末尾子票：${title}` : '跳到末尾子票';
 }
 
+/**
+ * 解析文件夹大框内「回到父票」应定位的具体父卡：
+ * - 若当前已选中该大框内的某张子票，且该子票实际所属的父卡（parentId）在大框内可见，则优先指向那张父卡并标记需要选中；
+ * - 否则回落到大框内首张可见父卡（或分组本身），仅滚动定位不强行改动当前预览选中态。
+ */
+export function resolveGroupParentTarget({
+  groupKey,
+  parents = [],
+  selectedChild = null,
+  fallbackTitle = '',
+} = {}) {
+  const normalizedFallback = typeof fallbackTitle === 'string' ? fallbackTitle.trim() : '';
+  const visibleParents = Array.isArray(parents) ? parents.filter((item) => item && typeof item.id === 'string' && item.id) : [];
+  if (selectedChild && typeof selectedChild.parentId === 'string' && selectedChild.parentId) {
+    const owner = visibleParents.find((item) => item.id === selectedChild.parentId);
+    if (owner) {
+      return {
+        groupKey: groupKey || owner.id,
+        parentId: owner.id,
+        parentTitle: (typeof owner.title === 'string' && owner.title.trim()) || normalizedFallback,
+        shouldSelect: true,
+      };
+    }
+  }
+  const primary = visibleParents[0];
+  if (primary) {
+    return {
+      groupKey: groupKey || primary.id,
+      parentId: primary.id,
+      parentTitle: (typeof primary.title === 'string' && primary.title.trim()) || normalizedFallback,
+      shouldSelect: false,
+    };
+  }
+  return {
+    groupKey: groupKey || '',
+    parentId: groupKey || '',
+    parentTitle: normalizedFallback,
+    shouldSelect: false,
+  };
+}
+
 export function resolveScrollBehavior(prefersReducedMotion) {
   return prefersReducedMotion ? 'auto' : 'smooth';
 }
@@ -105,8 +146,19 @@ export function resolveBackToParentTarget({
 
   for (const group of groups) {
     if (!group || !group.expanded || !(group.childCount > 0)) continue;
-    const { parentId, parentTitle, parentBottom, childListTop, childListBottom, childContentLeft } = group;
-    if (typeof parentId !== 'string' || !parentId) continue;
+    const {
+      groupKey,
+      parentId,
+      parentTitle,
+      groupTitle,
+      shouldSelect = false,
+      parentBottom,
+      childListTop,
+      childListBottom,
+      childContentLeft,
+    } = group;
+    const resolvedGroupKey = typeof groupKey === 'string' && groupKey ? groupKey : parentId;
+    if (typeof resolvedGroupKey !== 'string' || !resolvedGroupKey) continue;
     if (!Number.isFinite(parentBottom) || !Number.isFinite(childListTop) || !Number.isFinite(childListBottom)) {
       continue;
     }
@@ -137,13 +189,16 @@ export function resolveBackToParentTarget({
       : viewportLeft + edgeInset;
     const left = Math.max(viewportLeft + edgeInset, preferredLeft);
     const title = typeof parentTitle === 'string' ? parentTitle.trim() : '';
+    const bottomTitle = typeof groupTitle === 'string' && groupTitle.trim() ? groupTitle.trim() : title;
 
     bestVisibleHeight = visibleHeight;
     best = {
-      parentId,
+      groupKey: resolvedGroupKey,
+      parentId: typeof parentId === 'string' && parentId ? parentId : resolvedGroupKey,
       parentTitle: title,
+      shouldSelect: Boolean(shouldSelect),
       label: formatBackToParentLabel(title),
-      bottomLabel: formatJumpToLastChildLabel(title),
+      bottomLabel: formatJumpToLastChildLabel(bottomTitle),
       showUp,
       showDown,
       top,

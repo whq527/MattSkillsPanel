@@ -34,6 +34,7 @@ import {
   computeBackToParentScrollTop,
   computeJumpToLastChildScrollTop,
   resolveBackToParentTarget,
+  resolveGroupParentTarget,
   resolveScrollBehavior,
 } from './back-to-parent.mjs';
 
@@ -451,15 +452,16 @@ function pickTick(mark, rail) {
 }
 
 // 展开子票左侧「回到父票」浮动按钮：单按钮按当前可视区所处的展开子票范围动态定位与切换目标。
-let activeBackToParentId = null;
+let activeBackToParentTarget = null;
 let backToParentFrame = 0;
 
 function hideBackToParent() {
-  activeBackToParentId = null;
+  activeBackToParentTarget = null;
   if (childNavControls) {
     childNavControls.hidden = true;
     childNavControls.classList.remove('child-nav-controls--fixed');
     delete childNavControls.dataset.parentId;
+    delete childNavControls.dataset.groupKey;
   }
   if (backToParentButton) {
     backToParentButton.hidden = true;
@@ -473,24 +475,47 @@ function hideBackToParent() {
 
 function collectExpandedGroupMetrics() {
   const metrics = [];
-  for (const group of objectList.querySelectorAll('section.object-group[data-parent-id]')) {
+  for (const group of objectList.querySelectorAll('section.object-group[data-group-key]')) {
     const childList = group.querySelector(':scope > .child-list');
-    if (!childList || childList.hidden || !childList.children.length) continue;
-    const parentCard = [...group.children].find((node) => node.classList.contains('object-entry'));
+    if (!childList || childList.hidden) continue;
+    const childEntries = childList.querySelectorAll('.child-entry');
+    if (!childEntries.length) continue;
+    const groupKey = group.dataset.groupKey;
+    const groupTitle = group.dataset.groupTitle || '';
+    const parentStack = group.querySelector(':scope > .object-group-parents');
     const heading = group.querySelector(':scope > .object-group-heading');
-    const anchor = parentCard || heading || group;
+    const anchor = (parentStack && parentStack.children.length ? parentStack : null) || heading || group;
     const groupRect = group.getBoundingClientRect();
     const anchorRect = anchor.getBoundingClientRect();
     const childListRect = childList.getBoundingClientRect();
-    const firstChild = childList.firstElementChild;
+    const firstChild = childEntries[0];
     const childContentLeft = firstChild
       ? firstChild.getBoundingClientRect().left
       : childListRect.left + 11;
+
+    const visibleParents = [...group.querySelectorAll(':scope > .object-group-parents > .object-entry > [data-object-id]')]
+      .map((button) => ({
+        id: button.dataset.objectId,
+        title: button.querySelector('.card-title')?.textContent?.trim() || '',
+      }));
+    const selectedInGroup = selectedId
+      && [...childList.querySelectorAll('.child-entry > [data-object-id]')].some((button) => button.dataset.objectId === selectedId);
+    const selectedChild = selectedInGroup ? findObject(selectedId) : null;
+    const resolved = resolveGroupParentTarget({
+      groupKey,
+      parents: visibleParents,
+      selectedChild,
+      fallbackTitle: groupTitle,
+    });
+
     metrics.push({
-      parentId: group.dataset.parentId,
-      parentTitle: group.dataset.parentTitle || '',
+      groupKey,
+      parentId: resolved.parentId,
+      parentTitle: resolved.parentTitle,
+      groupTitle: groupTitle || resolved.parentTitle,
+      shouldSelect: resolved.shouldSelect,
       expanded: true,
-      childCount: childList.children.length,
+      childCount: childEntries.length,
       groupTop: groupRect.top,
       parentBottom: anchorRect.bottom,
       childListTop: childListRect.top,
@@ -540,7 +565,12 @@ function refreshBackToParent() {
     hideBackToParent();
     return;
   }
-  activeBackToParentId = target.parentId;
+  activeBackToParentTarget = {
+    groupKey: target.groupKey,
+    parentId: target.parentId,
+    shouldSelect: target.shouldSelect,
+  };
+  childNavControls.dataset.groupKey = target.groupKey;
   childNavControls.dataset.parentId = target.parentId;
   childNavControls.classList.toggle('child-nav-controls--fixed', narrow);
   if (narrow) {
@@ -574,17 +604,35 @@ function scheduleBackToParent() {
   });
 }
 
-function scrollBackToParent(event) {
-  if (!activeBackToParentId) return;
-  const group = [...objectList.querySelectorAll('section.object-group[data-parent-id]')]
-    .find((node) => node.dataset.parentId === activeBackToParentId);
+async function scrollBackToParent(event) {
+  if (!activeBackToParentTarget) return;
+  const { groupKey, parentId, shouldSelect } = activeBackToParentTarget;
+  const keyboardTriggered = event?.detail === 0;
+  let needsRender = false;
+  if (collapsedParents.has(groupKey)) {
+    collapsedParents.delete(groupKey);
+    needsRender = true;
+  }
+  if (shouldSelect && parentId && findObject(parentId)) {
+    // 先完成选中与异步读盘重绘，再执行平滑滚动与键盘聚焦，避免 loadPreview 内的 renderList() 中断滚动或卸载焦点节点。
+    await loadPreview(parentId, { enterPreview: false });
+  } else if (needsRender) {
+    renderList();
+  }
+  const group = [...objectList.querySelectorAll('section.object-group[data-group-key]')]
+    .find((node) => node.dataset.groupKey === groupKey);
   if (!group) {
     hideBackToParent();
     return;
   }
+  const parentEntries = [...group.querySelectorAll(':scope > .object-group-parents > .object-entry')];
+  const targetButton = [...group.querySelectorAll(':scope > .object-group-parents > .object-entry > [data-object-id]')]
+    .find((button) => button.dataset.objectId === parentId);
+  const targetEntry = targetButton?.closest('.object-entry') || null;
+  const scrollTargetNode = targetEntry && targetEntry !== parentEntries[0] ? targetEntry : group;
   const prefersReducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
   const behavior = resolveScrollBehavior(prefersReducedMotion);
-  const groupTop = group.getBoundingClientRect().top;
+  const groupTop = scrollTargetNode.getBoundingClientRect().top;
   if (isNarrowCanvas()) {
     const top = computeBackToParentScrollTop({
       currentScrollTop: window.scrollY,
@@ -600,20 +648,24 @@ function scrollBackToParent(event) {
     });
     listScroll.scrollTo({ top, left: 0, behavior });
   }
-  if (event?.detail === 0) {
-    const focusTarget = group.querySelector(':scope > .object-group-heading [data-collapse-parent]')
-      || group.querySelector(':scope > .object-entry [data-object-id]');
+  if (keyboardTriggered) {
+    const focusTarget = targetButton
+      || group.querySelector(':scope > .object-group-heading [data-collapse-parent]')
+      || group.querySelector(':scope > .object-group-parents [data-object-id]');
     focusTarget?.focus({ preventScroll: true });
   }
   scheduleBackToParent();
 }
 
 function scrollToLastChild(event) {
-  if (!activeBackToParentId) return;
-  const group = [...objectList.querySelectorAll('section.object-group[data-parent-id]')]
-    .find((node) => node.dataset.parentId === activeBackToParentId);
+  if (!activeBackToParentTarget) return;
+  const { groupKey } = activeBackToParentTarget;
+  const group = [...objectList.querySelectorAll('section.object-group[data-group-key]')]
+    .find((node) => node.dataset.groupKey === groupKey);
   const childList = group?.querySelector(':scope > .child-list');
-  const lastChild = childList && !childList.hidden ? childList.lastElementChild : null;
+  const lastChild = childList && !childList.hidden
+    ? [...childList.querySelectorAll('.child-entry')].at(-1) || null
+    : null;
   if (!lastChild) {
     hideBackToParent();
     return;
@@ -1596,47 +1648,66 @@ function renderList() {
   }
 
   const view = listView();
-  if (window.__mlpDiag) console.debug('[mlp-diag] renderList view', { status: cardFilters.status, groups: view.groups.map((g) => `${g.parent.id}:${g.showParent}[${g.children.length}]`), unowned: view.unowned.length, visibleCount: view.visibleCount });
+  if (window.__mlpDiag) console.debug('[mlp-diag] renderList view', { status: cardFilters.status, groups: view.groups.map((g) => `${g.key}:(${g.parents.map(({ parent }) => parent.kind).join('+')})[${g.children.length}]`), unowned: view.unowned.length, visibleCount: view.visibleCount });
   // 预览核对必须在同一轮渲染内、且先于画卡片：清掉选中后画的卡片才不带旧高亮。
   syncPreviewVisibility(view);
   // 搜索模式只在命中的卡片上做标记，不改变可见集合：未命中的卡片与改动前逐像素一致。
   const hitCounts = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
   const createMarkedCard = (item, child = false) => createCard(item, child, hitCounts[item.id] || 0);
   renderCardFilterControls(view);
-  for (const [groupIndex, { parent, showParent, children }] of view.groups.entries()) {
-    const collapsed = collapsedParents.has(parent.id);
+  for (const [groupIndex, folderGroup] of view.groups.entries()) {
+    const { key, featureName, virtual, parents: groupParents, children, childTiers, totalChildCount } = folderGroup;
+    const collapsed = collapsedParents.has(key);
+    const groupLabel = virtual
+      ? (featureName ? `${featureName} · 未知父级` : '未知父级')
+      : (featureName || groupParents[0]?.parent?.title || '未命名目录');
     const group = makeElement('section', `object-group${groupIndex % 2 ? ' object-group--alternate' : ''}`);
-    group.dataset.parentId = parent.id;
-    group.dataset.parentTitle = parent.title || '未命名对象';
+    group.dataset.groupKey = key;
+    group.dataset.groupTitle = groupLabel;
+
     const heading = makeElement('div', 'object-group-heading');
-    const headingText = parent.typeLabel || '父对象';
-    heading.appendChild(makeElement('h3', '', showParent
-      ? headingText
-      : `${headingText}：${parent.title || '未命名对象'}`));
-    const childCount = (parent.childIds || []).length;
-    const countLabel = parent.virtual
-      ? `${childCount} 张归属未确定票据`
-      : parent.kind === 'spec' ? `${childCount} 张实施票`
-        : parent.kind === 'map' ? `${childCount} 张决策票` : `${childCount} 张目录内票据`;
+    heading.appendChild(makeElement('h3', '', groupLabel));
+    const countLabel = virtual
+      ? `${totalChildCount} 张归属未确定票据`
+      : `${totalChildCount} 张目录内票据`;
     heading.appendChild(makeElement('p', '', countLabel));
     if (children.length) {
       const collapseButton = makeElement('button', 'collapse-button', collapsed ? '展开子票' : '收起子票');
       collapseButton.type = 'button';
       collapseButton.appendChild(makeIcon(collapsed ? 'chevronRight' : 'chevronDown'));
       collapseButton.setAttribute('aria-expanded', String(!collapsed));
-      collapseButton.setAttribute('aria-controls', `children-${parent.id}`);
-      collapseButton.dataset.collapseParent = parent.id;
+      collapseButton.setAttribute('aria-controls', `children-${key}`);
+      collapseButton.dataset.collapseParent = key;
       heading.appendChild(collapseButton);
     }
     group.appendChild(heading);
-    if (showParent) group.appendChild(createMarkedCard(parent));
+
+    if (groupParents.length) {
+      const parentStack = makeElement('div', 'object-group-parents');
+      for (const { parent, matched } of groupParents) {
+        const parentCard = createMarkedCard(parent);
+        if (!matched) parentCard.classList.add('object-entry--context');
+        parentStack.appendChild(parentCard);
+      }
+      group.appendChild(parentStack);
+    }
 
     if (children.length) {
       const childList = makeElement('div', 'child-list');
-      childList.id = `children-${parent.id}`;
+      childList.id = `children-${key}`;
       childList.hidden = collapsed;
-      childList.setAttribute('aria-label', `${parent.title} 的目录内票据`);
-      for (const child of children) childList.appendChild(createMarkedCard(child, true));
+      childList.setAttribute('aria-label', `${groupLabel} 的目录内票据`);
+      const showTierHeadings = childTiers.length > 1;
+      for (const tier of childTiers) {
+        if (showTierHeadings) {
+          const tierHeading = makeElement('div', 'child-tier-heading');
+          tierHeading.dataset.childTier = tier.key;
+          tierHeading.appendChild(makeElement('span', '', tier.label));
+          tierHeading.appendChild(makeElement('span', 'child-tier-count', String(tier.children.length)));
+          childList.appendChild(tierHeading);
+        }
+        for (const child of tier.children) childList.appendChild(createMarkedCard(child, true));
+      }
       group.appendChild(childList);
     }
     objectList.appendChild(group);
@@ -3527,13 +3598,13 @@ objectList.addEventListener('click', (event) => {
 
   const collapseButton = event.target.closest('[data-collapse-parent]');
   if (collapseButton && objectList.contains(collapseButton)) {
-    const parentId = collapseButton.dataset.collapseParent;
-    if (collapsedParents.has(parentId)) collapsedParents.delete(parentId);
-    else collapsedParents.add(parentId);
+    const groupKey = collapseButton.dataset.collapseParent;
+    if (collapsedParents.has(groupKey)) collapsedParents.delete(groupKey);
+    else collapsedParents.add(groupKey);
     const scrollTop = listScrollTop();
     renderList();
     const focusedButton = [...objectList.querySelectorAll('[data-collapse-parent]')]
-      .find((button) => button.dataset.collapseParent === parentId);
+      .find((button) => button.dataset.collapseParent === groupKey);
     focusedButton?.focus({ preventScroll: true });
     setListScrollTop(scrollTop);
     return;

@@ -88,6 +88,26 @@ export function parentKindForType(ticketType) {
   return TYPE_PARENT_KIND.get(type) ?? 'map';
 }
 
+// `task` 既可归属 `spec.md`，也可归属 `map.md`（仅含单一父级或双父共存且带 `wayfinder:task`）；
+// `research` / `prototype` / `grilling` 只归属 `map.md`。
+export function isParentKindAllowedForType(ticketType, parentKind) {
+  const type = normalized(ticketType);
+  const parent = normalized(parentKind);
+  if (!TICKET_TYPES.has(type) || (parent !== 'spec' && parent !== 'map')) return false;
+  if (type === 'task') return true;
+  return parent === 'map';
+}
+
+function hasLabelInMarkdown(markdown, targetLabel) {
+  const outside = withoutFencedCode(markdown);
+  const visibleLabelValues = visibleValues(outside, 'Labels?');
+  const labels = visibleLabelValues.length
+    ? splitList(visibleLabelValues[0] || '')
+    : splitList(metadataValues(markdown, 'DSH-LABELS')[0] || '');
+  const expected = normalized(targetLabel);
+  return labels.some((label) => normalized(label) === expected);
+}
+
 // 归属定不下来时的原因只取决于显式 Type 有没有解析出问题，这里一次给出，调用方不必再解析一遍。
 export function unownedReasonFor(raw) {
   const markdown = typeof raw === 'string' ? raw : '';
@@ -101,14 +121,21 @@ export function unownedReasonFor(raw) {
 
 // 两阶段解析的共用阶段：只有显式 Type / DSH-ISSUE-KIND / 「父级明确」能给出父对象，状态不参与。
 // 第一阶段只调这个（parentKind 为空），第二阶段才带着已知归属做完整解析。
-// 显式 Type 优先；缺 Type 时只能靠父级：目录里只剩一种容器，或调用方已确认的归属目录。
+// 显式 Type 优先：`research` / `prototype` / `grilling` 固定归 `map`；
+// `task` 在单父目录归该唯一父级，双父目录（或无父级）时带 `wayfinder:task` 归 `map`、其余归 `spec`；
+// 缺显式 Type 或冲突时，单父目录回退到唯一父级，双父目录返回 `fallbackParentKind`。
 export function resolveTicketParentKind({ markdown, kind, availableParentKinds = [], fallbackParentKind = null }) {
   if (kind !== 'ticket') return null;
   const raw = typeof markdown === 'string' ? markdown : '';
   const typeValues = visibleValues(withoutFencedCode(raw), TYPE_FIELD_PATTERN);
   const fieldType = unique(typeValues.map(normalized)).length > 1 ? '' : normalized(typeValues[0] || '');
   const markedType = markerValues(raw)[0] || '';
-  const explicitKind = parentKindForType(fieldType || (TICKET_TYPES.has(markedType) ? markedType : ''));
+  const explicitType = fieldType || (TICKET_TYPES.has(markedType) ? markedType : '');
+  if (explicitType === 'task') {
+    if (availableParentKinds.length === 1) return availableParentKinds[0];
+    return hasLabelInMarkdown(raw, 'wayfinder:task') ? 'map' : 'spec';
+  }
+  const explicitKind = parentKindForType(explicitType);
   if (explicitKind) return explicitKind;
   if (availableParentKinds.length === 1) return availableParentKinds[0];
   return fallbackParentKind;
@@ -459,8 +486,6 @@ export function parseMattMarkdown({
   let typeIssue = null;
   let explicitParentTypeMismatch = false;
   if (kind === 'ticket') {
-    // 反向查固定组合：Type → 应属目录，用于发现「票放错了容器」。
-    const expectedParentKind = parentKindForType(ticketType);
     if (conflictingTypeValues) {
       typeIssue = 'conflict';
     } else if (!ticketType) {
@@ -471,13 +496,13 @@ export function parseMattMarkdown({
       addFinding(`无法识别的 Type 值：${ticketType}。`);
       ticketType = '';
       ticketTypeSource = null;
-    } else if (parentKind && expectedParentKind && parentKind !== expectedParentKind) {
-      // 目录是固定组合的唯一来源：Type 与所在目录对不上，说明票放错了容器。
+    } else if (parentKind && !isParentKindAllowedForType(ticketType, parentKind)) {
+      // `task` 同时合法归属 `spec.md` 与 `map.md`；其余决策票只归属 `map.md`。
       addFinding(`票据 Type 与所在目录（${parentKind}.md）不一致。`, true);
     }
-    explicitParentTypeMismatch = !!expectedParentKind && parentValues.some((value) => {
+    explicitParentTypeMismatch = !!ticketType && parentValues.some((value) => {
       const declaredKind = explicitParentKind(value);
-      return declaredKind && declaredKind !== expectedParentKind;
+      return declaredKind && !isParentKindAllowedForType(ticketType, declaredKind);
     });
     if (explicitParentTypeMismatch) {
       addFinding('显式父级元数据指向的父对象类型与票据 Type 不一致。', true);
@@ -688,7 +713,6 @@ export function parseMattMarkdown({
   }
 
   const description = descriptionFrom(outside);
-  if (!description) addFinding('未找到可显示的简短描述。');
 
   let typeLabel;
   if (kind === 'spec') typeLabel = '规格';

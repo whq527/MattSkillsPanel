@@ -1304,12 +1304,23 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 .object-group--alternate { background: var(--paper-deep); }
 .object-group-heading {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 2px 3px;
 }
-.object-group-heading p { margin: 0; color: var(--muted); font-size: .75rem; }
+.object-group-heading h3 {
+  min-width: 0;
+  margin: 0;
+  font-size: .82rem;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+.object-group-heading p { margin: 0; color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.object-group-parents {
+  display: grid;
+  gap: 6px;
+}
 .collapse-button {
   display: inline-flex;
   flex: none;
@@ -1490,6 +1501,27 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   padding-left: 9px;
   border-left: 2px solid var(--line);
 }
+.child-tier-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 2px 4px;
+  color: var(--muted);
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+.child-tier-heading:first-child { margin-top: 0; }
+.child-tier-count {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: .68rem;
+  font-variant-numeric: tabular-nums;
+}
 .child-nav-controls {
   position: absolute;
   z-index: 4;
@@ -1548,6 +1580,9 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: var(--paper-inset), var(--hard-shadow-sm);
+}
+.object-entry--context {
+  border-style: dashed;
 }
 .object-card { border: 0; border-radius: 0; }
 .object-entry .findings {

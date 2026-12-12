@@ -1399,3 +1399,86 @@ test('issue_create rejects body content that introduces format conflicts without
   assert.ok(specResult.data.findings.some((finding) => /Status/.test(finding)));
   assert.deepEqual(await fileNames(path.join(root, '.scratch', 'conflict-create')), ['issues']);
 });
+
+test('issue_create defaults spec/map to open, keeps ticket at needs-triage, adds blank line before body, and surfaces findings', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+
+  const spec = await call(tools, 'create', {
+    feature: 'defaults-check',
+    kind: 'spec',
+    title: 'Default Open Spec',
+    body: '## Scope\n\n- Item A\n',
+  }, root);
+  const map = await call(tools, 'create', {
+    feature: 'defaults-check',
+    kind: 'map',
+    title: 'Default Open Map',
+    body: '## Destination\n\n- Goal B\n',
+  }, root);
+  const task = await call(tools, 'create', {
+    feature: 'defaults-check',
+    kind: 'ticket',
+    ticketType: 'task',
+    title: 'Default Triage Task',
+    body: '## Steps\n\n- Step 1\n',
+  }, root);
+
+  assert.equal(spec.status, 'saved');
+  assert.equal(map.status, 'saved');
+  assert.equal(task.status, 'saved');
+  assert.equal(spec.data.findings, undefined);
+  assert.equal(map.data.findings, undefined);
+  assert.equal(task.data.findings, undefined);
+
+  const specDoc = await call(tools, 'get', { feature: 'defaults-check', kind: 'spec' }, root);
+  const mapDoc = await call(tools, 'get', { feature: 'defaults-check', kind: 'map' }, root);
+  const taskDoc = await call(tools, 'get', { feature: 'defaults-check', kind: 'ticket', number: 1 }, root);
+
+  assert.equal(specDoc.data.status, 'open');
+  assert.equal(mapDoc.data.status, 'open');
+  assert.equal(taskDoc.data.status, 'needs-triage');
+  assert.equal(specDoc.data.recognition, '已识别');
+  assert.equal(mapDoc.data.recognition, '已识别');
+  assert.equal(taskDoc.data.recognition, '已识别');
+  assert.deepEqual(specDoc.data.findings, []);
+  assert.deepEqual(mapDoc.data.findings, []);
+  assert.deepEqual(taskDoc.data.findings, []);
+
+  for (const doc of [specDoc, mapDoc, taskDoc]) {
+    assert.match(doc.data.markdown, /Updated: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\r\n\r\n## /);
+  }
+
+  // Creating a ticket in a feature with no parent file succeeds but surfaces ownership findings in receipt.
+  const orphan = await call(tools, 'create', {
+    feature: 'no-parent-yet',
+    kind: 'ticket',
+    ticketType: 'task',
+    title: 'Orphan Task',
+    body: '## Notes\n\n- Pending parent\n',
+  }, root);
+  assert.equal(orphan.status, 'saved');
+  assert.ok(Array.isArray(orphan.data.findings) && orphan.data.findings.length > 0);
+  assert.ok(orphan.data.findings.some((finding) => /目录缺少 spec\.md/.test(finding)));
+
+  // Creating a Type: task ticket under a map-only feature confirms ownership with zero findings.
+  const mapOnly = await call(tools, 'create', {
+    feature: 'map-only-tools',
+    kind: 'map',
+    title: 'Map Only',
+    body: '## Destination\n\n- Explore\n',
+  }, root);
+  assert.equal(mapOnly.status, 'saved');
+  const mapTask = await call(tools, 'create', {
+    feature: 'map-only-tools',
+    kind: 'ticket',
+    ticketType: 'task',
+    title: 'Task Under Map',
+    body: '## Steps\n\n- Do thing\n',
+  }, root);
+  assert.equal(mapTask.status, 'saved');
+  assert.equal(mapTask.data.findings, undefined);
+  const mapTaskDoc = await call(tools, 'get', { feature: 'map-only-tools', kind: 'ticket', number: 1 }, root);
+  assert.equal(mapTaskDoc.data.ownershipConfirmed, true);
+  assert.equal(mapTaskDoc.data.recognition, '已识别');
+});

@@ -1720,7 +1720,7 @@ test('feature directories need no number prefix and card groups follow the newes
 
   const panel = await createPanel(t);
   const snapshot = await (await selectRoot(panel, root)).json();
-  const groups = deriveCardFilterView(snapshot, {}).groups.map(({ parent: item }) => item.featureName);
+  const groups = deriveCardFilterView(snapshot, {}).groups.map(({ featureName }) => featureName);
   // 名字顺序与时间顺序相反：按名字会把 2- 排前，结果应当按票面更新时间倒序。
   assert.deepEqual(groups, ['zeta-recent', '2-older-work']);
 });

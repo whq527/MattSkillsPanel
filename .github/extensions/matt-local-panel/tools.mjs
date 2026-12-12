@@ -252,7 +252,10 @@ function createMarkdown({ kind, number, title, ticketType, status, labels = [], 
   lines.push(`Updated: ${updated}`);
   lines.push('');
   let markdown = lines.join('\r\n');
-  if (typeof body === 'string' && body.length) markdown += normalizedNewlines(body, '\r\n');
+  if (typeof body === 'string' && body.length) {
+    const normalizedBody = normalizedNewlines(body, '\r\n');
+    markdown += normalizedBody.startsWith('\r\n') ? normalizedBody : `\r\n${normalizedBody}`;
+  }
   if (!markdown.endsWith('\r\n')) markdown += '\r\n';
   return markdown;
 }
@@ -524,7 +527,7 @@ async function createIssue(root, args, now = () => new Date()) {
     if (!TICKET_TYPES.has(args.ticketType)) throw new Error('kind 为 ticket 时必须提供有效的 ticketType。');
     ticketType = args.ticketType;
   } else if (args.ticketType !== undefined) throw new Error('spec 和 map 不能提供 ticketType。');
-  const defaultStatus = 'needs-triage';
+  const defaultStatus = kind === 'ticket' ? 'needs-triage' : 'open';
   const status = checkedStatus(args.status, kind, ticketType, defaultStatus);
   const labels = checkedLabels(args.labels);
   const blockedBy = checkedBlockedBy(args.blockedBy, kind, ticketType);
@@ -572,6 +575,7 @@ async function createIssue(root, args, now = () => new Date()) {
       }
       return receipt('saved', message, {
         number: number === null ? null : Number(number), relativePath, reused: true, digest: actualDigest, updatedAt: reparsed.fieldUpdatedAt,
+        ...(reparsed.findings.length ? { findings: reparsed.findings } : {}),
       });
     };
     if (kind !== 'ticket') {
@@ -600,7 +604,11 @@ async function createIssue(root, args, now = () => new Date()) {
       if (writeFailure) return writeFailure;
       const written = readDocument(await readSafeBuffer(root, relativePath));
       if (written.text !== markdown || written.bom) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, expectedDigest: digest(markdown), actualDigest: digest(written.text) });
-      return receipt('saved', `${kind === 'spec' ? '规格' : '探索地图'}已创建。`, { number: null, relativePath, reused: false, digest: digest(written.text) });
+      const reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: written.text });
+      return receipt('saved', `${kind === 'spec' ? '规格' : '探索地图'}已创建。`, {
+        number: null, relativePath, reused: false, digest: digest(written.text),
+        ...(reparsed.findings.length ? { findings: reparsed.findings } : {}),
+      });
     }
 
     const entries = await fs.readdir(realDirectory, { withFileTypes: true });
@@ -640,7 +648,14 @@ async function createIssue(root, args, now = () => new Date()) {
     if (writeFailure) return writeFailure;
     const written = readDocument(await readSafeBuffer(root, relativePath));
     if (written.text !== markdown || written.bom) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, expectedDigest: digest(markdown), actualDigest: digest(written.text) });
-    return receipt('saved', '票据已创建。', { number: allocated, relativePath, reused: false, digest: digest(written.text) });
+    const reparsed = await parseRecord(root, {
+      feature, kind: 'ticket', relativePath, markdown: written.text, number, entries: [...entries, { name: fileName }],
+      parentKindHint: parentKindForType(ticketType),
+    });
+    return receipt('saved', '票据已创建。', {
+      number: allocated, relativePath, reused: false, digest: digest(written.text),
+      ...(reparsed.findings.length ? { findings: reparsed.findings } : {}),
+    });
   });
 }
 async function getIssue(root, args) {

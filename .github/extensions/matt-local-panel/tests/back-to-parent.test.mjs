@@ -10,6 +10,7 @@ import {
   formatBackToParentLabel,
   formatJumpToLastChildLabel,
   resolveBackToParentTarget,
+  resolveGroupParentTarget,
   resolveScrollBehavior,
 } from '../back-to-parent.mjs';
 
@@ -380,4 +381,67 @@ test('computes target scrollTop for back-to-parent and jump-to-last-child across
 
   assert.equal(resolveScrollBehavior(false), 'smooth');
   assert.equal(resolveScrollBehavior(true), 'auto');
+});
+
+test('resolves actual parentId in dual-parent folder groups when a child ticket is selected', () => {
+  const parents = [
+    { id: 'parent:.scratch/deploy/spec.md', title: '部署规格' },
+    { id: 'parent:.scratch/deploy/map.md', title: '部署探索地图' },
+  ];
+
+  // 选中归属 map 的子票时，目标应精确指向 map 父卡并标记选中。
+  assert.deepEqual(
+    resolveGroupParentTarget({
+      groupKey: 'feature:deploy',
+      parents,
+      selectedChild: { id: 'ticket:r1', parentId: 'parent:.scratch/deploy/map.md' },
+      fallbackTitle: 'deploy',
+    }),
+    {
+      groupKey: 'feature:deploy',
+      parentId: 'parent:.scratch/deploy/map.md',
+      parentTitle: '部署探索地图',
+      shouldSelect: true,
+    },
+  );
+
+  // 未选中该大框子票时，回落到大框首张可见父卡（spec），不强行选中。
+  assert.deepEqual(
+    resolveGroupParentTarget({
+      groupKey: 'feature:deploy',
+      parents,
+      selectedChild: null,
+      fallbackTitle: 'deploy',
+    }),
+    {
+      groupKey: 'feature:deploy',
+      parentId: 'parent:.scratch/deploy/spec.md',
+      parentTitle: '部署规格',
+      shouldSelect: false,
+    },
+  );
+
+  const navTarget = resolveBackToParentTarget({
+    viewport: VIEWPORT,
+    groups: [{
+      groupKey: 'feature:deploy',
+      parentId: 'parent:.scratch/deploy/map.md',
+      parentTitle: '部署探索地图',
+      groupTitle: 'deploy',
+      shouldSelect: true,
+      expanded: true,
+      childCount: 8,
+      groupTop: -400,
+      parentBottom: -120,
+      childListTop: -112,
+      childListBottom: 950,
+      childContentLeft: 72,
+    }],
+  });
+  assert.ok(navTarget);
+  assert.equal(navTarget.groupKey, 'feature:deploy');
+  assert.equal(navTarget.parentId, 'parent:.scratch/deploy/map.md');
+  assert.equal(navTarget.shouldSelect, true);
+  assert.equal(navTarget.label, '回到父票：部署探索地图');
+  assert.equal(navTarget.bottomLabel, '跳到末尾子票：deploy');
 });

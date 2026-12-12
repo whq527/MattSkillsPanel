@@ -1,22 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deriveCardFilterView } from '../card-filter.mjs';
+import { deriveCardFilterView, folderGroupKey } from '../card-filter.mjs';
 
 function parent(id, kind, status, childIds, labels = [], overrides = {}) {
-  const featureName = id;
+  const featureName = overrides.featureName ?? id;
   return {
     id,
     kind,
     status,
     title: `${id} title`,
-    typeLabel: kind,
+    typeLabel: kind === 'spec' ? '规格' : kind === 'map' ? '探索地图' : kind,
     childIds,
     labels,
     featureName,
-    relativePath: `.scratch/${featureName}/spec.md`,
+    relativePath: `.scratch/${featureName}/${kind === 'map' ? 'map' : 'spec'}.md`,
     updatedAt: 1,
     ...overrides,
   };
+}
+
+function groupSummary(view) {
+  return view.groups.map((group) => ({
+    key: group.key,
+    featureName: group.featureName,
+    parents: group.parents.map(({ parent: item, matched }) => ({ id: item.id, matched })),
+    childIds: group.children.map(({ id }) => id),
+  }));
 }
 
 function ticket(id, ticketType, status, parentId = null, labels = [], overrides = {}) {
@@ -50,7 +59,7 @@ test('groups and children follow independent parent and child sorts inside a fil
 
   // 默认：父票按更新倒序，组内子票与归属不明确区按编号正序。
   const plain = deriveCardFilterView(snapshot, { status: 'all' });
-  assert.deepEqual(plain.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
+  assert.deepEqual(plain.groups.map(({ featureName, children }) => [featureName, children.map(({ id }) => id)]), [
     ['alpha', ['t3']],
     ['zeta', ['t2', 't10']],
   ]);
@@ -61,7 +70,7 @@ test('groups and children follow independent parent and child sorts inside a fil
     status: 'all',
     sort: { parent: { direction: 'asc' }, child: { by: 'number', direction: 'asc' } },
   });
-  assert.deepEqual(parentAsc.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
+  assert.deepEqual(parentAsc.groups.map(({ featureName, children }) => [featureName, children.map(({ id }) => id)]), [
     ['zeta', ['t2', 't10']],
     ['alpha', ['t3']],
   ]);
@@ -79,7 +88,7 @@ test('groups and children follow independent parent and child sorts inside a fil
       status: 'all',
       sort: { parent: { direction: 'desc' }, child: childSort },
     });
-    assert.deepEqual(view.groups.map(({ parent: item }) => item.id), ['alpha', 'zeta']);
+    assert.deepEqual(view.groups.map(({ featureName }) => featureName), ['alpha', 'zeta']);
     assert.deepEqual(view.groups[1].children.map(({ id }) => id), expectedZetaChildren);
     assert.deepEqual(view.unowned.map(({ id }) => id), expectedUnowned);
     assert.equal(view.visibleCount, plain.visibleCount);
@@ -100,13 +109,13 @@ test('an unrecognized sort falls back to parent newest-first and child ascending
     status: 'all',
     sort: { parent: { by: 'number', direction: 'nope' }, child: { by: 'nope', direction: 'nope' } },
   });
-  assert.deepEqual(view.groups.map(({ parent: item, children }) => [item.id, children.map(({ id }) => id)]), [
+  assert.deepEqual(view.groups.map(({ featureName, children }) => [featureName, children.map(({ id }) => id)]), [
     ['beta', ['t3']],
     ['alpha', ['t1', 't2']],
   ]);
 });
 
-test('unfinished view filters terminal cards by type and keeps unknown states and matching child groups', () => {
+test('unfinished view filters terminal cards by type and keeps context parent for matching children', () => {
   const spec = parent('spec', 'spec', 'open', ['task-done', 'task-open']);
   const map = parent('map', 'map', 'closed', ['decision-done', 'decision-open']);
   const tickets = [
@@ -124,16 +133,12 @@ test('unfinished view filters terminal cards by type and keeps unknown states an
     unowned: tickets.slice(-2),
   });
 
-  assert.deepEqual(view.groups.map(({ parent: item, showParent, children }) => ({
-    id: item.id,
-    showParent,
-    childIds: children.map(({ id }) => id),
-  })), [
-    { id: 'map', showParent: false, childIds: ['decision-open'] },
-    { id: 'spec', showParent: true, childIds: ['task-open'] },
+  assert.deepEqual(groupSummary(view), [
+    { key: 'feature:map', featureName: 'map', parents: [{ id: 'map', matched: false }], childIds: ['decision-open'] },
+    { key: 'feature:spec', featureName: 'spec', parents: [{ id: 'spec', matched: true }], childIds: ['task-open'] },
   ]);
   assert.deepEqual(view.unowned.map(({ id }) => id), ['unknown']);
-  assert.equal(view.visibleCount, 4);
+  assert.equal(view.visibleCount, 5);
   assert.equal(view.totalCount, 8);
 });
 
@@ -157,25 +162,19 @@ test('ended view keeps every terminal status and leaves non-terminal tickets unf
   };
 
   const ended = deriveCardFilterView(snapshot, { status: 'ended' });
-  assert.deepEqual(ended.groups.map(({ parent: item, showParent, children }) => ({
-    id: item.id,
-    showParent,
-    childIds: children.map(({ id }) => id),
-  })), [
-    { id: 'map', showParent: true, childIds: ['decision-resolved', 'decision-wontfix'] },
-    { id: 'map-done', showParent: true, childIds: [] },
-    { id: 'spec', showParent: false, childIds: ['task-done'] },
-    { id: 'spec-closed', showParent: true, childIds: [] },
+  assert.deepEqual(groupSummary(ended), [
+    { key: 'feature:map', featureName: 'map', parents: [{ id: 'map', matched: true }], childIds: ['decision-resolved', 'decision-wontfix'] },
+    { key: 'feature:map-done', featureName: 'map-done', parents: [{ id: 'map-done', matched: true }], childIds: [] },
+    { key: 'feature:spec', featureName: 'spec', parents: [{ id: 'spec', matched: false }], childIds: ['task-done'] },
+    { key: 'feature:spec-closed', featureName: 'spec-closed', parents: [{ id: 'spec-closed', matched: true }], childIds: [] },
   ]);
   assert.deepEqual(ended.unowned, []);
-  assert.equal(ended.visibleCount, 6);
+  assert.equal(ended.visibleCount, 7);
 
   const unfinished = deriveCardFilterView(snapshot, { status: 'unfinished' });
-  assert.deepEqual(unfinished.groups.map(({ parent: item, showParent, children }) => ({
-    id: item.id,
-    showParent,
-    childIds: children.map(({ id }) => id),
-  })), [{ id: 'spec', showParent: true, childIds: ['task-open'] }]);
+  assert.deepEqual(groupSummary(unfinished), [
+    { key: 'feature:spec', featureName: 'spec', parents: [{ id: 'spec', matched: true }], childIds: ['task-open'] },
+  ]);
   assert.deepEqual(unfinished.unowned.map(({ id }) => id), ['unknown']);
 
   const all = deriveCardFilterView(snapshot, { status: 'all' });
@@ -210,12 +209,8 @@ test('type and label facets OR within each group and AND across groups', () => {
     labels: ['enhancement', 'bug'],
   });
 
-  assert.deepEqual(view.groups.map(({ parent: item, showParent, children }) => ({
-    id: item.id,
-    showParent,
-    childIds: children.map(({ id }) => id),
-  })), [
-    { id: 'spec', showParent: true, childIds: ['task'] },
+  assert.deepEqual(groupSummary(view), [
+    { key: 'feature:spec', featureName: 'spec', parents: [{ id: 'spec', matched: true }], childIds: ['task'] },
   ]);
   assert.deepEqual(view.unowned, []);
   assert.equal(view.visibleCount, 2);
@@ -226,7 +221,7 @@ test('type and label facets OR within each group and AND across groups', () => {
   assert.deepEqual(new Set(view.labelOptions), new Set(['bug', 'enhancement']));
 });
 
-test('blocked view includes only matching blocked tickets and their direct unfinished blockers', () => {
+test('blocked view includes only matching blocked tickets and their direct unfinished blockers with implementation tier first', () => {
   const spec = parent('spec', 'spec', 'open', ['target', 'blocker', 'completed', 'transitive', 'claimed']);
   const target = ticket('target', 'task', 'in-progress', spec.id, ['bug'], {
     featureName: 'demo',
@@ -268,14 +263,100 @@ test('blocked view includes only matching blocked tickets and their direct unfin
     labels: ['bug'],
   });
 
-  // 默认「更新 · 倒序」；这几张票的 updatedAt 相同，于是按子票兜底顺序：先比数值票号再比路径。
-  assert.deepEqual(view.groups.map(({ parent: item, showParent, children }) => ({
-    id: item.id,
-    showParent,
-    childIds: children.map(({ id }) => id),
-  })), [
-    { id: 'spec', showParent: false, childIds: ['blocker', 'target'] },
+  // 实施票（target: task）优先于决策票（blocker: research），且 spec 作为命中子票的上下文父卡保留。
+  assert.deepEqual(groupSummary(view), [
+    { key: 'feature:spec', featureName: 'spec', parents: [{ id: 'spec', matched: false }], childIds: ['target', 'blocker'] },
   ]);
   assert.deepEqual(view.unowned, []);
-  assert.equal(view.visibleCount, 2);
+  assert.equal(view.visibleCount, 3);
+});
+
+test('coexisting spec and map in the same feature folder merge into one box with spec above map and tasks before decisions', () => {
+  const mapParent = parent('parent:.scratch/deploy/map.md', 'map', 'open', ['r1', 'p3'], [], {
+    featureName: 'deploy',
+    updatedAt: 200,
+  });
+  const specParent = parent('parent:.scratch/deploy/spec.md', 'spec', 'open', ['t2', 't10'], [], {
+    featureName: 'deploy',
+    updatedAt: 100,
+  });
+  const virtualParent = parent('virtual:deploy', 'virtual-parent', '不适用', ['u4'], [], {
+    featureName: 'deploy',
+    virtual: true,
+    relativePath: '.scratch/deploy',
+    updatedAt: 50,
+  });
+  const otherSpec = parent('parent:.scratch/other/spec.md', 'spec', 'open', [], [], {
+    featureName: 'other',
+    updatedAt: 400,
+  });
+  const tickets = [
+    ticket('r1', 'research', 'open', mapParent.id, [], { featureName: 'deploy', ticketNumber: '01', updatedAt: 600 }),
+    ticket('t2', 'task', 'open', specParent.id, [], { featureName: 'deploy', ticketNumber: '02', updatedAt: 150 }),
+    ticket('p3', 'prototype', 'open', mapParent.id, [], { featureName: 'deploy', ticketNumber: '03', updatedAt: 300 }),
+    ticket('t10', 'task', 'open', specParent.id, [], { featureName: 'deploy', ticketNumber: '10', updatedAt: 250 }),
+    ticket('u4', 'research', 'open', virtualParent.id, [], { featureName: 'deploy', ticketNumber: '04', updatedAt: 50 }),
+  ];
+
+  const view = deriveCardFilterView({
+    parents: [mapParent, specParent, virtualParent, otherSpec],
+    tickets,
+    unowned: [],
+  }, { status: 'all' });
+
+  assert.equal(folderGroupKey(specParent), 'feature:deploy');
+  assert.equal(folderGroupKey(mapParent), 'feature:deploy');
+  assert.equal(folderGroupKey(virtualParent), 'virtual:deploy');
+
+  // deploy 大框最大 updatedAt 来自 r1 (600)，排在 other (400) 与独立虚拟父级 (50) 之前。
+  assert.deepEqual(view.groups.map((g) => g.key), ['feature:deploy', 'feature:other', 'virtual:deploy']);
+
+  const deployGroup = view.groups[0];
+  assert.equal(deployGroup.updatedAt, 600);
+  assert.deepEqual(deployGroup.parents.map(({ parent: p }) => p.kind), ['spec', 'map']);
+  assert.deepEqual(deployGroup.childTiers.map(({ key, children }) => [key, children.map(({ id }) => id)]), [
+    ['implementation', ['t2', 't10']],
+    ['decision', ['r1', 'p3']],
+  ]);
+  assert.deepEqual(deployGroup.children.map(({ id }) => id), ['t2', 't10', 'r1', 'p3']);
+
+  // 按更新倒序时，两档内部各自倒序，但实施票档仍整体排在决策票档之前。
+  const byUpdatedDesc = deriveCardFilterView({
+    parents: [mapParent, specParent],
+    tickets: tickets.slice(0, 4),
+    unowned: [],
+  }, { status: 'all', sort: { parent: { direction: 'desc' }, child: { by: 'updated', direction: 'desc' } } });
+  assert.deepEqual(byUpdatedDesc.groups[0].children.map(({ id }) => id), ['t10', 't2', 'r1', 'p3']);
+});
+
+test('filtering a dual-parent folder keeps only matched parents and the actual parentId of matched children', () => {
+  const specParent = parent('parent:.scratch/deploy/spec.md', 'spec', 'open', ['t1'], ['spec-only'], {
+    featureName: 'deploy',
+    title: '部署规格',
+  });
+  const mapParent = parent('parent:.scratch/deploy/map.md', 'map', 'open', ['r2'], ['map-only'], {
+    featureName: 'deploy',
+    title: '部署探索地图',
+  });
+  const t1 = ticket('t1', 'task', 'open', specParent.id, ['impl'], { featureName: 'deploy', ticketNumber: '01', title: '实施任务' });
+  const r2 = ticket('r2', 'research', 'open', mapParent.id, ['explore'], { featureName: 'deploy', ticketNumber: '02', title: '技术调研' });
+  const snapshot = { parents: [specParent, mapParent], tickets: [t1, r2], unowned: [] };
+
+  // 仅命中 spec 下的实施票 -> 只保留 spec 作为上下文父卡，不误展示 map。
+  const onlyTask = deriveCardFilterView(snapshot, { status: 'all', text: '实施任务' });
+  assert.deepEqual(groupSummary(onlyTask), [
+    { key: 'feature:deploy', featureName: 'deploy', parents: [{ id: specParent.id, matched: false }], childIds: ['t1'] },
+  ]);
+
+  // 仅命中 map 下的调研票 -> 只保留 map 作为上下文父卡，不误展示 spec。
+  const onlyResearch = deriveCardFilterView(snapshot, { status: 'all', text: '技术调研' });
+  assert.deepEqual(groupSummary(onlyResearch), [
+    { key: 'feature:deploy', featureName: 'deploy', parents: [{ id: mapParent.id, matched: false }], childIds: ['r2'] },
+  ]);
+
+  // 仅命中 map 父卡本身 -> 只展示 map，不误展示 spec。
+  const onlyMapParent = deriveCardFilterView(snapshot, { status: 'all', labels: ['map-only'] });
+  assert.deepEqual(groupSummary(onlyMapParent), [
+    { key: 'feature:deploy', featureName: 'deploy', parents: [{ id: mapParent.id, matched: true }], childIds: [] },
+  ]);
 });
