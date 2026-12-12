@@ -19,7 +19,7 @@ Antigravity App 提供了两种右侧栏可视化承载机制（官方标准 MCP
 1. **双端并行、单源码复用与 VS Code 零影响红线**
    - 保持 `.github/extensions/matt-local-panel/` 为唯一源码真源，同时服务 Copilot Canvas、独立浏览器与 Antigravity 插件三壳。
    - 前端仅抽出一层薄宿主/传输适配接口（HTTP 适配器用于 Copilot/浏览器，MCP App 适配器用于 Antigravity），不复制业务逻辑或界面代码。
-   - `.github/extensions/matt-local-panel/` 既有入口、HTTP `/api/*` 契约、读写路径、`vscode://` 打开文件、浏览器 `localStorage` 与既有 `node --test` 单测保持 100% 向后兼容。
+   - `.github/extensions/matt-local-panel/` 既有入口、HTTP `/api/*` 契约、读写路径、`vscode://` 打开文件、浏览器 `localStorage` 与既有 `node --test` 单测保持 100% 向后兼容。（其中浏览器 `localStorage` 一项已被 ADR 0009 取代：界面偏好改由服务端数据目录持久化。）
    - `mcp-server.mjs` 默认启动行为保持不变（仅暴露既有 4 个 `issue_*` 工具）；仅在显式启用开关或客户端协商 MCP Apps 能力时才暴露 `ui://` 资源、`open_panel` 与 `app`-only 工具，避免影响 VS Code / Copilot 侧工具清单。
 
 2. **采用官方标准 MCP Apps 承载 Antigravity App 桌面端 UI**
@@ -39,7 +39,7 @@ Antigravity App 提供了两种右侧栏可视化承载机制（官方标准 MCP
    - 在 Antigravity `aux_pane` 中点击打开本地 Markdown 优先调用 `com.google.antigravity/toggle-aux-pane`（`tabType: "fileView"`）留在侧边栏预览；`global` 视图或宿主不支持时再回退提示或外部打开；Copilot/浏览器端维持 `vscode://`。
 
 5. **持久化目录边界（补充 ADR 0004）**
-   - Antigravity 插件模式下，`prompt-templates.json`、`recent-workspaces.json` 与原 `localStorage` 里的字号/主题偏好默认写入 `${PLUGIN_DATA}`（升级插件不丢失，支持环境变量覆盖路径以便与 Copilot/浏览器共享，主题跟随模式响应宿主浅/深色切换）；Copilot 与独立浏览器端仍沿用 ADR 0004 原有路径不变。
+   - Antigravity 插件模式下，`prompt-templates.json`、`recent-workspaces.json` 与原 `localStorage` 里的字号/主题偏好默认写入 `${PLUGIN_DATA}`（升级插件不丢失，支持环境变量覆盖路径以便与 Copilot/浏览器共享，主题跟随模式响应宿主浅/深色切换）；Copilot 与独立浏览器端仍沿用 ADR 0004 原有路径不变。（本条的存储位置与「原 `localStorage`」表述已被 ADR 0009 取代：三端界面偏好统一写入各自数据目录。）
 
 ## 影响
 

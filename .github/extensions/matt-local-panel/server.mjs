@@ -116,6 +116,21 @@ const STATIC_ASSETS = [
   ['/module-preflight.mjs', 'module-preflight.mjs', 'text/javascript; charset=utf-8'],
 ];
 
+// WHATWG fetch 规范禁止请求这些「不安全端口」，node:fetch 会直接抛 "bad port" 而不发包。
+// 面板把端口 0 交给内核随机分配时可能拿到其中之一，测试与服务都会在 fetch 阶段莫名其妙失败，因此监听后要避开。
+const FETCH_BLOCKED_PORTS = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104,
+  109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515,
+  526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049,
+  3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]);
+
+export function isFetchBlockedPort(port) {
+  return FETCH_BLOCKED_PORTS.has(port);
+}
+
+const MAX_EPHEMERAL_LISTEN_ATTEMPTS = 12;
+
 export async function createPanelServer({
   port = 0,
   ...serviceOptions
@@ -254,6 +269,8 @@ export async function createPanelServer({
       return jsonResponse(response, 200, await service.listDirectories(body.path, instanceId));
     }
 
+    // 界面偏好是全局状态，与标签页实例无关，因此这里不读 x-panel-instance；
+    // 并发写入由 panel-service 的写队列串行化，这里只做 HTTP 层转换。
     if (url.pathname === '/api/preferences') {
       return jsonResponse(response, 200, await service.saveUiPreferences(body));
     }
@@ -325,14 +342,35 @@ export async function createPanelServer({
     });
   });
 
-  try {
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(port, '127.0.0.1', () => {
-        server.removeListener('error', reject);
-        resolve();
-      });
+  // 端口 0 由内核分配，可能落在 fetch 禁用端口上；重试直到拿到可访问的端口。
+  // 显式指定端口时不做静默改写：宁可明确报错，也不让「固定端口」的意图被悄悄违背。
+  const listenOnce = (listenPort) => new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(listenPort, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
     });
+  });
+
+  try {
+    if (port === 0) {
+      let attempt = 0;
+      for (;;) {
+        attempt += 1;
+        await listenOnce(0);
+        const boundPort = server.address()?.port;
+        if (!isFetchBlockedPort(boundPort)) break;
+        await new Promise((resolve) => server.close(resolve));
+        if (attempt >= MAX_EPHEMERAL_LISTEN_ATTEMPTS) {
+          throw new Error('无法取得可访问的本地面板端口。');
+        }
+      }
+    } else {
+      if (isFetchBlockedPort(port)) {
+        throw new TypeError(`端口 ${port} 被 fetch 规范列为禁用端口，浏览器将无法访问面板；请换一个端口。`);
+      }
+      await listenOnce(port);
+    }
   } catch (error) {
     service.dispose();
     throw error;

@@ -382,12 +382,14 @@ test('the panel data directory carries its own git ignore rule', async (t) => {
   const dataDirectory = path.join(extensionDirectory, '.data');
   assert.equal((await readFile(path.join(dataDirectory, '.gitignore'), 'utf8')).trim(), '*');
 
-  const probe = path.join(dataDirectory, 'ignore-rule-probe.json');
-  await writeFile(probe, '{}\n', 'utf8');
-  t.after(() => rm(probe, { force: true }));
+  // 只读探测，不落任何探针文件；非 git 安装目录（分发出去的安装包）整段跳过。
+  const inside = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: extensionDirectory });
+  if (inside.error || inside.status !== 0) return;
+  if (String(inside.stdout).trim() !== 'true') return;
 
+  const probe = path.join(dataDirectory, 'ignore-rule-probe.json');
   const checked = spawnSync('git', ['check-ignore', '-q', '--', probe], { cwd: extensionDirectory });
-  if (checked.error) return; // 无 git 的环境（例如分发出去的安装包）跳过该断言
+  t.diagnostic(`git check-ignore exit=${checked.status}`);
   assert.equal(checked.status, 0, `.data 下的状态文件应被目录自带规则忽略：${checked.stderr || ''}`);
 });
 
