@@ -4,12 +4,40 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { createPanelServer } from '../server.mjs';
+import { createPanelServer, isFetchBlockedPort } from '../server.mjs';
 
 // 测试数据目录固定在系统临时目录（os.tmpdir() 读取 TEMP）下，
 // 套件结束即删除，绝不写进扩展安装目录。
 const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
 after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
+
+test('createPanelServer never hands out a port that fetch refuses to call', async (t) => {
+  // port 0 由内核随机分配，可能命中 WHATWG 禁用端口（如 4045），node 的 fetch 会直接抛 bad port。
+  assert.equal(isFetchBlockedPort(4045), true);
+  assert.equal(isFetchBlockedPort(8080), false);
+
+  const panels = [];
+  t.after(async () => {
+    await Promise.all(panels.map((panel) => panel.close()));
+  });
+  // 连续多次绑定才能覆盖随机分配：每次都必须落在可 fetch 的端口上，且服务可用。
+  for (let i = 0; i < 20; i += 1) {
+    const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
+    panels.push(panel);
+    const port = Number(new URL(panel.url).port);
+    assert.equal(isFetchBlockedPort(port), false, `端口 ${port} 不能被 fetch 访问`);
+    const response = await fetch(new URL('/api/skills', panel.url));
+    assert.equal(response.status, 200);
+    await panel.close();
+    panels.pop();
+  }
+
+  // 显式指定禁用端口要明确报错，而不是绑上后让浏览器访问失败。
+  await assert.rejects(
+    () => createPanelServer({ dataDirectory: suiteDataDirectory, port: 4045 }),
+    /端口 4045 被 fetch 规范列为禁用端口/,
+  );
+});
 
 async function createSampleWorkspace(t, prefix, { feature, ticketTitle, ticketBody, handoffText } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), prefix));

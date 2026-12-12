@@ -42,6 +42,9 @@ let host = null;
 let preferenceCoordinator = null;
 let hostDisposers = [];
 let workspaceLoadSeq = 0;
+// 字号滑块每次 input 都发请求意味着每次拖动都在做 POST + 原子写盘；这里按字段攒约 200ms。
+const FONT_SIZE_SAVE_DEBOUNCE_MS = 200;
+const fontSizeSaveDebounces = [];
 
 const directoryActionsToggle = document.getElementById('directory-actions-toggle');
 const directoryOpenButton = document.getElementById('directory-open');
@@ -758,6 +761,8 @@ function saveThemePreference(theme) {
 
 function resetFontSizePreferences() {
   if (!preferenceCoordinator) return;
+  // 丢弃拖动途中尚未落盘的旧值，否则它会在重置之后把默认值覆盖回去。
+  for (const debounce of fontSizeSaveDebounces) debounce.cancel();
   void preferenceCoordinator.reset();
 }
 
@@ -3470,7 +3475,18 @@ panelSettingsDialog.addEventListener('click', (event) => {
   if (event.target === panelSettingsDialog) panelSettingsDialog.close();
 });
 for (const preference of FONT_SIZE_PREFERENCES) {
-  preference.input.addEventListener('input', () => saveFontSizePreference(preference, preference.input.value));
+  // 拖动滑块时即时更新界面，落盘按字段防抖：每次 input 都发请求会把磁盘写放大成流。
+  const debounce = createDebounce(FONT_SIZE_SAVE_DEBOUNCE_MS, () => saveFontSizePreference(preference, preference.input.value));
+  preference.input.addEventListener('input', () => {
+    if (!preferenceCoordinator) return;
+    if (preferenceCoordinator.previewFontSize(preference, preference.input.value) === null) return;
+    debounce.schedule();
+  });
+  // 松手、失焦或键盘确认时立即落盘，最后一次取值不会停在防抖计时器里。
+  for (const eventName of ['change', 'pointerup', 'blur']) {
+    preference.input.addEventListener(eventName, () => debounce.flush());
+  }
+  fontSizeSaveDebounces.push(debounce);
 }
 panelThemeOptions?.addEventListener('click', (event) => {
   const button = event.target.closest('button[data-theme-option]');
