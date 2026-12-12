@@ -190,11 +190,11 @@ test('sort options come from one table so the panel cannot drift from the state'
   }
 });
 
-test('folder parents always stack spec above map regardless of input order', () => {
+test('folder parents always stack map above spec regardless of input order', () => {
   const mapParent = parent('parent:map', 'deploy', 900, { kind: 'map', relativePath: '.scratch/deploy/map.md' });
   const specParent = parent('parent:spec', 'deploy', 100, { kind: 'spec', relativePath: '.scratch/deploy/spec.md' });
-  assert.deepEqual(ids(orderFolderParents([mapParent, specParent])), ['parent:spec', 'parent:map']);
-  assert.deepEqual(ids(orderFolderParents([specParent, mapParent])), ['parent:spec', 'parent:map']);
+  assert.deepEqual(ids(orderFolderParents([mapParent, specParent])), ['parent:map', 'parent:spec']);
+  assert.deepEqual(ids(orderFolderParents([specParent, mapParent])), ['parent:map', 'parent:spec']);
 });
 
 test('latestUpdatedAt picks the newest numeric timestamp across folder parents and children', () => {

@@ -1,7 +1,7 @@
 # 按文件夹聚合父级大框并修复探索地图 task 归属与默认状态
 
 Status: closed
-Updated: 2026-12-12 21:26:36
+Updated: 2026-12-12 23:25
 本规格用于修复探索地图下 `Type: task` 子票无法归属、`map`/`spec` 默认状态误标以及无意义告警问题，并将主列表重构为按特性文件夹聚合的父级大框。
 
 ## 问题背景
@@ -30,7 +30,7 @@ Updated: 2026-12-12 21:26:36
 ### 2. 按文件夹分组的父级大框（前端与交互层）
 - **顶层分组**：列表按特性文件夹（`featureName`）聚合为大框，不再把同一目录的 `map.md` 与 `spec.md` 拆成两个独立父块；虚拟未知父级分组按原样独立呈现。
 - **大框排序**：按文件夹大框内所有对象（父卡 + 子票）的最大 `updatedAt` 排序，沿用现有父级排序方向控制。
-- **大框头部**：顶栏展示文件夹名与折叠开关；头部区域上下堆叠展示该目录内的 1–2 张父卡（同时存在时顺序固定，例如 `spec` 在上、`map` 在下），每张父卡各自保留独立的进度条（按各自归属子票统计）、状态徽章、点击进详情与主操作按钮。
+- **大框头部**：顶栏展示文件夹名与折叠开关；头部区域上下堆叠展示该目录内的 1–2 张父卡（同时存在时顺序固定：`map` 在上、`spec` 在下），每张父卡各自保留独立的进度条（按各自归属子票统计）、状态徽章、点击进详情与主操作按钮。
 - **展开区子票排布**：展开后明确区分**实施票（`Type: task`）**与**决策票（`research` / `prototype` / `grilling` 等）**——**实施票优先、决策票其次**，档内再按当前子票排序规则（按编号或按更新 · 正序/倒序）排序。
 - **搜索与筛选**：只显示命中的父卡/子票；若仅子票命中，则保留该子票实际所属的父卡作为上下文（不强制展示同目录未命中的另一张父卡）。
 - **回到父级**：从子票触发「回到父级」时，回到该子票实际所属的父卡（`parentId`）。
@@ -53,14 +53,14 @@ Updated: 2026-12-12 21:26:36
 
 ### 1. 逐票核查（查了什么）
 - **#01**：`markdown.mjs`（新增 `isParentKindAllowedForType`、`hasLabelInMarkdown`，更新 `resolveTicketParentKind` 支持单父目录与双父共存下 `wayfinder:task` 归属 `map`，放宽 `parseMattMarkdown` 对 `task` 合法父级校验并移除 `未找到可显示的简短描述。` 告警）、`panel-service.mjs`（`scanWorkspace` 复用 `resolveTicketParentKind`）、`tools.mjs`（`parseRecord` 复用 `resolveTicketParentKind`、`createIssue` 将 `spec`/`map` 默认状态改为 `open`、`createMarkdown` 在 `Updated:` 与正文间补空行、回执在 `reparsed.findings.length > 0` 时透出 `findings`）、`actions.mjs`（`map` 主按钮保持 `/wayfinder`，`map` 下 `task` 票不再降级 `/triage`）、`prompt-templates.defaults.json`（更新 `tpl.triage` 归属规则文案）。测试：`tests/panel-service.test.mjs`（`map-only feature assigns Type: task tickets (with or without wayfinder:task) to map.md without virtual parent`、`dual-parent feature routes wayfinder:task and decision tickets to map.md and plain task to spec.md`）、`tests/markdown-tools.test.mjs`（`issue_create defaults spec/map to open, keeps ticket at needs-triage, adds blank line before body, and surfaces findings`）、`tests/actions.test.mjs`（`map-only feature Type: task tickets do not fall back to triage and keep execute/implement actions`）。
-- **#02**：`group-order.mjs`（新增 `orderFolderParents` 使 `spec` 在上、`map` 在下，`latestUpdatedAt` 取大框内所有对象最新时间，`isImplementationTicket` 与 `partitionChildrenByTier` 实现实施票优先、决策票其次且档内沿用子票排序）、`card-filter.mjs`（新增 `folderGroupKey`，重构 `deriveCardFilterView` 按 `feature:<featureName>` 聚合实存父对象、虚拟父级独立成组，仅保留命中父卡及命中子票实际所属 `parentId` 作为上下文，同步更新 `viewVisibleIds` 与 `renderedCardIds`）、`back-to-parent.mjs`（新增 `resolveGroupParentTarget` 并扩展 `resolveBackToParentTarget` 返回 `groupKey`/`parentId`/`shouldSelect`）、`client.js` & `styles.css`（按文件夹大框渲染、双父卡上下堆叠、展开区两档小节头且单档省略、按 `group.key` 管理折叠态、回到父级精准定位并选中所属父卡）。测试：`tests/group-order.test.mjs` 3 项新用例、`tests/card-filter.test.mjs` 4 项新/更新用例、`tests/card-filter-search.test.mjs`（`rendered card ids drop children hidden by a collapsed folder group but keep all parent cards`）、`tests/back-to-parent.test.mjs`（`resolves actual parentId in dual-parent folder groups when a child ticket is selected`）、`tests/markdown-server.test.mjs`（适配 `deriveCardFilterView` 新分组结构）。
+- **#02**：`group-order.mjs`（新增 `orderFolderParents` 使 `map` 在上、`spec` 在下，`latestUpdatedAt` 取大框内所有对象最新时间，`isImplementationTicket` 与 `partitionChildrenByTier` 实现实施票优先、决策票其次且档内沿用子票排序）、`card-filter.mjs`（新增 `folderGroupKey`，重构 `deriveCardFilterView` 按 `feature:<featureName>` 聚合实存父对象、虚拟父级独立成组，仅保留命中父卡及命中子票实际所属 `parentId` 作为上下文，同步更新 `viewVisibleIds` 与 `renderedCardIds`）、`back-to-parent.mjs`（新增 `resolveGroupParentTarget` 并扩展 `resolveBackToParentTarget` 返回 `groupKey`/`parentId`/`shouldSelect`）、`client.js` & `styles.css`（按文件夹大框渲染、双父卡上下堆叠、展开区两档小节头且单档省略、按 `group.key` 管理折叠态、回到父级精准定位并选中所属父卡）。测试：`tests/group-order.test.mjs` 3 项新用例、`tests/card-filter.test.mjs` 4 项新/更新用例、`tests/card-filter-search.test.mjs`（`rendered card ids drop children hidden by a collapsed folder group but keep all parent cards`）、`tests/back-to-parent.test.mjs`（`resolves actual parentId in dual-parent folder groups when a child ticket is selected`）、`tests/markdown-server.test.mjs`（适配 `deriveCardFilterView` 新分组结构）。
 
 ### 2. 逐条规格目标与约定核对
 > 口径说明：规格正文未单列验收标准，按规格「目标与约定」各条与 #01、#02 实施票验收标准之和核对。
 1. 单一父文件 / 双父共存 / 无父目录子票归属 + 工具层一致 + `tpl.triage` 更新 → 上述 #01 实现与 `panel-service.test.mjs` / `actions.test.mjs` 全覆盖。
 2. `issue_create` 默认状态（`map`/`spec` → `open`，`ticket` → `needs-triage`）、移除简短描述告警、`createMarkdown` 头部空行、透出 `findings` → `tools.mjs`、`markdown.mjs` 与 `markdown-tools.test.mjs` 覆盖。
 3. `map.md` 主按钮保持 `/wayfinder` 策略 → `actions.mjs:146-148` 与 `actions.test.mjs` 覆盖。
-4. 顶层按 `featureName` 聚合大框、虚拟未知父级独立、按大框内最大 `updatedAt` 排序、双父卡 `spec` 在上 / `map` 在下且各自保留独立进度条/详情/主按钮 → `group-order.mjs`、`card-filter.mjs`、`client.js`、`styles.css` 与 `group-order.test.mjs` / `card-filter.test.mjs` 覆盖。
+4. 顶层按 `featureName` 聚合大框、虚拟未知父级独立、按大框内最大 `updatedAt` 排序、双父卡 `map` 在上 / `spec` 在下且各自保留独立进度条/详情/主按钮 → `group-order.mjs`、`card-filter.mjs`、`client.js`、`styles.css` 与 `group-order.test.mjs` / `card-filter.test.mjs` 覆盖。
 5. 展开区实施票优先于决策票且档内按子票规则排序 → `partitionChildrenByTier`、`client.js` 与 `group-order.test.mjs` / `card-filter.test.mjs` 覆盖。
 6. 搜索与筛选仅展示命中项及命中子票实际所属 `parentId` 上下文父卡、回到父级精准定位所属父卡与键盘导航适配 → `card-filter.mjs`、`back-to-parent.mjs`、`client.js` 与 `card-filter.test.mjs` / `card-filter-search.test.mjs` / `back-to-parent.test.mjs` 覆盖。
 7. 前端 DOM 渲染与视觉布局（`client.js` / `styles.css`）无浏览器级自动化断言，由单测与构建产物验证覆盖。

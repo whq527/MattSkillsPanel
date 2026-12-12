@@ -271,7 +271,7 @@ test('blocked view includes only matching blocked tickets and their direct unfin
   assert.equal(view.visibleCount, 3);
 });
 
-test('coexisting spec and map in the same feature folder merge into one box with spec above map and tasks before decisions', () => {
+test('coexisting spec and map in the same feature folder put map above spec and tasks before decisions', () => {
   const mapParent = parent('parent:.scratch/deploy/map.md', 'map', 'open', ['r1', 'p3'], [], {
     featureName: 'deploy',
     updatedAt: 200,
@@ -313,7 +313,7 @@ test('coexisting spec and map in the same feature folder merge into one box with
 
   const deployGroup = view.groups[0];
   assert.equal(deployGroup.updatedAt, 600);
-  assert.deepEqual(deployGroup.parents.map(({ parent: p }) => p.kind), ['spec', 'map']);
+  assert.deepEqual(deployGroup.parents.map(({ parent: p }) => p.kind), ['map', 'spec']);
   assert.deepEqual(deployGroup.childTiers.map(({ key, children }) => [key, children.map(({ id }) => id)]), [
     ['implementation', ['t2', 't10']],
     ['decision', ['r1', 'p3']],

@@ -104,7 +104,7 @@ function compareWith(sort, left, right) {
   return compareFallback(left, right);
 }
 
-const PARENT_KIND_RANK = Object.freeze({ spec: 0, map: 1 });
+const PARENT_KIND_RANK = Object.freeze({ map: 0, spec: 1 });
 
 export function orderFolderParents(parents) {
   return [...parents].sort((left, right) => {

@@ -208,10 +208,10 @@ test('visible ids are the exact cards the list shows, in render order', () => {
   const snapshot = snapshotOf([parent, siblingMap], tickets);
   // 文本筛选命中乙时，保留乙及其实际所属上下文父卡 spec，不带出同目录未命中的 map。
   assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all', text: '乙' })), ['spec', 't2']);
-  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all' })), ['spec', 'map', 't1', 't2', 'r9', 't3']);
+  assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all' })), ['map', 'spec', 't1', 't2', 'r9', 't3']);
   // 搜索模式的词条不收窄集合。
   const searched = deriveCardSearchView(snapshot, { status: 'all', text: '乙', mode: 'search' });
-  assert.deepEqual(viewVisibleIds(searched.view), ['spec', 'map', 't1', 't2', 'r9', 't3']);
+  assert.deepEqual(viewVisibleIds(searched.view), ['map', 'spec', 't1', 't2', 'r9', 't3']);
   // 仅数字命中 t1 时，同样只保留其所属父卡 spec，不带出 map。
   assert.deepEqual(viewVisibleIds(deriveCardFilterView(snapshot, { status: 'all', text: '1' })), ['spec', 't1']);
 });
@@ -256,8 +256,8 @@ test('rendered card ids drop children hidden by a collapsed folder group but kee
     ticket('r2', 'open', mapParent.id, { ticketType: 'research', ticketNumber: 2 }),
   ]);
   const view = deriveCardFilterView(snapshot, { status: 'all' });
-  assert.deepEqual(renderedCardIds(view, { isCollapsed: () => false }), ['spec', 'map', 't1', 'r2']);
-  assert.deepEqual(renderedCardIds(view, { isCollapsed: (key) => key === 'feature:demo' }), ['spec', 'map']);
+  assert.deepEqual(renderedCardIds(view, { isCollapsed: () => false }), ['map', 'spec', 't1', 'r2']);
+  assert.deepEqual(renderedCardIds(view, { isCollapsed: (key) => key === 'feature:demo' }), ['map', 'spec']);
   // 结果行统计用的集合不受折叠影响：两套语义互不串用。
-  assert.deepEqual(viewVisibleIds(view), ['spec', 'map', 't1', 'r2']);
+  assert.deepEqual(viewVisibleIds(view), ['map', 'spec', 't1', 'r2']);
 });
