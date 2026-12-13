@@ -47,6 +47,20 @@ export function typeVisualOf(item) {
   return { ...TYPE_VISUALS[key], icon: TYPE_ICONS[key] };
 }
 
+/**
+ * 筛选键 → 类型视觉。键的形态由 card-filter.mjs 决定，这里只解读，不参与生成；
+ * 未知键（含 `ticket:unknown`）一律落到 unclassified，与卡片上的判定口径一致。
+ */
+export function typeVisualForValue(value) {
+  const text = String(value ?? '');
+  if (text === 'spec' || text === 'map') return typeVisualOf({ kind: text });
+  if (text.startsWith('ticket:')) {
+    const ticketType = text.slice('ticket:'.length);
+    return typeVisualOf({ kind: 'ticket', ticketType: ticketType === 'unknown' ? '' : ticketType });
+  }
+  return typeVisualOf({ kind: text.replace(/^kind:/, '') });
+}
+
 export function typeIconPath(key) {
   return TYPE_ICONS[key] || TYPE_ICONS[UNCLASSIFIED];
 }

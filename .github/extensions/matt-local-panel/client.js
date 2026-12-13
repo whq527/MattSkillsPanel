@@ -28,6 +28,7 @@ import {
   createHostSession,
   createPreferenceCoordinator,
 } from './panel-host.mjs';
+import { typeVisualForValue, typeVisualOf } from './type-visual.mjs';
 import {
   BACK_TO_PARENT_BUTTON_SIZE,
   BACK_TO_PARENT_STACK_GAP,
@@ -469,6 +470,7 @@ function hideBackToParent() {
   if (backToParentButton) {
     backToParentButton.hidden = true;
     delete backToParentButton.dataset.parentId;
+    delete backToParentButton.dataset.typeVisual;
   }
   if (jumpToLastChildButton) {
     jumpToLastChildButton.hidden = true;
@@ -510,11 +512,17 @@ function collectExpandedGroupMetrics() {
       selectedChild,
       fallbackTitle: groupTitle,
     });
+    // 父票类型只在父卡仍可见时取得到；退到分组标题时退回按 kind 判定。
+    const resolvedParent = visibleParents.some((parent) => parent.id === resolved.parentId)
+      ? findObject(resolved.parentId)
+      : null;
 
     metrics.push({
       groupKey,
       parentId: resolved.parentId,
       parentTitle: resolved.parentTitle,
+      parentKind: resolvedParent?.kind || '',
+      parentTicketType: resolvedParent?.ticketType || '',
       groupTitle: groupTitle || resolved.parentTitle,
       shouldSelect: resolved.shouldSelect,
       expanded: true,
@@ -589,6 +597,16 @@ function refreshBackToParent() {
     backToParentButton.dataset.parentId = target.parentId;
     backToParentButton.setAttribute('aria-label', target.label);
     backToParentButton.title = target.label;
+    // 箭头表示「回到父票」，随后是父票类型图标与短名；窄屏只留图标，完整文案仍由 aria-label 提供。
+    const rendered = `${target.type.key}|${target.type.label}`;
+    if (backToParentButton.dataset.typeVisual !== rendered) {
+      backToParentButton.dataset.typeVisual = rendered;
+      backToParentButton.replaceChildren(
+        makeIcon('arrowUp'),
+        makeTypeIcon(target.type),
+        makeElement('span', 'nav-label', target.type.label),
+      );
+    }
   }
   if (jumpToLastChildButton) {
     jumpToLastChildButton.hidden = !target.showDown;
@@ -1107,15 +1125,15 @@ const ICON_PATHS = {
   arrowDown: 'M8 3.5v9M4.2 8.8 8 12.5l3.8-3.7',
 };
 
-function makeIcon(name) {
+function makeIcon(name, pathData = ICON_PATHS[name], className = 'btn-icon') {
   const svgNs = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(svgNs, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
-  svg.classList.add('btn-icon');
+  svg.classList.add(className);
   const path = document.createElementNS(svgNs, 'path');
-  path.setAttribute('d', ICON_PATHS[name]);
+  path.setAttribute('d', pathData);
   path.setAttribute('fill', name === 'play' ? 'currentColor' : 'none');
   path.setAttribute('stroke', 'currentColor');
   path.setAttribute('stroke-width', '1.6');
@@ -1123,6 +1141,45 @@ function makeIcon(name) {
   path.setAttribute('stroke-linecap', 'round');
   svg.appendChild(path);
   return svg;
+}
+
+// 类型图标与按钮图标同款描边，只是路径来自 type-visual.mjs，且不带按钮尺寸。
+function makeTypeIcon(visual) {
+  return makeIcon('type', visual.icon, 'type-icon');
+}
+
+// 原始 Type 只在它是文件里写明的事实时才出现在 title 里；推断值不算。
+function writtenTicketType(item) {
+  return item?.ticketType && item.ticketTypeSource !== 'inferred' ? item.ticketType : '';
+}
+
+function typeChipText(item) {
+  const visual = typeVisualOf(item);
+  const raw = writtenTicketType(item);
+  return raw ? `${visual.label}（Type: ${raw}）` : visual.label;
+}
+
+// 面板上所有「图标 + 短名」都从这里生成，卡片与预览共用同一套 tone/short name。
+function makeTypeChip(item) {
+  const visual = typeVisualOf(item);
+  const text = typeChipText(item);
+  const chip = makeElement('span', `type-chip type-tone-${visual.tone}`);
+  chip.title = text;
+  chip.setAttribute('aria-label', text);
+  chip.appendChild(makeTypeIcon(visual));
+  chip.appendChild(makeElement('span', '', visual.label));
+  return chip;
+}
+
+// 预览的「类型」行：短名之外再补文件里写明的原始 Type，缺失时只留短名。
+function makeTypeValue(item) {
+  const visual = typeVisualOf(item);
+  const row = makeElement('span', `preview-type type-tone-${visual.tone}`);
+  row.appendChild(makeTypeIcon(visual));
+  row.appendChild(makeElement('span', 'preview-type-name', visual.label));
+  const raw = writtenTicketType(item);
+  if (raw) row.appendChild(makeElement('span', 'preview-type-raw', `Type: ${raw}`));
+  return row;
 }
 
 function addChip(container, className, text) {
@@ -1202,7 +1259,7 @@ function createCard(item, child = false, hitCount = 0) {
   const top = makeElement('span', topClasses.join(' '));
   const badges = makeElement('span', 'card-badges');
   if (item.ticketNumber) addChip(badges, 'number-chip', `#${item.ticketNumber}`);
-  addChip(badges, 'type-chip', item.typeLabel || '未知类型');
+  badges.appendChild(makeTypeChip(item));
   const recognitionClass = item.recognition === '格式冲突'
     ? 'recognition-chip conflict'
     : item.recognition === '已识别' ? 'recognition-chip' : 'recognition-chip partial';
@@ -1219,7 +1276,6 @@ function createCard(item, child = false, hitCount = 0) {
 
   const facts = makeElement('span', 'card-facts');
   if (hitCount > 0) addChip(facts, 'hit-chip', `${hitCount} 处命中`);
-  if (item.ticketType && item.ticketTypeSource !== 'inferred') addChip(facts, 'type-chip', `Type: ${item.ticketType}`);
   if (item.category) addChip(facts, 'label-chip', `Category: ${item.category}`);
   if (hasRecordedValue(item.assignee)) {
     addChip(facts, 'label-chip', `Assignee: ${item.assignee}`);
@@ -1340,14 +1396,29 @@ function renderErrors() {
 }
 
 // 筛选与排序胶囊只差 dataset 前缀：一处生成，两处共用外观、aria-pressed 与键盘可达性。
-const cardChip = (keyPrefix, key, value, label, selected) => {
-  const button = makeElement('button', `filter-chip${keyPrefix === 'sort' ? ' sort-chip' : ''}`, label);
+// label 可以是纯文本，也可以是「图标 + 短名」节点；title 用来保留原始筛选键值。
+const cardChip = (keyPrefix, key, value, label, selected, { title = '', ariaLabel = '' } = {}) => {
+  const button = makeElement('button', `filter-chip${keyPrefix === 'sort' ? ' sort-chip' : ''}`);
   button.type = 'button';
+  if (typeof label === 'string') button.textContent = label;
+  else button.appendChild(label);
   button.dataset[`${keyPrefix}Group`] = key;
   button.dataset[`${keyPrefix}Value`] = value;
   button.setAttribute('aria-pressed', String(selected));
+  if (title) button.title = title;
+  const accessibleName = ariaLabel || title;
+  if (accessibleName) button.setAttribute('aria-label', accessibleName);
   return button;
 };
+
+// Type 筛选胶囊的视觉：图标 + 短名；筛选键原样写进 title，值与 dataset 一字不动。
+function typeChipOption(option) {
+  const visual = typeVisualForValue(option.value);
+  const content = makeElement('span', 'filter-chip-type');
+  content.appendChild(makeTypeIcon(visual));
+  content.appendChild(makeElement('span', '', option.label));
+  return { label: content, title: option.value, ariaLabel: `${option.label}（${option.value}）` };
+}
 
 // 在容器里追加一组胶囊，并把焦点还给用户原来停在的那颗（面板会重建节点）。
 // label 只给视觉标签，roleLabel 才是读屏念出的组名；两者分开避免「排序筛选」这种混搭命名。
@@ -1401,7 +1472,7 @@ function renderCardSortControls(container = cardFilterControls, focus = {}) {
   cardFilterControls.setAttribute('data-sort-note', sortNote(cardSort));
 }
 // 多选胶囊组的「全部」是清空项：值留空、带 filterClear，选中态看的是「一项都没选」。
-function appendMultiChipGroup(container, key, label, options, selectedValues, focus) {
+function appendMultiChipGroup(container, key, label, options, selectedValues, focus, decorate = null) {
   const group = makeElement('div', 'card-filter-group');
   group.setAttribute('role', 'group');
   group.setAttribute('aria-label', `${label}筛选`);
@@ -1410,7 +1481,10 @@ function appendMultiChipGroup(container, key, label, options, selectedValues, fo
   clearChip.dataset.filterClear = 'true';
   group.appendChild(clearChip);
   for (const option of options) {
-    group.appendChild(cardChip('filter', key, option.value, option.label, selectedValues.includes(option.value)));
+    const extra = decorate ? decorate(option) : null;
+    group.appendChild(cardChip(
+      'filter', key, option.value, extra?.label ?? option.label, selectedValues.includes(option.value), extra || {},
+    ));
   }
   container.appendChild(group);
   if (focus.key !== key) return;
@@ -1454,7 +1528,7 @@ function renderCardFilterControls(view) {
   const extraSection = makeElement('div', 'card-filter-extra');
   extraSection.id = 'card-filter-extra';
   extraSection.hidden = !cardFilterSections.extra;
-  appendMultiChipGroup(extraSection, 'types', 'Type', view.typeOptions, cardFilters.types, focus);
+  appendMultiChipGroup(extraSection, 'types', 'Type', view.typeOptions, cardFilters.types, focus, typeChipOption);
   appendMultiChipGroup(extraSection, 'labels', 'Label',
     view.labelOptions.map((label) => ({ value: label, label })), cardFilters.labels, focus);
 
@@ -2077,7 +2151,7 @@ function renderPreview(item, markdown, { highlight = false } = {}) {
   const fields = document.createElement('dl');
   fields.className = 'preview-meta';
   const values = [
-    ['类型', item.typeLabel || '未知类型'],
+    ['类型', makeTypeValue(item)],
     ['识别状态', item.recognition || '部分识别'],
     ['Status', item.status || '未记录'],
     ['Status 来源', item.statusSource || '未记录'],
@@ -3431,7 +3505,6 @@ window.addEventListener('resize', scheduleBackToParent, { passive: true });
 window.addEventListener('scroll', scheduleBackToParent, { passive: true });
 listScroll?.addEventListener('scroll', scheduleBackToParent, { passive: true });
 if (backToParentButton) {
-  backToParentButton.replaceChildren(makeIcon('arrowUp'));
   backToParentButton.addEventListener('click', scrollBackToParent);
 }
 if (jumpToLastChildButton) {

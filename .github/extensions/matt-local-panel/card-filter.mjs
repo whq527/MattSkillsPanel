@@ -1,6 +1,6 @@
 import { countHeaderHits, hasSearchTerms, splitSearchTerms } from './card-search.mjs';
 import { isCompletedStatus, normalized } from './markdown.mjs';
-import { typeVisualOf } from './type-visual.mjs';
+import { typeVisualForValue, typeVisualOf } from './type-visual.mjs';
 import {
   cardSortOf,
   latestUpdatedAt,
@@ -27,12 +27,7 @@ function typeLabel(item) {
 }
 
 function typeLabelForValue(value) {
-  if (value.startsWith('ticket:')) {
-    const ticketType = value.slice('ticket:'.length);
-    return typeVisualOf({ kind: 'ticket', ticketType: ticketType === 'unknown' ? '' : ticketType }).label;
-  }
-  if (value === 'spec' || value === 'map') return typeVisualOf({ kind: value }).label;
-  return typeVisualOf({ kind: value.slice('kind:'.length) }).label;
+  return typeVisualForValue(value).label;
 }
 
 function ticketKey(featureName, ticketNumber) {
