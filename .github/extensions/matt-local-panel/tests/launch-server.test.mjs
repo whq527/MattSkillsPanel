@@ -11,7 +11,7 @@ import { DATA_DIRECTORY_ENV_VAR } from '../data-directory.mjs';
 const launcher = fileURLToPath(new URL('../launch-server.mjs', import.meta.url));
 const QUICK_EXIT_MS = 8000;
 
-// 启动的子进程不带显式 --data-dir，会让数据目录回退到扩展安装目录。
+// 启动的子进程不带显式 --data-dir，会让数据目录回退到扩展安装目录下的 .data。
 // 用 MATT_PANEL_DATA_DIR 指向系统临时目录（os.tmpdir() 读取 TEMP），套件结束即删除。
 const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-suite-data-'));
 after(() => rm(suiteDataDirectory, { recursive: true, force: true }));

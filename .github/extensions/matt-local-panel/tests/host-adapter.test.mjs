@@ -5,15 +5,11 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import {
   DEFAULT_UI_PREFERENCES,
-  FONT_SIZE_SPECS,
   REQUIRED_TRANSPORT_METHODS,
   createHostSession,
   createPreferenceCoordinator,
 } from '../panel-host.mjs';
-import {
-  HTTP_PREFERENCE_STORAGE_KEYS,
-  createHttpHostAdapter,
-} from '../http-host-adapter.mjs';
+import { createHttpHostAdapter } from '../http-host-adapter.mjs';
 import { createPanelServer } from '../server.mjs';
 import { INSTANCE_EXPIRED_CODE, INSTANCE_HEADER_NAME } from '../tab-instance.mjs';
 
@@ -148,19 +144,6 @@ function createFakeDomHooks() {
         error = message;
       },
       getError: () => error,
-    },
-  };
-}
-
-function createMemoryStorage(initial = {}) {
-  const map = new Map(Object.entries(initial));
-  return {
-    map,
-    getItem(key) {
-      return map.has(key) ? map.get(key) : null;
-    },
-    setItem(key, value) {
-      map.set(key, String(value));
     },
   };
 }
@@ -421,7 +404,7 @@ test('preference coordinator tracks host theme and safe CSS variables only in sy
   unbind();
 });
 
-test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance headers, localStorage, URL sync, clipboard and unload', async (t) => {
+test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance headers, preferences endpoints, URL sync, clipboard and unload', async (t) => {
   const root = await createSampleWorkspace(t);
   const openedDirs = [];
   const openedFiles = [];
@@ -435,10 +418,6 @@ test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance
 
   const origin = new URL(panel.url).origin;
   const recordedRequests = [];
-  const storage = createMemoryStorage({
-    [HTTP_PREFERENCE_STORAGE_KEYS.theme]: 'light',
-    [HTTP_PREFERENCE_STORAGE_KEYS.baseFontSize]: '15',
-  });
   const clipboardWrites = [];
   const historyCalls = [];
   const beacons = [];
@@ -490,7 +469,6 @@ test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance
         },
       });
     },
-    storage,
     location: locationObj,
     history: historyObj,
     navigator: navigatorObj,
@@ -566,23 +544,30 @@ test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance
   const noClipboardHost = createHostSession(createHttpHostAdapter({
     instanceId: 'no-clip',
     navigator: {},
-    storage,
   }));
   await assert.rejects(() => noClipboardHost.writeClipboard('abc'), /未提供剪贴板写入能力/);
 
-  // Preferences sync load/save/reset
-  const loadedPrefs = host.preferences.load();
-  assert.equal(loadedPrefs.values.theme, 'light');
-  assert.equal(loadedPrefs.values.baseFontSize, '15');
-  host.preferences.save({ theme: 'dark', cardLabelFontSize: 12 });
-  assert.equal(storage.getItem(HTTP_PREFERENCE_STORAGE_KEYS.theme), 'dark');
-  assert.equal(storage.getItem(HTTP_PREFERENCE_STORAGE_KEYS.cardLabelFontSize), '12');
-  const resetResult = host.preferences.reset();
-  assert.deepEqual(resetResult.errors, []);
-  assert.equal(storage.getItem(HTTP_PREFERENCE_STORAGE_KEYS.theme), 'system');
-  for (const spec of FONT_SIZE_SPECS) {
-    assert.equal(storage.getItem(HTTP_PREFERENCE_STORAGE_KEYS[spec.id]), String(spec.defaultValue));
-  }
+  // Preferences read and write the server-side disk source, not browser storage.
+  const loadedPrefs = await host.preferences.load();
+  assert.deepEqual(loadedPrefs, DEFAULT_UI_PREFERENCES);
+
+  const savedPrefs = await host.preferences.save({ theme: 'dark', cardLabelFontSize: 12 });
+  const expectedPrefs = { ...DEFAULT_UI_PREFERENCES, theme: 'dark', cardLabelFontSize: 12 };
+  assert.deepEqual(savedPrefs, expectedPrefs, 'save 透传服务端返回的完整偏好');
+  assert.deepEqual(await (await fetch(`${origin}/api/preferences`)).json(), expectedPrefs);
+
+  const resetResult = await host.preferences.reset();
+  assert.deepEqual(resetResult, DEFAULT_UI_PREFERENCES, 'reset 提交并透传全量默认偏好');
+  assert.deepEqual(await (await fetch(`${origin}/api/preferences`)).json(), DEFAULT_UI_PREFERENCES);
+
+  const prefsRequests = recordedRequests.filter((req) => req.endpoint === '/api/preferences');
+  assert.deepEqual(prefsRequests.map((req) => req.method), ['GET', 'POST', 'POST']);
+  assert.deepEqual(JSON.parse(prefsRequests[1].body), { theme: 'dark', cardLabelFontSize: 12 });
+  assert.deepEqual(JSON.parse(prefsRequests[2].body), { ...DEFAULT_UI_PREFERENCES });
+
+  // system 主题仍由宿主明暗驱动，不经过偏好端点。
+  assert.equal(adapter.preferences.getHostTheme(), null);
+  assert.equal(typeof adapter.preferences.subscribeHostTheme(() => {}), 'function');
 
   // Unload lifecycle releases instance via sendBeacon
   const unbindUnload = host.subscribeUnload(() => host.releaseInstance());
@@ -627,7 +612,6 @@ test('HTTP host adapter deduplicates INSTANCE_EXPIRED recovery, notifies listene
   const host = createHostSession(createHttpHostAdapter({
     instanceId: 'recover-tab',
     fetch: mockFetch,
-    storage: createMemoryStorage(),
     location: { href: 'http://127.0.0.1/', pathname: '/', search: '' },
     history: { replaceState() {} },
     navigator: {},
@@ -650,20 +634,6 @@ test('HTTP host adapter deduplicates INSTANCE_EXPIRED recovery, notifies listene
   assert.equal(recoveredEvents.length, 1);
   assert.equal(recoveredEvents[0].root, 'D:\\valid-project');
 
-  // Inaccessible storage produces a single clear error without throwing uncaught.
-  const noStorageAdapter = createHttpHostAdapter({
-    instanceId: 'no-storage',
-    storage: null,
-    navigator: {},
-    window: {},
-  });
-  const loadedNoStorage = noStorageAdapter.preferences.load();
-  assert.equal(loadedNoStorage.errors.length, 1);
-  assert.match(loadedNoStorage.errors[0], /本地存储不可用/);
-  const resetNoStorage = noStorageAdapter.preferences.reset();
-  assert.equal(resetNoStorage.errors.length, 1);
-  assert.match(resetNoStorage.errors[0], /本地存储不可用/);
-
   // When remount fails, throws explicit recovery failure message without infinite retry.
   currentRoot = 'D:\\broken';
   refreshExpiredOnce = true;
@@ -672,6 +642,123 @@ test('HTTP host adapter deduplicates INSTANCE_EXPIRED recovery, notifies listene
     /工作区目录已不可用，无法自动恢复：目录不存在/,
   );
   assert.equal(selectRootCalls, 2);
+});
+
+test('HTTP host adapter preference failures surface readable errors instead of falling back to defaults', async () => {
+  const mockFetch = async (endpoint) => ({
+    ok: false,
+    status: endpoint === '/api/preferences' ? 500 : 404,
+    json: async () => ({ error: `保存失败：磁盘只读（${endpoint}）` }),
+  });
+  const adapter = createHttpHostAdapter({
+    instanceId: 'prefs-error',
+    fetch: mockFetch,
+    navigator: {},
+    window: {},
+  });
+
+  await assert.rejects(() => adapter.preferences.load(), /保存失败：磁盘只读/);
+  await assert.rejects(() => adapter.preferences.save({ theme: 'dark' }), /保存失败：磁盘只读/);
+  await assert.rejects(() => adapter.preferences.reset(), /保存失败：磁盘只读/);
+
+  const garbage = createHttpHostAdapter({
+    instanceId: 'prefs-garbage',
+    fetch: async () => ({ ok: true, status: 200, json: async () => { throw new Error('not json'); } }),
+    navigator: {},
+    window: {},
+  });
+  await assert.rejects(() => garbage.preferences.load(), /无法识别的响应/);
+});
+
+test('preference coordinator surfaces a rejected async load while keeping defaults applied', async () => {
+  const dom = createFakeDomHooks();
+  const mock = createMockAdapter({
+    preferences: {
+      load: () => Promise.reject(new Error('网络中断')),
+      save: () => {},
+    },
+  });
+  const coordinator = createPreferenceCoordinator(createHostSession(mock.adapter), dom.hooks);
+  const pending = coordinator.restore();
+  assert.ok(pending && typeof pending.then === 'function');
+
+  // 默认值先同步生效，读取失败不得把界面留在「看起来正常」的状态。
+  assert.equal(dom.getSelectedTheme(), DEFAULT_UI_PREFERENCES.theme);
+  assert.equal(dom.fontSizes.baseFontSize, DEFAULT_UI_PREFERENCES.baseFontSize);
+
+  await pending;
+  assert.match(dom.getError(), /无法读取界面偏好：网络中断/);
+  // 报错不应回退已生效的默认值。
+  assert.equal(dom.fontSizes.baseFontSize, DEFAULT_UI_PREFERENCES.baseFontSize);
+  assert.equal(dom.fontSizes.cardTitleFontSize, DEFAULT_UI_PREFERENCES.cardTitleFontSize);
+  assert.equal(dom.getSelectedTheme(), DEFAULT_UI_PREFERENCES.theme);
+});
+
+test('preference coordinator keeps user-edited values on a rejected async load and still reports the error', async () => {
+  let rejectLoad;
+  const dom = createFakeDomHooks();
+  const mock = createMockAdapter({
+    preferences: {
+      load: () => new Promise((_, reject) => { rejectLoad = reject; }),
+      save: () => Promise.resolve(),
+    },
+  });
+  const coordinator = createPreferenceCoordinator(createHostSession(mock.adapter), dom.hooks);
+  const pending = coordinator.restore();
+
+  // 用户在读取返回前改了值：错误仍要报出，但用户刚设置的值不能被默认值覆盖。
+  await coordinator.saveFontSize('cardLabelFontSize', 13);
+  assert.equal(dom.fontSizes.cardLabelFontSize, 13);
+
+  rejectLoad(new Error('连接被拒绝'));
+  await pending;
+  assert.match(dom.getError(), /无法读取界面偏好：连接被拒绝/);
+  assert.equal(dom.fontSizes.cardLabelFontSize, 13, '用户已改动的字段不被失败后的默认值回写');
+  assert.equal(dom.fontSizes.baseFontSize, DEFAULT_UI_PREFERENCES.baseFontSize);
+});
+
+test('previewFontSize updates the DOM and marks the field touched without persisting', async () => {
+  const dom = createFakeDomHooks();
+  const savedPatches = [];
+  let resolveLoad;
+  const mock = createMockAdapter({
+    preferences: {
+      load: () => new Promise((resolve) => { resolveLoad = resolve; }),
+      save: (patch) => { savedPatches.push(patch); },
+      reset: () => ({ errors: [] }),
+    },
+  });
+  const coordinator = createPreferenceCoordinator(createHostSession(mock.adapter), dom.hooks);
+  const pending = coordinator.restore();
+
+  // 拖动过程中的即时反馈：界面立刻变，但一次请求都不发。
+  assert.equal(coordinator.previewFontSize('baseFontSize', 17), 17);
+  assert.equal(dom.fontSizes.baseFontSize, 17);
+  assert.deepEqual(savedPatches, []);
+
+  // 越界输入不改界面，也不算用户改动。
+  assert.equal(coordinator.previewFontSize('baseFontSize', 99), null);
+  assert.equal(dom.fontSizes.baseFontSize, 17);
+
+  // 迟到的异步读取不得覆盖正在拖动的字段。
+  resolveLoad({ baseFontSize: 12, cardTitleFontSize: 18 });
+  await pending;
+  assert.equal(dom.fontSizes.baseFontSize, 17);
+  assert.equal(dom.fontSizes.cardTitleFontSize, 18);
+
+  // 防抖计时结束后才真正落盘，且只发一次。
+  await coordinator.saveFontSize('baseFontSize', 17);
+  assert.deepEqual(savedPatches, [{ baseFontSize: 17 }]);
+});
+
+test('client.js debounces font-size persistence and flushes it on change, pointerup and blur', async () => {
+  const clientSource = await readFile(path.join(extensionDirectory, 'client.js'), 'utf8');
+  assert.match(clientSource, /const FONT_SIZE_SAVE_DEBOUNCE_MS = 200;/, '字号落盘必须有约 200ms 的防抖窗口');
+  assert.match(clientSource, /createDebounce\(FONT_SIZE_SAVE_DEBOUNCE_MS/, '防抖应复用 card-search-debounce 的计时器');
+  for (const eventName of ['change', 'pointerup', 'blur']) {
+    assert.match(clientSource, new RegExp(`'${eventName}'`), `${eventName} 必须立即落盘，保证最后一次取值不丢失`);
+  }
+  assert.match(clientSource, /debounce\.flush\(\)/, '收尾事件应调用 flush 而不是重新排期');
 });
 
 test('client.js core controller contains no direct browser network, storage, clipboard, URL or unload calls', async () => {
@@ -684,4 +771,22 @@ test('client.js core controller contains no direct browser network, storage, cli
   assert.doesNotMatch(clientSource, /sendBeacon/, 'client.js 不得直接调用 sendBeacon');
   assert.doesNotMatch(clientSource, /'pagehide'|"pagehide"/, 'client.js 不得直接绑定 pagehide 释放逻辑');
   assert.doesNotMatch(clientSource, /\/api\//, 'client.js 不得硬编码 HTTP /api/ 路径');
+  assert.doesNotMatch(clientSource, /matt-local-panel\.(?:theme|font-size|card-)/, 'client.js 不得残留旧存储键字面量');
+});
+
+test('http-host-adapter.mjs routes theme and font-size preferences through /api/preferences without browser storage', async () => {
+  const adapterSource = await readFile(path.join(extensionDirectory, 'http-host-adapter.mjs'), 'utf8');
+  assert.doesNotMatch(adapterSource, /\blocalStorage\b/, 'HTTP 适配器不得访问 localStorage');
+  assert.doesNotMatch(adapterSource, /getItem|setItem/, 'HTTP 适配器不得使用存储读写');
+  assert.doesNotMatch(adapterSource, /HTTP_PREFERENCE_STORAGE_KEYS/, '存储键定义应已删除');
+  assert.doesNotMatch(adapterSource, /matt-local-panel\.(?:theme|font-size|card-)/, '不得残留旧存储键字面量');
+  assert.doesNotMatch(adapterSource, /\bresolveStorage\b/, '存储解析逻辑应已删除');
+  assert.match(adapterSource, /\/api\/preferences/, 'HTTP 适配器必须调用偏好端点');
+  assert.match(adapterSource, /getHostTheme/, 'system 主题宿主跟随能力必须保留');
+  assert.match(adapterSource, /subscribeHostTheme/, 'system 主题宿主跟随能力必须保留');
+
+  // 字号偏好规格里已无 storageKey：偏好统一走数据目录，旧 localStorage 键名不得复活。
+  const hostSource = await readFile(path.join(extensionDirectory, 'panel-host.mjs'), 'utf8');
+  assert.doesNotMatch(hostSource, /\bstorageKey\b/, 'FONT_SIZE_SPECS 不应再有无人读取的 storageKey 字段');
+  assert.doesNotMatch(hostSource, /matt-local-panel\.(?:theme|font-size|card-)/, 'panel-host.mjs 不得残留旧存储键字面量');
 });

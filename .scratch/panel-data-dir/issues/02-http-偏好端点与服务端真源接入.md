@@ -1,11 +1,11 @@
 # 02: HTTP 偏好端点与服务端真源接入
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: done
+Label: enhancement
 Blocked by: 01
 Assignee: agent
-Updated: 2026-12-13 01:06:38
+Updated: 2026-12-13 01:44:14
 ## 目标
 
 让 VS Code Copilot Canvas 与 `launch-server.cmd` 浏览器端口的主题与字号真正落盘持久化，与 Antigravity 端共用同一份 `ui-preferences.json`，并停止把 `localStorage` 当作任何真源。
@@ -41,3 +41,15 @@ Updated: 2026-12-13 01:06:38
 - [ ] `http-host-adapter.mjs` 中不再存在读写主题/字号的 `localStorage` 代码路径。
 - [ ] `system` 模式仍跟随宿主明暗切换，不因改用服务端而失效。
 - [ ] 相关单测与全量面板测试通过。
+
+## Comments
+
+### agent — 2026-12-12T17:44:14.746Z
+
+已完成并合入集成分支 `integration/panel-data-dir`（提交 2e3a448）。
+
+- `server.mjs` 新增 `GET /api/preferences` 与 `POST /api/preferences`，直接转发 `service.getUiPreferences()` / `service.saveUiPreferences(body)`，沿用既有校验与中文错误文案（非法值 400 且不落盘）。
+- `http-host-adapter.mjs` 的 `load/save/reset` 改走端点，删除 `HTTP_PREFERENCE_STORAGE_KEYS`、`resolveStorage` 与 `localStorage` 读写；`getHostTheme` / `subscribeHostTheme` 保留。
+- 新增 `tests/preferences-endpoint.test.mjs`（读/部分写与原子落盘、非法值 400 + 文件不变 + 跨源 403、换端口重启仍保持）；重写 `tests/host-adapter.test.mjs` 的 HTTP 契约用例并新增适配器源码无 `localStorage` 的断言；更新 `tests/markdown-server.test.mjs` 两处旧断言。
+- 全量面板测试：420 项，419 通过、0 失败、1 跳过。
+

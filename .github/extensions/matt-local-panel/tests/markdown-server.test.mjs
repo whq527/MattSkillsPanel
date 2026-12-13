@@ -1226,11 +1226,11 @@ test('settings expose persistent overall, card-title and card-label font sizes',
   assert.match(html, /id="card-title-font-size" type="range" min="11" max="20" step="1" value="13"/);
   assert.match(html, /id="card-label-font-size" type="range" min="9" max="16" step="1" value="10"/);
   assert.match(html, /id="panel-font-size-value"[^>]*>14 px<\/output>/);
-  assert.match(httpAdapter, /storage\.getItem\(storageKey\)/);
-  assert.match(httpAdapter, /storage\.setItem\(storageKey/);
-  assert.match(httpAdapter, /matt-local-panel\.font-size/);
-  assert.match(httpAdapter, /matt-local-panel\.card-title-font-size/);
-  assert.match(httpAdapter, /matt-local-panel\.card-label-font-size/);
+  assert.match(httpAdapter, /\/api\/preferences/);
+  assert.doesNotMatch(httpAdapter, /localStorage/);
+  assert.doesNotMatch(httpAdapter, /matt-local-panel\.font-size/);
+  assert.doesNotMatch(httpAdapter, /matt-local-panel\.card-title-font-size/);
+  assert.doesNotMatch(httpAdapter, /matt-local-panel\.card-label-font-size/);
   assert.match(panelHost, /--base-font-size/);
   assert.match(client, /FONT_SIZE_SPECS/);
   assert.match(styles, /--card-title-font-size:\s*13px/);
@@ -1942,7 +1942,7 @@ test('filter and sort chips use compact vertical height and spacing with clear f
   assert.match(styles, /\.filter-chip:focus-visible \{[^}]*outline:/);
 });
 
-test('panel settings expose light/dark/system theme switching with localStorage persistence', async (t) => {
+test('panel settings expose light/dark/system theme switching backed by the server preference endpoint', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
@@ -1953,7 +1953,8 @@ test('panel settings expose light/dark/system theme switching with localStorage 
   assert.match(html, /data-theme-option="system"/);
   assert.match(html, /data-theme-option="light"/);
   assert.match(html, /data-theme-option="dark"/);
-  assert.match(httpAdapter, /matt-local-panel\.theme/);
+  assert.match(httpAdapter, /'\/api\/preferences'/);
+  assert.doesNotMatch(httpAdapter, /matt-local-panel\.theme/);
   assert.match(client, /restoreThemePreference\(\)/);
   assert.match(styles, /:root\[data-theme="dark"\]/);
   assert.match(styles, /:root\[data-theme="light"\]/);
