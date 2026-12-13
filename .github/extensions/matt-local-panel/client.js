@@ -498,11 +498,17 @@ function collectExpandedGroupMetrics() {
       ? firstChild.getBoundingClientRect().left
       : childListRect.left + 11;
 
+    // 父卡的 kind / ticketType 一并带上：退到分组标题时（父卡被筛选隐藏）仍能按 kind 判定类型。
     const visibleParents = [...group.querySelectorAll(':scope > .object-group-parents > .object-entry > [data-object-id]')]
-      .map((button) => ({
-        id: button.dataset.objectId,
-        title: button.querySelector('.card-title')?.textContent?.trim() || '',
-      }));
+      .map((button) => {
+        const parent = findObject(button.dataset.objectId);
+        return {
+          id: button.dataset.objectId,
+          title: button.querySelector('.card-title')?.textContent?.trim() || '',
+          ...(parent?.kind ? { kind: parent.kind } : {}),
+          ...(parent?.ticketType ? { ticketType: parent.ticketType } : {}),
+        };
+      });
     const selectedInGroup = selectedId
       && [...childList.querySelectorAll('.child-entry > [data-object-id]')].some((button) => button.dataset.objectId === selectedId);
     const selectedChild = selectedInGroup ? findObject(selectedId) : null;
@@ -512,17 +518,19 @@ function collectExpandedGroupMetrics() {
       selectedChild,
       fallbackTitle: groupTitle,
     });
-    // 父票类型只在父卡仍可见时取得到；退到分组标题时退回按 kind 判定。
-    const resolvedParent = visibleParents.some((parent) => parent.id === resolved.parentId)
-      ? findObject(resolved.parentId)
-      : null;
+    // 父票类型优先取父卡自身的数据；父卡被筛选隐藏、目标退到分组标题时，
+    // 退回所选父级或首个可见父级的 kind/ticketType，完全没有可见父级才落到空串（unclassified）。
+    const owner = visibleParents.find((parent) => parent.id === resolved.parentId) || visibleParents[0] || null;
+    const resolvedParent = owner ? findObject(owner.id) : null;
+    const resolvedKind = resolvedParent?.kind || owner?.kind || '';
+    const resolvedTicketType = resolvedParent?.ticketType || owner?.ticketType || '';
 
     metrics.push({
       groupKey,
       parentId: resolved.parentId,
       parentTitle: resolved.parentTitle,
-      parentKind: resolvedParent?.kind || '',
-      parentTicketType: resolvedParent?.ticketType || '',
+      parentKind: resolvedKind,
+      parentTicketType: resolvedTicketType,
       groupTitle: groupTitle || resolved.parentTitle,
       shouldSelect: resolved.shouldSelect,
       expanded: true,
@@ -1125,7 +1133,8 @@ const ICON_PATHS = {
   arrowDown: 'M8 3.5v9M4.2 8.8 8 12.5l3.8-3.7',
 };
 
-function makeIcon(name, pathData = ICON_PATHS[name], className = 'btn-icon') {
+// 描边图标工厂：路径数据与是否填充由调用方显式给出，不再靠哨兵名（如 'type'）猜。
+function createSvgIcon(pathData, className = 'btn-icon', { filled = false } = {}) {
   const svgNs = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(svgNs, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
@@ -1134,7 +1143,7 @@ function makeIcon(name, pathData = ICON_PATHS[name], className = 'btn-icon') {
   svg.classList.add(className);
   const path = document.createElementNS(svgNs, 'path');
   path.setAttribute('d', pathData);
-  path.setAttribute('fill', name === 'play' ? 'currentColor' : 'none');
+  path.setAttribute('fill', filled ? 'currentColor' : 'none');
   path.setAttribute('stroke', 'currentColor');
   path.setAttribute('stroke-width', '1.6');
   path.setAttribute('stroke-linejoin', 'round');
@@ -1143,9 +1152,13 @@ function makeIcon(name, pathData = ICON_PATHS[name], className = 'btn-icon') {
   return svg;
 }
 
+function makeIcon(name, pathData = ICON_PATHS[name], className = 'btn-icon', options = {}) {
+  return createSvgIcon(pathData, className, { filled: name === 'play', ...options });
+}
+
 // 类型图标与按钮图标同款描边，只是路径来自 type-visual.mjs，且不带按钮尺寸。
 function makeTypeIcon(visual) {
-  return makeIcon('type', visual.icon, 'type-icon');
+  return createSvgIcon(visual.icon, 'type-icon');
 }
 
 // 原始 Type 只在它是文件里写明的事实时才出现在 title 里；推断值不算。
@@ -1160,10 +1173,12 @@ function typeChipText(item) {
 }
 
 // 面板上所有「图标 + 短名」都从这里生成，卡片与预览共用同一套 tone/short name。
+// role="img" 让 aria-label 真正生效：span/generic 角色按 ARIA 规范禁止命名，否则读屏只念得到零碎文本。
 function makeTypeChip(item) {
   const visual = typeVisualOf(item);
   const text = typeChipText(item);
   const chip = makeElement('span', `type-chip type-tone-${visual.tone}`);
+  chip.setAttribute('role', 'img');
   chip.title = text;
   chip.setAttribute('aria-label', text);
   chip.appendChild(makeTypeIcon(visual));
@@ -1259,7 +1274,9 @@ function createCard(item, child = false, hitCount = 0) {
   const top = makeElement('span', topClasses.join(' '));
   const badges = makeElement('span', 'card-badges');
   if (item.ticketNumber) addChip(badges, 'number-chip', `#${item.ticketNumber}`);
-  badges.appendChild(makeTypeChip(item));
+  // 合成父级（virtual-parent）不对应任何票据，正文读取失败的对象类型本来不可知：
+  // 两者都不渲染类型胶囊，免得把「未分类票据」当事实写在一张不存在的卡上。识别胶囊照常给出。
+  if (item.kind !== 'virtual-parent' && !item.readError) badges.appendChild(makeTypeChip(item));
   const recognitionClass = item.recognition === '格式冲突'
     ? 'recognition-chip conflict'
     : item.recognition === '已识别' ? 'recognition-chip' : 'recognition-chip partial';
@@ -1412,12 +1429,13 @@ const cardChip = (keyPrefix, key, value, label, selected, { title = '', ariaLabe
 };
 
 // Type 筛选胶囊的视觉：图标 + 短名；筛选键原样写进 title，值与 dataset 一字不动。
+// 返回的 content 才是胶囊内容节点，title/ariaLabel 是附带属性，避免和 option.label 语义重叠。
 function typeChipOption(option) {
   const visual = typeVisualForValue(option.value);
   const content = makeElement('span', 'filter-chip-type');
   content.appendChild(makeTypeIcon(visual));
   content.appendChild(makeElement('span', '', option.label));
-  return { label: content, title: option.value, ariaLabel: `${option.label}（${option.value}）` };
+  return { content, title: option.value, ariaLabel: `${option.label}（${option.value}）` };
 }
 
 // 在容器里追加一组胶囊，并把焦点还给用户原来停在的那颗（面板会重建节点）。
@@ -1483,7 +1501,8 @@ function appendMultiChipGroup(container, key, label, options, selectedValues, fo
   for (const option of options) {
     const extra = decorate ? decorate(option) : null;
     group.appendChild(cardChip(
-      'filter', key, option.value, extra?.label ?? option.label, selectedValues.includes(option.value), extra || {},
+      'filter', key, option.value, extra?.content ?? option.label, selectedValues.includes(option.value),
+      extra ? { title: extra.title, ariaLabel: extra.ariaLabel } : {},
     ));
   }
   container.appendChild(group);
@@ -2151,7 +2170,8 @@ function renderPreview(item, markdown, { highlight = false } = {}) {
   const fields = document.createElement('dl');
   fields.className = 'preview-meta';
   const values = [
-    ['类型', makeTypeValue(item)],
+    // 与卡片同一口径：合成父级不是票据、正文没读到的对象类型不可知，都不写「未分类票据」。
+    ...(item.kind === 'virtual-parent' || item.readError ? [] : [['类型', makeTypeValue(item)]]),
     ['识别状态', item.recognition || '部分识别'],
     ['Status', item.status || '未记录'],
     ['Status 来源', item.statusSource || '未记录'],
