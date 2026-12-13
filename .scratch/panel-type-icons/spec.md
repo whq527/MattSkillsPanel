@@ -1,7 +1,8 @@
 # 按类型区分卡片：七类显示名与图标
 
-Status: open
-Updated: 2026-12-13 01:06:10
+Status: ready-for-human
+Label: ready-for-human
+Updated: 2026-12-13 14:49:21
 ## 问题背景
 
 面板用一枚纯文字胶囊区分对象类型（[client.js] 的 `createCard` 里 `addChip(badges, 'type-chip', item.typeLabel ...)`），实际标签由 [markdown.mjs] 的 `typeLabel` 派生，共 6 种。三个问题：
@@ -80,3 +81,32 @@ Updated: 2026-12-13 01:06:10
 - #01 类型图标映射模块与类型名收敛（无阻塞）
 - #02 卡片、预览、筛选与回到父票四处落点接入（阻塞：#01）
 - #03 文档：GLOSSARY 补实施票、决策票与三张子类票术语（阻塞：#01）
+
+## Comments
+
+### agent — 2026-12-13T06:49:21.509Z
+
+## 实施完成
+
+3 张实施票全部完成并合入集成分支 `spec/panel-type-icons`。
+
+**提交与合并**
+- #01 e38213c → 合并 f0b1496
+- #03 7bd2482 → 合并 3850b61
+- #02 8f2529a → 合并 c1ba891
+- 代码评审修复 1c51efe + 4ba03bb → 合并（本次提交）
+
+**验收逐条核对**
+1. 7 种类型各自图标 + 短名 → `type-visual.mjs` 的 `TYPE_ICONS` / `TYPE_VISUALS`，7 条路径互不相同（`tests/type-visual.test.mjs` 断言 path 唯一）。
+2. 调研票 / 原型票 / 盘问票三个不同图标与短名 → `tests/type-visual-points.test.mjs` 的 `TYPES` 表逐项断言。
+3. 「地图票据」不再出现 → 生产代码 grep 零命中；map 下的 `Type: task` 子票得 `implementation`（实施票）。
+4. 预览「类型」行同时给短名与 `Type:` 原文 → `makeTypeValue` + 断言 `row.children[2].textContent === 'Type: research'`。
+5. Type 筛选胶囊图标 + 短名、`title` 含原始键值 → `typeChipOption` 返回 `{ content, title: option.value }`；筛选键与 `cardFilters.types` 形态未动，`tests/card-filter.test.mjs` 的筛选行为断言未改。
+6. 卡片上无重复 `Type: xxx` 胶囊 → facts 行那条 `addChip` 已删，`tests/type-visual-points.test.mjs` 断言 facts 内无 `Type:` 文本。
+7. 亮暗主题颜色全部取自现有变量 → `.type-tone-*` 只给 `border-color` 与 `.type-icon` 的 `color`，引用 `--info` / `--accent` / `--accent-line` / `--info-line` / `--warning` / `--danger` / `--muted`；**未新增任何 CSS 变量**（测试断言 `--*-text` 不存在）；短名文字用 `--muted`（亮 4.82:1 / 暗 6.48:1）。
+8. 全量面板测试通过 → 443 项、442 通过、0 失败、1 跳过（该跳过为既有用例）。
+
+**额外**：`npm run build:app` 与 `npm run build:plugin` 均通过（653.0 KiB，在限制内）。
+
+请点规格详情页的「完成」按钮做收口核对。
+
