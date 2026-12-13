@@ -445,3 +445,29 @@ test('resolves actual parentId in dual-parent folder groups when a child ticket 
   assert.equal(navTarget.label, '回到父票：部署探索地图');
   assert.equal(navTarget.bottomLabel, '跳到末尾子票：deploy');
 });
+
+test('carries the parent type visual through the nav target without changing labels', () => {
+  const target = resolveBackToParentTarget({
+    viewport: VIEWPORT,
+    groups: [{
+      groupKey: 'feature:deploy',
+      parentId: 'parent:.scratch/deploy/map.md',
+      parentTitle: '部署探索地图',
+      parentKind: 'map',
+      shouldSelect: true,
+      expanded: true,
+      childCount: 8,
+      groupTop: -400,
+      parentBottom: -120,
+      childListTop: -112,
+      childListBottom: 950,
+      childContentLeft: 72,
+    }],
+  });
+  // 图标只加视觉层：label 仍是纯文本，供 aria-label 原样使用。
+  assert.equal(target.label, '回到父票：部署探索地图');
+  assert.equal(target.type.key, 'map');
+  assert.equal(target.type.label, '探索地图');
+  assert.equal(target.type.tone, 'accent');
+  assert.equal(typeof target.type.icon, 'string');
+});

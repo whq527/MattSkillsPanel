@@ -1125,9 +1125,9 @@ test('the sort chips split parent and child controls under the Label group and u
 
   const sortStart = client.indexOf('function renderCardSortControls(container = cardFilterControls, focus = {})');
   const sortBlock = client.slice(sortStart, client.indexOf('\nfunction renderCardFilterControls(view)', sortStart));
-  // 复用筛选胶囊的类与 aria-pressed 语义，键盘可达（原生 button）。
-  assert.match(client, /const cardChip = \(keyPrefix, key, value, label, selected\) => \{/);
-  assert.match(client, /makeElement\('button', `filter-chip\$\{keyPrefix === 'sort' \? ' sort-chip' : ''\}`, label\)/);
+  // 复用筛选胶囊的类与 aria-pressed 语义，键盘可达（原生 button）；label 既可以是文本也可以是节点。
+  assert.match(client, /const cardChip = \(keyPrefix, key, value, label, selected, \{ title = '', ariaLabel = '' \} = \{\}\) => \{/);
+  assert.match(client, /makeElement\('button', `filter-chip\$\{keyPrefix === 'sort' \? ' sort-chip' : ''\}`\)/);
   assert.match(client, /button\.setAttribute\('aria-pressed', String\(selected\)\)/);
   // 父票只提供方向切换（固定按更新），子票提供依据与方向两组切换，标签与 aria-label 清晰区分。
   assert.match(sortBlock, /key: CARD_SORT_GROUP_KEYS\.parentDirection, label: '父票排序', roleLabel: '父票排序（按更新）'/);
