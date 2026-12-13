@@ -1,7 +1,7 @@
 # 面板数据目录与界面偏好的磁盘真源
 
-Status: open
-Updated: 2026-12-13 02:28:21
+Status: closed
+Updated: 2026-12-13 12:46:39
 ## 问题背景
 
 面板有三处可写状态：提示词模板覆盖、最近工作区历史、界面偏好（主题与三档字号）。前两者已经在磁盘上，界面偏好却仍分裂成两套机制：
@@ -36,13 +36,13 @@ Updated: 2026-12-13 02:28:21
 
 ## 验收标准
 
-- [ ] Copilot Canvas 与 `launch-server.cmd` 浏览器中修改主题或任一档字号后，关闭并重新打开面板（端口可不同）仍保持设置。
-- [ ] `GET /api/preferences` 返回与 `ui-preferences.json` 当前内容一致的四项；`POST /api/preferences` 接受部分字段、拒绝非法值且不覆盖已有合法值。
-- [ ] 未显式指定数据目录时，三份 JSON 全部写入 `.github/extensions/matt-local-panel/.data/`，扩展根目录不再产生任何状态文件。
-- [ ] `.data/.gitignore` 存在且内容为 `*`，`git status` 在该目录下不显示任何未跟踪文件。
-- [ ] Antigravity 插件模式下三份文件仍写入 `${PLUGIN_DATA}`，行为与改动前一致。
-- [ ] `MATT_PANEL_DATA_DIR` 覆盖仍优先生效，可让多宿主共享同一份配置。
-- [ ] 全量面板测试通过，且原有「不得写入安装目录」类断言改为针对 `.data` 之外。
+- [x] Copilot Canvas 与 `launch-server.cmd` 浏览器中修改主题或任一档字号后，关闭并重新打开面板（端口可不同）仍保持设置。
+- [x] `GET /api/preferences` 返回与 `ui-preferences.json` 当前内容一致的四项；`POST /api/preferences` 接受部分字段、拒绝非法值且不覆盖已有合法值。
+- [x] 未显式指定数据目录时，三份 JSON 全部写入 `.github/extensions/matt-local-panel/.data/`，扩展根目录不再产生任何状态文件。
+- [x] `.data/.gitignore` 存在且内容为 `*`，`git status` 在该目录下不显示任何未跟踪文件。
+- [x] Antigravity 插件模式下三份文件仍写入 `${PLUGIN_DATA}`，行为与改动前一致。
+- [x] `MATT_PANEL_DATA_DIR` 覆盖仍优先生效，可让多宿主共享同一份配置。
+- [x] 全量面板测试通过，且原有「不得写入安装目录」类断言改为针对 `.data` 之外。
 
 ## 明确不做（Out of Scope）
 
@@ -81,3 +81,29 @@ Updated: 2026-12-13 02:28:21
 
 请点规格详情页的「完成」按钮做收口核对。
 
+### agent — 收尾复核
+
+用户确认关闭。复核均在干净的本地长期分支 `main` @ `5eee272`（`5eee27243181c35565847903d72445dd7ab8dee6`）上实跑。
+
+**逐票核查**
+- **#01**：`data-directory.mjs` 回退改为 `<扩展目录>/.data`；`panel-service.mjs` 移除显式 `fallbackDirectory: extensionDirectory` 覆盖；新增 `.data/.gitignore`（内容 `*`）；根 `.gitignore` 删除两条被取代规则；`panel-service.test.mjs` / `recent-workspaces.test.mjs` / `launch-server.test.mjs` 断言随之更新。
+- **#02**：`server.mjs` 新增 `GET /api/preferences` 与 `POST /api/preferences`（直接转发服务层，沿用既有校验与中文文案，非法值 400 不落盘）；`http-host-adapter.mjs` 的 `load/save/reset` 改走端点，删除 `HTTP_PREFERENCE_STORAGE_KEYS`、`resolveStorage` 与全部 `localStorage` 路径，保留 `getHostTheme` / `subscribeHostTheme`；新增 `tests/preferences-endpoint.test.mjs`。
+- **#03**：新增 `docs/adr/0009-panel-data-directory.md`（状态/背景/决策/影响/备选方案，含三条必写拒绝理由）；`0004` 顶部补交叉引用；`GLOSSARY.md` 新增「面板数据目录」「界面偏好」。
+
+**验收逐条核对**
+1. 换端口重开仍保持偏好 → `preferences persist across server restarts that share a data directory`。
+2. 端点返回与磁盘一致、部分更新、非法值 400 且不改文件 → `preferences-endpoint.test.mjs` 三个用例。
+3. 默认写入 `.data/`、扩展根不产生状态文件 → `no state file is written into the extension install directory root`（实跑后根目录无 `prompt-templates.json` / `recent-workspaces.json` / `ui-preferences.json`）。
+4. `.data/.gitignore` 为 `*` 且生效 → `git check-ignore --no-index` 双向验证：`.data/x.json` exit 0、安装根 `x.json` exit 1，`-v` 显示命中 `.data/.gitignore:1:*`。
+5. Antigravity 仍写 `${PLUGIN_DATA}` → `antigravity-plugin/mcp_config.json` 未改，`antigravity-plugin-build.test.mjs` 覆盖。
+6. `MATT_PANEL_DATA_DIR` 优先 → `resolvePanelDataDirectory follows env override > explicit option > fallback directory`。
+7. 全量测试通过、安装目录类断言已改 → 见下。
+
+**交付证明**
+- 分支与提交：`main` @ `5eee272`，工作区干净（`git status --short` 为空）。
+- `node --test .github/extensions/matt-local-panel/tests/*.test.mjs` → exit 0（`425 tests / 424 pass / 0 fail / 1 skipped`）。
+- `node scripts/build-mcp-app.mjs` → exit 0（`648.0 KiB`，在限制内）。
+
+**遗留**
+- 未推送：`main` 领先 `origin/main` 17 个提交，按用户要求暂不推送。
+- 规格非目标项（不迁移旧数据、不分片偏好、不固定端口、不改 `${PLUGIN_DATA}`）均未触碰。
