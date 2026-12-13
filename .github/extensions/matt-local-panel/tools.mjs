@@ -13,7 +13,7 @@ const FEATURE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const WRITE_FIELDS = ['type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'comment'];
 const BLOCKED_BY_SCHEMA = {
   type: 'array',
-  description: '票据可用同目录正整数票号；规格和实施任务票可用指向 .scratch 内 spec.md 或具体任务票的相对路径。',
+  description: '票据可用同目录正整数票号；规格和实施票可用指向 .scratch 内 spec.md 或具体任务票的相对路径。',
   items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', minLength: 1 }] },
 };
 // ponytail: dependency mutations serialize per workspace; use graph-component locks if contention matters.
@@ -118,7 +118,7 @@ function checkedBlockedBy(value, kind, ticketType) {
         throw new Error('blockedBy 路径必须指向 .scratch 下的 spec.md 或具体票据文件。');
       }
       if (owner !== 'spec' && owner !== 'map-ticket' && owner !== 'ticket') {
-        throw new Error('只有规格、实施任务票与探索决策票可以使用 blockedBy 路径。');
+        throw new Error('只有规格、实施票与决策票可以使用 blockedBy 路径。');
       }
       return parsed.values[0];
     }
@@ -446,7 +446,7 @@ async function dependencyGraphError(root, relativePath, feature, kind, ticketNum
       const target = resolution.records[0];
       const targetAllowed = target.kind === 'spec' || target.kind === 'map' || isDecisionType(target.ticketType) || target.ticketType === 'task';
       if (!targetAllowed) {
-        return { message: `Blocked by 路径必须指向规格、实施任务票、探索决策票或探索地图：${reference}。`, data: { reference } };
+        return { message: `Blocked by 路径必须指向规格、实施票、决策票或探索地图：${reference}。`, data: { reference } };
       }
     }
     const target = resolution.records[0];

@@ -38,7 +38,7 @@ function ticket(overrides = {}) {
     relativePath: '.scratch/demo/issues/20-example.md',
     kind: 'ticket',
     ticketNumber: '20',
-    typeLabel: '实施任务票',
+    typeLabel: '实施票',
     ticketType: 'task',
     title: '示例票据',
     status: 'ready-for-agent',

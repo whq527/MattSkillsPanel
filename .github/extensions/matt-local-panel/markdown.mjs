@@ -1,3 +1,5 @@
+import { typeVisualOf } from './type-visual.mjs';
+
 const TRIAGE_LABELS = new Set([
   'needs-triage',
   'needs-info',
@@ -572,7 +574,7 @@ export function parseMattMarkdown({
   }
   if (kind === 'ticket' && parentKind === 'map'
     && status !== '未记录' && !KNOWN_STATUSES.has(normalized(status))) {
-    addFinding(`探索决策票的 Status 值无法识别：${status}。`);
+    addFinding(`探索地图下的票据 Status 值无法识别：${status}。`);
   }
 
   const assigneeValues = visibleValues(outside, 'Assignees?');
@@ -714,17 +716,9 @@ export function parseMattMarkdown({
 
   const description = descriptionFrom(outside);
 
-  let typeLabel;
-  if (kind === 'spec') typeLabel = '规格';
-  else if (kind === 'map') typeLabel = '探索地图';
-  else if (kind === 'map-ticket') typeLabel = '地图票据';
-  else if (ticketType === 'task') typeLabel = '实施任务票';
-  else if (['research', 'prototype', 'grilling'].includes(ticketType)) typeLabel = '探索决策票';
-  else typeLabel = '未分类票据';
-
   return {
     kind,
-    typeLabel,
+    typeLabel: typeVisualOf({ kind, ticketType }).label,
     ticketType: ticketType || null,
     ticketTypeSource,
     typeIssue,

@@ -215,10 +215,28 @@ test('type and label facets OR within each group and AND across groups', () => {
   assert.deepEqual(view.unowned, []);
   assert.equal(view.visibleCount, 2);
   assert.equal(view.totalCount, 4);
-  assert.deepEqual(view.typeOptions.map(({ value }) => value), [
-    'spec', 'map', 'ticket:task', 'ticket:research',
+  assert.deepEqual(view.typeOptions, [
+    { value: 'spec', label: '规格' },
+    { value: 'map', label: '探索地图' },
+    { value: 'ticket:task', label: '实施票' },
+    { value: 'ticket:research', label: '调研票' },
   ]);
   assert.deepEqual(new Set(view.labelOptions), new Set(['bug', 'enhancement']));
+});
+
+test('filter labels fall back to the same short names for unknown or unselected values', () => {
+  const spec = parent('spec', 'spec', 'open', []);
+  const unknown = ticket('unknown', 'spike', 'open', spec.id);
+  const view = deriveCardFilterView({ parents: [spec], tickets: [unknown] }, {
+    status: 'all',
+    types: ['ticket:spike', 'kind:virtual-parent', 'ticket:research'],
+  });
+  assert.deepEqual(view.typeOptions, [
+    { value: 'spec', label: '规格' },
+    { value: 'ticket:spike', label: '未分类票据' },
+    { value: 'kind:virtual-parent', label: '未分类票据' },
+    { value: 'ticket:research', label: '调研票' },
+  ]);
 });
 
 test('blocked view includes only matching blocked tickets and their direct unfinished blockers with implementation tier first', () => {
