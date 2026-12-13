@@ -200,7 +200,7 @@ export function resolveBackToParentTarget({
       groupKey: resolvedGroupKey,
       parentId: typeof parentId === 'string' && parentId ? parentId : resolvedGroupKey,
       parentTitle: title,
-      type: typeVisualOf(parentKind ? { kind: parentKind } : { ticketType: parentTicketType }),
+      type: typeVisualOf({ kind: parentKind, ticketType: parentTicketType }),
       shouldSelect: Boolean(shouldSelect),
       label: formatBackToParentLabel(title),
       bottomLabel: formatJumpToLastChildLabel(bottomTitle),

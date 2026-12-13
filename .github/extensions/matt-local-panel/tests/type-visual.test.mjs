@@ -84,3 +84,48 @@ test('every type key has its own icon path data', () => {
   assert.equal(new Set(paths).size, paths.length);
   assert.equal(typeIconPath('unknown-key'), typeIconPath('unclassified'));
 });
+
+test('every type tone color clears 4.5:1 against the pill background in both themes', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../styles.css', import.meta.url), 'utf8');
+  // 只取 :root 与 :root[data-theme="dark"] 两个变量块：亮暗主题共用同一套 .type-tone-*。
+  const blockOf = (start) => css.slice(css.indexOf(start), css.indexOf('\n}', css.indexOf(start)));
+  const variable = (block, name) => block.match(new RegExp(`--${name}:[^;\\n]*?(#[0-9A-Fa-f]{3,6})`))?.[1];
+  const channels = (hex) => [0, 2, 4].map((i) => parseInt(hex.replace('#', '').slice(i, i + 2), 16) / 255);
+  const luminance = (hex) => {
+    const [r, g, b] = channels(hex).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+
+  // CSS 类 → 实际取用的文字变量；border-color 用 *-line，不参与对比度。
+  const TONE_VARIABLES = {
+    info: 'info',
+    accent: 'accent-text',
+    'accent-line': 'accent-line-text',
+    'info-line': 'info-text',
+    warning: 'warning-text',
+    danger: 'danger',
+    muted: 'muted',
+  };
+  const requiresTextVariable = (tone) => assert.match(
+    css,
+    new RegExp(`\\.type-tone-${tone} \\{ color: var\\(--${TONE_VARIABLES[tone]}\\)`),
+    `${tone} 必须用高对比文字色`,
+  );
+  for (const tone of Object.keys(TONE_VARIABLES)) requiresTextVariable(tone);
+
+  for (const theme of [':root {', ':root[data-theme="dark"] {']) {
+    const block = blockOf(theme);
+    const background = variable(block, 'surface-muted');
+    for (const [tone, name] of Object.entries(TONE_VARIABLES)) {
+      const value = variable(block, name);
+      assert.ok(value, `${theme} 缺少 --${name}`);
+      const ratio = contrast(value, background);
+      assert.ok(ratio >= 4.5, `${theme} ${tone} 对比度只有 ${ratio.toFixed(2)}:1`);
+    }
+  }
+});

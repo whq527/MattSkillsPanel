@@ -15,9 +15,15 @@
   --accent-hover: #116B32;
   --accent-soft: #DDEBD6;
   --accent-line: #7FAE8C;
+  /* 描边色（*-line）在浅纸上只有 2:1 左右，不能当 10px 文字色；
+     *-text 是同族里能过 4.5:1 的一档，只给类型胶囊这类小字用。
+     accent / accent-line 两档保留两个可区分的绿（地图 vs 实施票）。 */
+  --accent-text: #136B2B;
+  --accent-line-text: #2F6B45;
   --info: #2456C9;
   --info-soft: #DCE6FA;
   --info-line: #8FAEE6;
+  --info-text: #1D47AE;
   /* 悬停底色：以前直接借 --surface-muted（纸面同族），深色下压不出层次也看不出反色；
      这里单独给一档更饱和的底色与同族的反色文字，深色下再覆盖成偏青蓝的一对。 */
   --hover-bg: #D3E8D6;
@@ -28,6 +34,7 @@
   --warning: #B45309;
   --warning-bg: #FBE7C2;
   --warning-line: #D9A45A;
+  --warning-text: #95450A;
   --danger: #B91C1C;
   --danger-bg: #F8DCD4;
   --danger-line: #D8806F;
@@ -1413,12 +1420,13 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   white-space: nowrap;
 }
 .type-icon { width: 13px; height: 13px; flex: none; }
-/* 7 档色调只取现有变量，亮暗主题共用一套（变量在暗色块已重定义）。 */
+/* 7 档色调只取现有变量，亮暗主题共用一套（变量在暗色块已重定义）。
+   文字色一律用能过 4.5:1 的 *-text / 档色；*-line 只做 border-color（浅纸上只有 1.8–2.7:1）。 */
 .type-tone-info { color: var(--info); border-color: var(--info-line); }
-.type-tone-accent { color: var(--accent); border-color: var(--accent-line); }
-.type-tone-accent-line { color: var(--accent-line); border-color: var(--accent-line); }
-.type-tone-info-line { color: var(--info-line); border-color: var(--info-line); }
-.type-tone-warning { color: var(--warning); border-color: var(--warning-line); }
+.type-tone-accent { color: var(--accent-text); border-color: var(--accent-line); }
+.type-tone-accent-line { color: var(--accent-line-text); border-color: var(--accent-line); }
+.type-tone-info-line { color: var(--info-text); border-color: var(--info-line); }
+.type-tone-warning { color: var(--warning-text); border-color: var(--warning-line); }
 .type-tone-danger { color: var(--danger); border-color: var(--danger-line); }
 .type-tone-muted { color: var(--muted); border-color: var(--line); }
 /* 预览「类型」行：短名带色调，原始 Type 退回普通文字，避免又变成一枚灰胶囊。 */
@@ -1561,35 +1569,62 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   align-items: center;
   justify-content: center;
   gap: 2px;
+  /* 几何恒为 28×28：child-nav-controls 的 left/top 与 BACK_TO_PARENT_BUTTON_SIZE 都按它算。
+     左侧只剩 6px 余量（left = childContentLeft - 28 - gap），按钮自身一放宽就会压住子卡，
+     所以宽版面的短名改用按钮右侧的绝对定位胶囊显示，点击目标与定位数学都不变。 */
+  position: relative;
   width: 28px;
-  height: 28px;
   min-width: 28px;
+  height: 28px;
   min-height: 28px;
   padding: 0;
   border: 1.5px solid var(--accent-line);
   border-radius: 999px;
-  color: var(--accent);
+  /* 图标是小尺寸描边，用能过 4.5:1 的文字档，描边仍留 --accent-line。 */
+  color: var(--accent-text);
   background: var(--surface);
   box-shadow: var(--hard-shadow-sm);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 120ms ease;
 }
 .back-to-parent-button[hidden] { display: none; }
-/* 浮层是定位计算里的 28×28 圆钮，左侧留给它的只有分组边距那几十像素：
-   两个小图标（返回箭头 + 父票类型）刚好放得下，短名文案一律只给读屏，
-   既不撑宽按钮压住子卡，也不动 child-nav-controls 的定位计算。 */
-.back-to-parent-button .btn-icon { width: 11px; height: 11px; }
-.back-to-parent-button .type-icon { width: 11px; height: 11px; }
+/* 宽版面：箭头 + 类型图标留在 28×28 圆钮里，父票短名贴在右侧、带底色可读。
+   短名不参与布局，所以既不撑宽按钮压住子卡，也不影响 child-nav-controls 的定位计算。 */
+.back-to-parent-button .btn-icon { width: 12px; height: 12px; flex: none; }
+.back-to-parent-button .type-icon { width: 12px; height: 12px; flex: none; }
 .back-to-parent-button .nav-label {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 4px);
+  z-index: 1;
+  max-width: 7em;
+  padding: 2px 8px;
+  overflow: hidden;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--hard-shadow-sm);
+  color: var(--accent-text);
+  font-size: .72rem;
+  font-weight: 700;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+/* 窄屏（JS 按 max-width: 800px 加上的 --fixed 浮层）退回纯图标：短名只留给读屏。
+   选择器比上面的宽版面规则多一层，靠特异性覆盖，不靠书写顺序。 */
+.child-nav-controls--fixed .back-to-parent-button .nav-label {
   position: absolute;
   width: 1px;
   height: 1px;
   padding: 0;
   margin: -1px;
   overflow: hidden;
+  border: 0;
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
-  border: 0;
 }
 .back-to-parent-button:hover:not(:disabled) {
   border-color: var(--frame);
@@ -1837,6 +1872,19 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .skill-detail-layout { grid-template-columns: 1fr; }
   .skill-detail-toc { max-height: 26vh; }
   .skill-detail-body { max-height: none; }
+  /* 窄屏放不下图标旁的父票短名：只保留 28×28 圆钮（按钮本来就是 28 宽），短名留给读屏。
+     与 .child-nav-controls--fixed 是同一件事的 CSS 兜底（该 class 由 client.js 在窄版面加上）。 */
+  .child-nav-controls .back-to-parent-button .nav-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
 }
 
 @media (max-width: 520px) {
@@ -1869,15 +1917,19 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   --accent-hover: #86D5A0;
   --accent-soft: #23372A;
   --accent-line: #4D7A5C;
+  --accent-text: #86D5A0;
+  --accent-line-text: #7FC79A;
   --info: #9CB8F0;
   --info-soft: #243045;
   --info-line: #48608F;
+  --info-text: #B9CDF7;
   --teal: #5ED1BC;
   --teal-soft: #1F3A36;
   --teal-line: #3E7A70;
   --warning: #F2C46B;
   --warning-bg: #3D3420;
   --warning-line: #7A6A3A;
+  --warning-text: #F2C46B;
   --danger: #FF9C8A;
   --danger-bg: #3F2A25;
   --danger-line: #7A4A40;
@@ -1932,15 +1984,19 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
     --accent-hover: #86D5A0;
     --accent-soft: #23372A;
     --accent-line: #4D7A5C;
+    --accent-text: #86D5A0;
+    --accent-line-text: #7FC79A;
     --info: #9CB8F0;
     --info-soft: #243045;
     --info-line: #48608F;
+    --info-text: #B9CDF7;
     --teal: #5ED1BC;
     --teal-soft: #1F3A36;
     --teal-line: #3E7A70;
     --warning: #F2C46B;
     --warning-bg: #3D3420;
     --warning-line: #7A6A3A;
+    --warning-text: #F2C46B;
     --danger: #FF9C8A;
     --danger-bg: #3F2A25;
     --danger-line: #7A4A40;

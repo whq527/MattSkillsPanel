@@ -157,6 +157,8 @@ test('the type chip keeps the written Type value in its title and aria-label', (
   const visible = iconApi.makeTypeChip({ kind: 'ticket', ticketType: 'research', ticketTypeSource: 'visible' });
   assert.equal(visible.title, '调研票（Type: research）');
   assert.equal(visible.attributes['aria-label'], '调研票（Type: research）');
+  // span 是 generic 角色，按 ARIA 规范不能命名；挂 role="img" 后 aria-label 才生效。
+  assert.equal(visible.attributes.role, 'img');
 
   // 推断出来的 Type 不是文件里的事实，不能写进 title。
   const inferred = iconApi.makeTypeChip({ kind: 'ticket', ticketType: 'task', ticketTypeSource: 'inferred' });
@@ -238,4 +240,35 @@ test('the card facts row no longer repeats the Type value', () => {
   const facts = collect(card, (node) => node.className === 'card-facts')[0];
   const repeated = collect(facts, (node) => String(node.textContent).startsWith('Type:'));
   assert.deepEqual(repeated, []);
+});
+
+test('synthesized objects skip the type chip but keep the recognition chip', () => {
+  // 虚拟父级不是票据，正文读取失败的对象类型不可知：两者都不该被标成「未分类票据」。
+  for (const item of [
+    {
+      id: 'virtual:demo',
+      kind: 'virtual-parent',
+      title: '归属未确定',
+      relativePath: '.scratch/demo',
+      recognition: '部分识别',
+      status: '不适用',
+      virtual: true,
+    },
+    {
+      id: 'ticket:unread',
+      kind: 'ticket',
+      ticketNumber: '7',
+      title: '#7',
+      relativePath: '.scratch/demo/issues/07-broken.md',
+      recognition: '部分识别',
+      status: '未读取',
+      readError: '正文读取失败',
+    },
+  ]) {
+    const card = createCard(item);
+    const badges = collect(card, (node) => node.className === 'card-badges')[0];
+    assert.deepEqual(collect(badges, (node) => node.className.startsWith('type-chip')), [], item.relativePath);
+    // 识别胶囊仍在（测试里 addChip 是桩，只写 textContent），只是不再给这类对象补类型。
+    assert.equal(badges.children.filter((node) => node.textContent === '部分识别').length, 1, item.relativePath);
+  }
 });

@@ -1082,6 +1082,9 @@ test('serves the action modules the panel imports, and only same-origin', async 
     ['/prompt-overrides.mjs', /export function promptTemplateText/],
     ['/markdown.mjs', /export function isCompletedStatus/],
     ['/card-filter.mjs', /export function deriveCardFilterView/],
+    // type-visual 是 markdown.mjs / card-filter.mjs / client.js 与 back-to-parent.mjs 的静态依赖：
+    // 漏挂它整份模块图不执行，卡片类型图标与短名都不会出现。
+    ['/type-visual.mjs', /export function typeVisualOf/],
     // 排序模块是 card-filter 的静态依赖：漏挂整份模块图不执行，卡片区会一片空白。
     ['/group-order.mjs', /export function orderGroups/],
     ['/card-search.mjs', /export function countBodyHits/],
