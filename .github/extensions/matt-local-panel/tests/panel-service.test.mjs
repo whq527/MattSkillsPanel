@@ -387,8 +387,9 @@ test('the panel data directory carries its own git ignore rule', async (t) => {
   if (inside.error || inside.status !== 0) return;
   if (String(inside.stdout).trim() !== 'true') return;
 
+  // --no-index 让 git 只按忽略规则判断，不要求该路径真实存在于索引或磁盘。
   const probe = path.join(dataDirectory, 'ignore-rule-probe.json');
-  const checked = spawnSync('git', ['check-ignore', '-q', '--', probe], { cwd: extensionDirectory });
+  const checked = spawnSync('git', ['check-ignore', '-q', '--no-index', '--', probe], { cwd: extensionDirectory });
   t.diagnostic(`git check-ignore exit=${checked.status}`);
   assert.equal(checked.status, 0, `.data 下的状态文件应被目录自带规则忽略：${checked.stderr || ''}`);
 });
