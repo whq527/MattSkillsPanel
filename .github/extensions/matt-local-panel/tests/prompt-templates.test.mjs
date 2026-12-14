@@ -64,7 +64,7 @@ test('the template catalog covers each existing prompt entry and shared section'
     'newWayfinder', 'newSpec', 'newBugWayfinder', 'setupRun',
     'tpl.diagnose', 'tpl.takeover', 'tpl.supplement', 'tpl.fix',
     'tpl.grill', 'tpl.research', 'tpl.prototype', 'tpl.execute', 'tpl.implement', 'tpl.review', 'tpl.route',
-    'specSupplement', 'specSplit', 'specExecute', 'specComplete', 'mapInspect', 'mapExecute', 'complete',
+    'specSupplement', 'specSplit', 'specExecute', 'mapInspect', 'mapExecute', 'complete',
     'tpl.handoff1', 'tpl.handoff2', 'fixate', 'checkup',
     'shared.firstPrinciples', 'shared.investigation', 'shared.sharedTools',
     'shared.mapTicketAdvance', 'shared.mapTicketAdvanceOpening', 'shared.mapTicketAdvanceWrapUp',
@@ -85,7 +85,8 @@ test('issue prompts use the local Matt MCP tool names and supported operations',
     assert.ok(templates.get('setupRun').includes(name), `missing Antigravity MCP tool ${name} in setupRun`);
   }
   assert.match(templates.get('specSplit'), /kind="ticket".*ticketType="task"/);
-  assert.match(templates.get('specComplete'), /status="closed".*工具没有 `close` 参数/);
+  assert.match(templates.get('complete'), /status="closed".*工具没有 `close` 参数/);
+  assert.equal(templates.get('complete').startsWith('/'), false);
   assert.match(templates.get('shared.sharedTools'), /没有 issue_report 工具/);
 });
 

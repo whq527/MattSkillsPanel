@@ -38,10 +38,9 @@ const CONTAINER_LABELS = Object.freeze({
   specSupplement: '补充规格并建票',
   specSplit: '拆分规格',
   specExecute: '执行规格',
-  specComplete: '完成规格',
   mapInspect: '检查探索地图',
   mapExecute: '推进探索地图',
-  complete: '完成探索地图',
+  complete: '收口（规格 / 探索地图）',
 });
 const SHORTCUT_LABELS = Object.freeze({
   handoff1: '交接（写交接文档）',

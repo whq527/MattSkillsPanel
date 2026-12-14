@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt, buildSpecSupplementPrompt } from '../actions.mjs';
+import { loadPromptConfiguration } from '../prompt-templates.mjs';
 
 class FakeElement {
   constructor(tagName) {
@@ -24,6 +26,8 @@ class FakeElement {
   setAttribute(name, value) {
     this.attributes[name] = String(value);
   }
+
+  addEventListener() {}
 }
 
 globalThis.document = { createElement: (tagName) => new FakeElement(tagName) };
@@ -106,4 +110,123 @@ test('renders a dual-parent folder with tiered children and one collapse key', (
       ['implementation', 'decision'],
     );
   }
+});
+
+test('createCardAction renders commandless parent closeout at any progress and deduplicates at 100%', async () => {
+  const { config: promptConfiguration } = await loadPromptConfiguration(extensionDirectory);
+  const { createCardAction } = new Function(
+    'makeIcon',
+    'buildActionPrompt',
+    'buildMapAdvancePrompt',
+    'buildSpecSupplementPrompt',
+    'buildParentClosePrompt',
+    'promptConfiguration',
+    'snapshot',
+    'copyObjectAction',
+    `${slice('makeElement', 'promptTemplateIsDirty')}\n`
+    + `${slice('actionBuildersFor', 'renderErrors')}\n`
+    + 'return { createCardAction };',
+  )(
+    (name) => {
+      const icon = new FakeElement('span');
+      icon.attributes.icon = name;
+      return icon;
+    },
+    buildActionPrompt,
+    buildMapAdvancePrompt,
+    buildSpecSupplementPrompt,
+    buildParentClosePrompt,
+    promptConfiguration,
+    { root: 'D:\\work\\demo' },
+    () => {},
+  );
+
+  const buttonSummary = (row) => collect(row, (node) => node.tagName === 'BUTTON').map((button) => ({
+    secondary: button.className.includes('card-action-button--secondary'),
+    texts: button.children.filter((child) => child.textContent).map((child) => child.textContent),
+  }));
+
+  const makeParent = (overrides = {}) => ({
+    id: 'parent:.scratch/demo/spec.md',
+    relativePath: '.scratch/demo/spec.md',
+    kind: 'spec',
+    typeLabel: '规格',
+    ticketType: null,
+    title: '示例父级',
+    status: 'open',
+    assignee: '未记录',
+    blockedBy: [],
+    blocked: false,
+    labels: [],
+    parentKind: null,
+    parentId: null,
+    ownershipConfirmed: true,
+    recognition: '已识别',
+    findings: [],
+    childrenKnown: true,
+    progress: { done: 1, total: 3, percent: 33 },
+    ...overrides,
+  });
+
+  // 未满 100% 规格：主按钮 + 补充规格并建票 + 次级无命令「收口」，带命令按钮统一显示中文说明 + 命令。
+  assert.deepEqual(buttonSummary(createCardAction(makeParent())), [
+    { secondary: false, texts: ['执行', '/implement-spec'] },
+    { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
+    { secondary: true, texts: ['收口'] },
+  ]);
+
+  // 100% 规格：主按钮即「收口」，不再重复次级「收口」，仍保留「补充规格并建票」。
+  assert.deepEqual(buttonSummary(createCardAction(makeParent({ progress: { done: 3, total: 3, percent: 100 } }))), [
+    { secondary: false, texts: ['收口'] },
+    { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
+  ]);
+
+  // 终态规格：无「收口」，仅保留「补充规格并建票」。
+  assert.deepEqual(buttonSummary(createCardAction(makeParent({ status: 'closed', progress: { done: 3, total: 3, percent: 100 } }))), [
+    { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
+  ]);
+
+  // 0/0 探索地图：主按钮「检查 /wayfinder」（mapInspect）+ 次级「收口」，不重复第二个 /wayfinder。
+  const mapBase = { kind: 'map', relativePath: '.scratch/demo/map.md', typeLabel: '探索地图', status: 'needs-triage' };
+  assert.deepEqual(buttonSummary(createCardAction(makeParent({ ...mapBase, progress: { done: 0, total: 0, percent: 0 } }))), [
+    { secondary: false, texts: ['检查', '/wayfinder'] },
+    { secondary: true, texts: ['收口'] },
+  ]);
+
+  // 未满 100% 探索地图：主按钮「推进/补充 /wayfinder」+ 次级「收口」，与满进度次级文案一致。
+  assert.deepEqual(buttonSummary(createCardAction(makeParent(mapBase))), [
+    { secondary: false, texts: ['推进/补充', '/wayfinder'] },
+    { secondary: true, texts: ['收口'] },
+  ]);
+
+  // 100% 探索地图：主按钮「收口」+ 次级「推进/补充 /wayfinder」，不重复「收口」。
+  assert.deepEqual(buttonSummary(createCardAction(makeParent({ ...mapBase, progress: { done: 9, total: 9, percent: 100 } }))), [
+    { secondary: false, texts: ['收口'] },
+    { secondary: true, texts: ['推进/补充', '/wayfinder'] },
+  ]);
+
+  // 已收口探索地图（closed / resolved / done）：保留次级「推进/补充 /wayfinder」。
+  assert.deepEqual(buttonSummary(createCardAction(makeParent({ ...mapBase, status: 'closed', progress: { done: 9, total: 9, percent: 100 } }))), [
+    { secondary: true, texts: ['推进/补充', '/wayfinder'] },
+  ]);
+
+  // 子票按钮同样统一显示中文说明 + 命令。
+  assert.deepEqual(buttonSummary(createCardAction(makeParent({
+    id: 'ticket:.scratch/demo/issues/01-demo.md',
+    relativePath: '.scratch/demo/issues/01-demo.md',
+    kind: 'ticket',
+    typeLabel: '实施票',
+    ticketType: 'task',
+    status: 'ready-for-agent',
+    parentKind: 'spec',
+    parentId: 'parent:.scratch/demo/spec.md',
+    progress: undefined,
+  }))), [
+    { secondary: false, texts: ['实施', '/implement'] },
+  ]);
+
+  // wontfix 探索地图：无按钮，只显示不可用说明。
+  const wontfixMapRow = createCardAction(makeParent({ ...mapBase, status: 'wontfix', progress: { done: 9, total: 9, percent: 100 } }));
+  assert.deepEqual(buttonSummary(wontfixMapRow), []);
+  assert.equal(collect(wontfixMapRow, (node) => node.className === 'action-unavailable').length, 1);
 });

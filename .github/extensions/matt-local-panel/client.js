@@ -1,4 +1,4 @@
-import { buildActionPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
+import { buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
@@ -1339,44 +1339,59 @@ function createCardTools(item) {
   return tools;
 }
 
-// 卡片动作只有「复制提示词」一件事：按钮文字取派生出的动作名，条件不足时按钮禁用并给出原因。
-// 规格卡片额外并列一个常驻的「补充规格并建票」按钮，不替换按进度派生的主按钮。
+// 卡片动作只有「复制提示词」一件事：按钮文字取派生出的命令或动作名，条件不足时给出原因。
+// 规格卡片并列常驻「补充规格并建票」与不卡 100% 进度的「收口」；探索地图并列常驻「推进/补充」与「收口」。
 function actionBuildersFor(item) {
-  return item.kind === 'spec'
-    ? [buildActionPrompt, buildSpecSupplementPrompt]
-    : [buildActionPrompt];
+  if (item.kind === 'spec') return [buildActionPrompt, buildSpecSupplementPrompt, buildParentClosePrompt];
+  if (item.kind === 'map') return [buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt];
+  return [buildActionPrompt];
 }
 
 function createCardAction(item) {
   const row = makeElement('div', 'card-actions');
-  const preparedList = actionBuildersFor(item).map((build) => {
+  const entries = actionBuildersFor(item).map((build, index) => {
     try {
-      return build(item, promptConfiguration, snapshot?.root);
+      return { build, isPrimary: index === 0, prepared: build(item, promptConfiguration, snapshot?.root) };
     } catch (error) {
-      return { actionKind: null, label: null, text: undefined, unavailableReason: error.message };
+      return {
+        build,
+        isPrimary: index === 0,
+        prepared: { actionKind: null, label: null, text: undefined, unavailableReason: error.message },
+      };
     }
   });
 
-  const usable = preparedList.filter((prepared) => prepared.actionKind);
+  // 避免重复渲染同类动作：主按钮已是 complete 时跳过次级 complete；
+  // 地图主按钮已是 mapInspect / mapExecute 时跳过次级 mapExecute。
+  const seenKinds = new Set();
+  const primaryKind = entries[0]?.prepared?.actionKind || null;
+  const usable = entries.filter(({ prepared, isPrimary }) => {
+    if (!prepared.actionKind || seenKinds.has(prepared.actionKind)) return false;
+    if (!isPrimary && prepared.actionKind === 'mapExecute' && primaryKind === 'mapInspect') return false;
+    seenKinds.add(prepared.actionKind);
+    return true;
+  });
   if (!usable.length) {
-    const reason = makeElement('span', 'action-unavailable', preparedList[0]?.unavailableReason || '条件不足，未生成提示词。');
+    const reason = makeElement('span', 'action-unavailable', entries[0]?.prepared?.unavailableReason || '条件不足，未生成提示词。');
     reason.setAttribute('role', 'note');
     row.appendChild(reason);
     return row;
   }
 
-  for (const prepared of usable) {
-    const isSupplement = prepared.actionKind === 'specSupplement';
-    const actionButton = makeElement('button', isSupplement ? 'card-action-button card-action-button--secondary' : 'card-action-button');
+  for (const { build, isPrimary, prepared } of usable) {
+    const isSecondary = !isPrimary;
+    const actionButton = makeElement('button', isSecondary ? 'card-action-button card-action-button--secondary' : 'card-action-button');
     actionButton.type = 'button';
     actionButton.appendChild(makeIcon('play'));
-    if (isSupplement) {
+    if (prepared.command) {
       actionButton.appendChild(makeElement('span', 'card-action-caption', prepared.label));
+      actionButton.appendChild(makeElement('span', 'card-action-label', prepared.command));
+    } else {
+      actionButton.appendChild(makeElement('span', 'card-action-label', prepared.label));
     }
-    actionButton.appendChild(makeElement('span', 'card-action-label', prepared.command));
     actionButton.setAttribute('aria-label', `执行「${prepared.label}」：复制提示词`);
     actionButton.title = `复制${prepared.label}动作的固定提示词；只写入剪贴板，不会创建、切换、预填或发送会话。`;
-    actionButton.addEventListener('click', () => void copyObjectAction(item, isSupplement ? buildSpecSupplementPrompt : buildActionPrompt));
+    actionButton.addEventListener('click', () => void copyObjectAction(item, build));
     row.appendChild(actionButton);
   }
   return row;

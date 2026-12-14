@@ -27,10 +27,9 @@ export const CONTAINER_LABELS = Object.freeze({
   specSupplement: '补充规格并建票',
   specSplit: '拆票',
   specExecute: '执行',
-  specComplete: '完成',
   mapInspect: '检查',
-  mapExecute: '执行',
-  complete: '完成',
+  mapExecute: '推进/补充',
+  complete: '收口',
 });
 
 export const SHORTCUT_LABELS = Object.freeze({
@@ -137,7 +136,7 @@ function containerActionKind(item) {
   const { done, total } = item.progress;
   if (item.kind === 'spec') {
     if (total === 0) return { kind: 'specSplit' };
-    return done >= total ? { kind: 'specComplete' } : { kind: 'specExecute' };
+    return done >= total ? { kind: 'complete' } : { kind: 'specExecute' };
   }
   if (item.kind === 'map') {
     if (total === 0) return { kind: 'mapInspect' };
@@ -192,13 +191,14 @@ function commandOfTemplate(templateId, configuration) {
   return commandOf(expandShared(promptTemplateText(configuration, templateId), promptSharedSections(configuration)));
 }
 
-function describeAction(kind, label, templateId, values, configuration) {
-  return describeActionText(kind, label, templateId, templateId, values, configuration);
+function describeAction(kind, label, templateId, values, configuration, options = {}) {
+  return describeActionText(kind, label, templateId, templateId, values, configuration, options);
 }
 
-function describeActionText(kind, label, commandId, textId, values, configuration) {
-  const command = commandOfTemplate(commandId, configuration);
-  if (!command.startsWith('/')) return unavailable(ACTION_WITHOUT_COMMAND);
+function describeActionText(kind, label, commandId, textId, values, configuration, { requireCommand = true } = {}) {
+  const firstLine = commandOfTemplate(commandId, configuration);
+  const command = firstLine.startsWith('/') ? firstLine : null;
+  if (requireCommand && !command) return unavailable(ACTION_WITHOUT_COMMAND);
   return {
     actionKind: kind,
     label,
@@ -250,6 +250,7 @@ export function buildActionPrompt(item, configuration, root = '') {
       template.template,
       containerValues(item, container.kind, root),
       configuration,
+      { requireCommand: template.requireCommand !== false },
     );
   }
   const kind = ticketActionKind(item);
@@ -286,6 +287,66 @@ export function buildSpecSupplementPrompt(item, configuration, root = '') {
     CONTAINER_LABELS.specSupplement,
     template.template,
     containerValues(item, 'specSupplement', root),
+    configuration,
+  );
+}
+
+// 规格与探索地图的收口动作：不卡 100% 子票进度，支持正常完成后收口，也支持中途终止时提前收口并由用户补充说明。
+// 已进入终态（done / resolved / closed / wontfix）的父级不再提供收口动作。
+export function buildParentClosePrompt(item, configuration, root = '') {
+  if (!item || typeof item !== 'object') throw new TypeError('需要一个已解析的本地 Markdown 对象。');
+  if (isUnreadable(item)) {
+    return unavailable('这个文件当前无法读取；没有以缓存内容生成提示词。修复读取原因后再试。');
+  }
+  const refusal = refusesAction(item);
+  if (refusal) return unavailable(refusal);
+  if ((item.kind !== 'spec' && item.kind !== 'map') || item.virtual) {
+    return unavailable('「收口」只对已确认的规格或探索地图可用。');
+  }
+  if (normalized(item.status) === 'wontfix') {
+    return unavailable(`${objectNoun(item)}已标记为 wontfix，不会继续处理，因此没有可执行的收口动作。`);
+  }
+  if (isCompletedStatus(item.status)) {
+    return unavailable(`${objectNoun(item)}已处于完成态（Status：${item.status}），不需要再次收口。`);
+  }
+  if (item.childrenKnown === false || !item.progress) {
+    return unavailable('无法确定该父级的子票集合，进度未记录，请刷新后再试。');
+  }
+  const template = CONTAINER_TEMPLATES.complete;
+  return describeAction(
+    'complete',
+    CONTAINER_LABELS.complete,
+    template.template,
+    containerValues(item, 'complete', root),
+    configuration,
+    { requireCommand: template.requireCommand !== false },
+  );
+}
+
+// 探索地图卡片上的常驻推进/补充入口：进度达 100% 或地图已收口后仍保留，方便继续往地图补充新需求或毕业雾区。
+// wontfix 表示明确放弃，不再提供推进/补充动作。
+export function buildMapAdvancePrompt(item, configuration, root = '') {
+  if (!item || typeof item !== 'object') throw new TypeError('需要一个已解析的本地 Markdown 对象。');
+  if (isUnreadable(item)) {
+    return unavailable('这个文件当前无法读取；没有以缓存内容生成提示词。修复读取原因后再试。');
+  }
+  const refusal = refusesAction(item);
+  if (refusal) return unavailable(refusal);
+  if (item.kind !== 'map' || item.virtual) {
+    return unavailable('「推进/补充」只对已确认的探索地图可用。');
+  }
+  if (normalized(item.status) === 'wontfix') {
+    return unavailable(`${objectNoun(item)}已标记为 wontfix，不会继续处理，因此没有可执行的推进动作。`);
+  }
+  if (item.childrenKnown === false || !item.progress) {
+    return unavailable('无法确定该探索地图的子票集合，进度未记录，请刷新后再试。');
+  }
+  const template = CONTAINER_TEMPLATES.mapExecute;
+  return describeAction(
+    'mapExecute',
+    CONTAINER_LABELS.mapExecute,
+    template.template,
+    containerValues(item, 'mapExecute', root),
     configuration,
   );
 }
