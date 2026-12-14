@@ -1,4 +1,4 @@
-import { buildActionPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
+import { buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
@@ -22,12 +22,14 @@ import {
   docsSummaryText, filterDocGroups, filterDocsByFeature, findDocByPath, formatDocMtime, formatDocSize,
   planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
+import { directoryControlState, workspaceLabel } from './directory-control.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
   FONT_SIZE_SPECS,
   createHostSession,
   createPreferenceCoordinator,
 } from './panel-host.mjs';
+import { typeVisualForValue, typeVisualOf } from './type-visual.mjs';
 import {
   BACK_TO_PARENT_BUTTON_SIZE,
   BACK_TO_PARENT_STACK_GAP,
@@ -47,9 +49,9 @@ const FONT_SIZE_SAVE_DEBOUNCE_MS = 200;
 const fontSizeSaveDebounces = [];
 
 const directoryActionsToggle = document.getElementById('directory-actions-toggle');
+const directorySwitchButton = document.getElementById('directory-switch');
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
-const directoryMenuToggle = document.getElementById('directory-menu-toggle');
 const directoryMenu = document.getElementById('directory-menu');
 const recentWorkspacesMenu = document.getElementById('recent-workspaces-menu');
 const manualRootButton = document.getElementById('manual-root');
@@ -469,6 +471,7 @@ function hideBackToParent() {
   if (backToParentButton) {
     backToParentButton.hidden = true;
     delete backToParentButton.dataset.parentId;
+    delete backToParentButton.dataset.typeVisual;
   }
   if (jumpToLastChildButton) {
     jumpToLastChildButton.hidden = true;
@@ -496,11 +499,17 @@ function collectExpandedGroupMetrics() {
       ? firstChild.getBoundingClientRect().left
       : childListRect.left + 11;
 
+    // 父卡的 kind / ticketType 一并带上：退到分组标题时（父卡被筛选隐藏）仍能按 kind 判定类型。
     const visibleParents = [...group.querySelectorAll(':scope > .object-group-parents > .object-entry > [data-object-id]')]
-      .map((button) => ({
-        id: button.dataset.objectId,
-        title: button.querySelector('.card-title')?.textContent?.trim() || '',
-      }));
+      .map((button) => {
+        const parent = findObject(button.dataset.objectId);
+        return {
+          id: button.dataset.objectId,
+          title: button.querySelector('.card-title')?.textContent?.trim() || '',
+          ...(parent?.kind ? { kind: parent.kind } : {}),
+          ...(parent?.ticketType ? { ticketType: parent.ticketType } : {}),
+        };
+      });
     const selectedInGroup = selectedId
       && [...childList.querySelectorAll('.child-entry > [data-object-id]')].some((button) => button.dataset.objectId === selectedId);
     const selectedChild = selectedInGroup ? findObject(selectedId) : null;
@@ -510,11 +519,19 @@ function collectExpandedGroupMetrics() {
       selectedChild,
       fallbackTitle: groupTitle,
     });
+    // 父票类型优先取父卡自身的数据；父卡被筛选隐藏、目标退到分组标题时，
+    // 退回所选父级或首个可见父级的 kind/ticketType，完全没有可见父级才落到空串（unclassified）。
+    const owner = visibleParents.find((parent) => parent.id === resolved.parentId) || visibleParents[0] || null;
+    const resolvedParent = owner ? findObject(owner.id) : null;
+    const resolvedKind = resolvedParent?.kind || owner?.kind || '';
+    const resolvedTicketType = resolvedParent?.ticketType || owner?.ticketType || '';
 
     metrics.push({
       groupKey,
       parentId: resolved.parentId,
       parentTitle: resolved.parentTitle,
+      parentKind: resolvedKind,
+      parentTicketType: resolvedTicketType,
       groupTitle: groupTitle || resolved.parentTitle,
       shouldSelect: resolved.shouldSelect,
       expanded: true,
@@ -589,6 +606,16 @@ function refreshBackToParent() {
     backToParentButton.dataset.parentId = target.parentId;
     backToParentButton.setAttribute('aria-label', target.label);
     backToParentButton.title = target.label;
+    // 箭头表示「回到父票」，随后是父票类型图标与短名；窄屏只留图标，完整文案仍由 aria-label 提供。
+    const rendered = `${target.type.key}|${target.type.label}`;
+    if (backToParentButton.dataset.typeVisual !== rendered) {
+      backToParentButton.dataset.typeVisual = rendered;
+      backToParentButton.replaceChildren(
+        makeIcon('arrowUp'),
+        makeTypeIcon(target.type),
+        makeElement('span', 'nav-label', target.type.label),
+      );
+    }
   }
   if (jumpToLastChildButton) {
     jumpToLastChildButton.hidden = !target.showDown;
@@ -766,36 +793,23 @@ function resetFontSizePreferences() {
   void preferenceCoordinator.reset();
 }
 
-function workspaceLabel(root) {
-  const parts = String(root || '').split(/[\\/]/).filter(Boolean);
-  return parts.at(-1) || root || '选择目录';
-}
-
 function updateDirectoryButton(nextSnapshot = snapshot) {
   const root = nextSnapshot?.root;
+  const state = directoryControlState(root);
   document.title = formatDocumentTitle(root);
   refreshButton.disabled = false;
-  if (!root) {
-    directoryName.textContent = '选择目录';
-    directoryOpenButton.title = '选择或打开项目目录';
-    directoryOpenButton.setAttribute('aria-label', '选择项目目录');
-    directoryOpenButton.setAttribute('aria-haspopup', 'true');
-    directoryOpenButton.setAttribute('aria-expanded', String(
-      !directoryMenu.hidden && directoryMenuTrigger === directoryOpenButton,
-    ));
-    refreshButton.title = nextSnapshot?.refreshAvailable
+  directoryName.textContent = state.projectLabel;
+  directorySwitchButton.title = state.switchTitle;
+  directorySwitchButton.setAttribute('aria-label', state.switchAriaLabel);
+  // 用 aria-disabled 而不是 disabled：按钮仍可聚焦，点击时能提示该怎么先选目录。
+  directoryOpenButton.toggleAttribute('aria-disabled', !state.openAvailable);
+  directoryOpenButton.title = state.openTitle;
+  directoryOpenButton.setAttribute('aria-label', state.openAriaLabel);
+  refreshButton.title = state.openAvailable
+    ? `重新扫描当前选中目录：${root}`
+    : (nextSnapshot?.refreshAvailable
       ? '重新检查当前会话项目是否已初始化'
-      : '重新检查；未识别目录时请先手动选择项目目录';
-    renderRecentWorkspacesMenu();
-    return;
-  }
-  const label = workspaceLabel(root);
-  directoryName.textContent = label;
-  directoryOpenButton.title = `打开已选项目目录：${root}`;
-  directoryOpenButton.setAttribute('aria-label', `在文件管理器中打开项目目录：${label}`);
-  directoryOpenButton.removeAttribute('aria-haspopup');
-  directoryOpenButton.removeAttribute('aria-expanded');
-  refreshButton.title = `重新扫描当前选中目录：${root}`;
+      : '重新检查；未识别目录时请先手动选择项目目录');
   renderRecentWorkspacesMenu();
 }
 
@@ -803,10 +817,7 @@ function closeActionDirectoryMenu(restoreFocus = false) {
   if (directoryMenu.hidden) return;
   directoryMenu.hidden = true;
   directoryActionsToggle?.setAttribute('aria-expanded', 'false');
-  if (!snapshot?.root) {
-    directoryOpenButton.setAttribute('aria-expanded', 'false');
-  }
-  if (restoreFocus) (directoryMenuTrigger || directoryActionsToggle || directoryOpenButton).focus();
+  if (restoreFocus) (directoryMenuTrigger || directoryActionsToggle).focus();
   directoryMenuTrigger = null;
 }
 
@@ -814,8 +825,8 @@ function closeRecentWorkspacesMenu(restoreFocus = false) {
   if (!recentWorkspacesMenu || recentWorkspacesMenu.hidden) return;
   recentWorkspacesMenu.hidden = true;
   recentWorkspacesMenuOpen = false;
-  directoryMenuToggle.setAttribute('aria-expanded', 'false');
-  if (restoreFocus) directoryMenuToggle.focus();
+  directorySwitchButton.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) directorySwitchButton.focus();
 }
 
 function closeDirectoryMenu(restoreFocus = false) {
@@ -835,9 +846,6 @@ function toggleDirectoryMenu(trigger) {
   directoryMenuTrigger = trigger;
   directoryMenu.hidden = false;
   directoryActionsToggle?.setAttribute('aria-expanded', String(trigger === directoryActionsToggle));
-  if (!snapshot?.root && trigger === directoryOpenButton) {
-    directoryOpenButton.setAttribute('aria-expanded', 'true');
-  }
   manualRootButton.focus();
 }
 
@@ -852,7 +860,7 @@ function toggleRecentWorkspacesMenu() {
   renderRecentWorkspacesMenu();
   recentWorkspacesMenu.hidden = false;
   recentWorkspacesMenuOpen = true;
-  directoryMenuToggle.setAttribute('aria-expanded', 'true');
+  directorySwitchButton.setAttribute('aria-expanded', 'true');
   const firstItem = recentWorkspacesMenu.querySelector('[role="menuitem"]');
   if (firstItem) firstItem.focus();
   void refreshRecentWorkspaces();
@@ -1107,22 +1115,68 @@ const ICON_PATHS = {
   arrowDown: 'M8 3.5v9M4.2 8.8 8 12.5l3.8-3.7',
 };
 
-function makeIcon(name) {
+// 描边图标工厂：路径数据与是否填充由调用方显式给出，不再靠哨兵名（如 'type'）猜。
+function createSvgIcon(pathData, className = 'btn-icon', { filled = false } = {}) {
   const svgNs = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(svgNs, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
-  svg.classList.add('btn-icon');
+  svg.classList.add(className);
   const path = document.createElementNS(svgNs, 'path');
-  path.setAttribute('d', ICON_PATHS[name]);
-  path.setAttribute('fill', name === 'play' ? 'currentColor' : 'none');
+  path.setAttribute('d', pathData);
+  path.setAttribute('fill', filled ? 'currentColor' : 'none');
   path.setAttribute('stroke', 'currentColor');
   path.setAttribute('stroke-width', '1.6');
   path.setAttribute('stroke-linejoin', 'round');
   path.setAttribute('stroke-linecap', 'round');
   svg.appendChild(path);
   return svg;
+}
+
+function makeIcon(name, pathData = ICON_PATHS[name], className = 'btn-icon', options = {}) {
+  return createSvgIcon(pathData, className, { filled: name === 'play', ...options });
+}
+
+// 类型图标与按钮图标同款描边，只是路径来自 type-visual.mjs，且不带按钮尺寸。
+function makeTypeIcon(visual) {
+  return createSvgIcon(visual.icon, 'type-icon');
+}
+
+// 原始 Type 只在它是文件里写明的事实时才出现在 title 里；推断值不算。
+function writtenTicketType(item) {
+  return item?.ticketType && item.ticketTypeSource !== 'inferred' ? item.ticketType : '';
+}
+
+function typeChipText(item) {
+  const visual = typeVisualOf(item);
+  const raw = writtenTicketType(item);
+  return raw ? `${visual.label}（Type: ${raw}）` : visual.label;
+}
+
+// 面板上所有「图标 + 短名」都从这里生成，卡片与预览共用同一套 tone/short name。
+// role="img" 让 aria-label 真正生效：span/generic 角色按 ARIA 规范禁止命名，否则读屏只念得到零碎文本。
+function makeTypeChip(item) {
+  const visual = typeVisualOf(item);
+  const text = typeChipText(item);
+  const chip = makeElement('span', `type-chip type-tone-${visual.tone}`);
+  chip.setAttribute('role', 'img');
+  chip.title = text;
+  chip.setAttribute('aria-label', text);
+  chip.appendChild(makeTypeIcon(visual));
+  chip.appendChild(makeElement('span', '', visual.label));
+  return chip;
+}
+
+// 预览的「类型」行：短名之外再补文件里写明的原始 Type，缺失时只留短名。
+function makeTypeValue(item) {
+  const visual = typeVisualOf(item);
+  const row = makeElement('span', `preview-type type-tone-${visual.tone}`);
+  row.appendChild(makeTypeIcon(visual));
+  row.appendChild(makeElement('span', 'preview-type-name', visual.label));
+  const raw = writtenTicketType(item);
+  if (raw) row.appendChild(makeElement('span', 'preview-type-raw', `Type: ${raw}`));
+  return row;
 }
 
 function addChip(container, className, text) {
@@ -1202,7 +1256,9 @@ function createCard(item, child = false, hitCount = 0) {
   const top = makeElement('span', topClasses.join(' '));
   const badges = makeElement('span', 'card-badges');
   if (item.ticketNumber) addChip(badges, 'number-chip', `#${item.ticketNumber}`);
-  addChip(badges, 'type-chip', item.typeLabel || '未知类型');
+  // 合成父级（virtual-parent）不对应任何票据，正文读取失败的对象类型本来不可知：
+  // 两者都不渲染类型胶囊，免得把「未分类票据」当事实写在一张不存在的卡上。识别胶囊照常给出。
+  if (item.kind !== 'virtual-parent' && !item.readError) badges.appendChild(makeTypeChip(item));
   const recognitionClass = item.recognition === '格式冲突'
     ? 'recognition-chip conflict'
     : item.recognition === '已识别' ? 'recognition-chip' : 'recognition-chip partial';
@@ -1219,7 +1275,6 @@ function createCard(item, child = false, hitCount = 0) {
 
   const facts = makeElement('span', 'card-facts');
   if (hitCount > 0) addChip(facts, 'hit-chip', `${hitCount} 处命中`);
-  if (item.ticketType && item.ticketTypeSource !== 'inferred') addChip(facts, 'type-chip', `Type: ${item.ticketType}`);
   if (item.category) addChip(facts, 'label-chip', `Category: ${item.category}`);
   if (hasRecordedValue(item.assignee)) {
     addChip(facts, 'label-chip', `Assignee: ${item.assignee}`);
@@ -1284,44 +1339,59 @@ function createCardTools(item) {
   return tools;
 }
 
-// 卡片动作只有「复制提示词」一件事：按钮文字取派生出的动作名，条件不足时按钮禁用并给出原因。
-// 规格卡片额外并列一个常驻的「补充规格并建票」按钮，不替换按进度派生的主按钮。
+// 卡片动作只有「复制提示词」一件事：按钮文字取派生出的命令或动作名，条件不足时给出原因。
+// 规格卡片并列常驻「补充规格并建票」与不卡 100% 进度的「收口」；探索地图并列常驻「推进/补充」与「收口」。
 function actionBuildersFor(item) {
-  return item.kind === 'spec'
-    ? [buildActionPrompt, buildSpecSupplementPrompt]
-    : [buildActionPrompt];
+  if (item.kind === 'spec') return [buildActionPrompt, buildSpecSupplementPrompt, buildParentClosePrompt];
+  if (item.kind === 'map') return [buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt];
+  return [buildActionPrompt];
 }
 
 function createCardAction(item) {
   const row = makeElement('div', 'card-actions');
-  const preparedList = actionBuildersFor(item).map((build) => {
+  const entries = actionBuildersFor(item).map((build, index) => {
     try {
-      return build(item, promptConfiguration, snapshot?.root);
+      return { build, isPrimary: index === 0, prepared: build(item, promptConfiguration, snapshot?.root) };
     } catch (error) {
-      return { actionKind: null, label: null, text: undefined, unavailableReason: error.message };
+      return {
+        build,
+        isPrimary: index === 0,
+        prepared: { actionKind: null, label: null, text: undefined, unavailableReason: error.message },
+      };
     }
   });
 
-  const usable = preparedList.filter((prepared) => prepared.actionKind);
+  // 避免重复渲染同类动作：主按钮已是 complete 时跳过次级 complete；
+  // 地图主按钮已是 mapInspect / mapExecute 时跳过次级 mapExecute。
+  const seenKinds = new Set();
+  const primaryKind = entries[0]?.prepared?.actionKind || null;
+  const usable = entries.filter(({ prepared, isPrimary }) => {
+    if (!prepared.actionKind || seenKinds.has(prepared.actionKind)) return false;
+    if (!isPrimary && prepared.actionKind === 'mapExecute' && primaryKind === 'mapInspect') return false;
+    seenKinds.add(prepared.actionKind);
+    return true;
+  });
   if (!usable.length) {
-    const reason = makeElement('span', 'action-unavailable', preparedList[0]?.unavailableReason || '条件不足，未生成提示词。');
+    const reason = makeElement('span', 'action-unavailable', entries[0]?.prepared?.unavailableReason || '条件不足，未生成提示词。');
     reason.setAttribute('role', 'note');
     row.appendChild(reason);
     return row;
   }
 
-  for (const prepared of usable) {
-    const isSupplement = prepared.actionKind === 'specSupplement';
-    const actionButton = makeElement('button', isSupplement ? 'card-action-button card-action-button--secondary' : 'card-action-button');
+  for (const { build, isPrimary, prepared } of usable) {
+    const isSecondary = !isPrimary;
+    const actionButton = makeElement('button', isSecondary ? 'card-action-button card-action-button--secondary' : 'card-action-button');
     actionButton.type = 'button';
     actionButton.appendChild(makeIcon('play'));
-    if (isSupplement) {
+    if (prepared.command) {
       actionButton.appendChild(makeElement('span', 'card-action-caption', prepared.label));
+      actionButton.appendChild(makeElement('span', 'card-action-label', prepared.command));
+    } else {
+      actionButton.appendChild(makeElement('span', 'card-action-label', prepared.label));
     }
-    actionButton.appendChild(makeElement('span', 'card-action-label', prepared.command));
     actionButton.setAttribute('aria-label', `执行「${prepared.label}」：复制提示词`);
     actionButton.title = `复制${prepared.label}动作的固定提示词；只写入剪贴板，不会创建、切换、预填或发送会话。`;
-    actionButton.addEventListener('click', () => void copyObjectAction(item, isSupplement ? buildSpecSupplementPrompt : buildActionPrompt));
+    actionButton.addEventListener('click', () => void copyObjectAction(item, build));
     row.appendChild(actionButton);
   }
   return row;
@@ -1340,14 +1410,30 @@ function renderErrors() {
 }
 
 // 筛选与排序胶囊只差 dataset 前缀：一处生成，两处共用外观、aria-pressed 与键盘可达性。
-const cardChip = (keyPrefix, key, value, label, selected) => {
-  const button = makeElement('button', `filter-chip${keyPrefix === 'sort' ? ' sort-chip' : ''}`, label);
+// label 可以是纯文本，也可以是「图标 + 短名」节点；title 用来保留原始筛选键值。
+const cardChip = (keyPrefix, key, value, label, selected, { title = '', ariaLabel = '' } = {}) => {
+  const button = makeElement('button', `filter-chip${keyPrefix === 'sort' ? ' sort-chip' : ''}`);
   button.type = 'button';
+  if (typeof label === 'string') button.textContent = label;
+  else button.appendChild(label);
   button.dataset[`${keyPrefix}Group`] = key;
   button.dataset[`${keyPrefix}Value`] = value;
   button.setAttribute('aria-pressed', String(selected));
+  if (title) button.title = title;
+  const accessibleName = ariaLabel || title;
+  if (accessibleName) button.setAttribute('aria-label', accessibleName);
   return button;
 };
+
+// Type 筛选胶囊的视觉：图标 + 短名；筛选键原样写进 title，值与 dataset 一字不动。
+// 返回的 content 才是胶囊内容节点，title/ariaLabel 是附带属性，避免和 option.label 语义重叠。
+function typeChipOption(option) {
+  const visual = typeVisualForValue(option.value);
+  const content = makeElement('span', 'filter-chip-type');
+  content.appendChild(makeTypeIcon(visual));
+  content.appendChild(makeElement('span', '', option.label));
+  return { content, title: option.value, ariaLabel: `${option.label}（${option.value}）` };
+}
 
 // 在容器里追加一组胶囊，并把焦点还给用户原来停在的那颗（面板会重建节点）。
 // label 只给视觉标签，roleLabel 才是读屏念出的组名；两者分开避免「排序筛选」这种混搭命名。
@@ -1401,7 +1487,7 @@ function renderCardSortControls(container = cardFilterControls, focus = {}) {
   cardFilterControls.setAttribute('data-sort-note', sortNote(cardSort));
 }
 // 多选胶囊组的「全部」是清空项：值留空、带 filterClear，选中态看的是「一项都没选」。
-function appendMultiChipGroup(container, key, label, options, selectedValues, focus) {
+function appendMultiChipGroup(container, key, label, options, selectedValues, focus, decorate = null) {
   const group = makeElement('div', 'card-filter-group');
   group.setAttribute('role', 'group');
   group.setAttribute('aria-label', `${label}筛选`);
@@ -1410,7 +1496,11 @@ function appendMultiChipGroup(container, key, label, options, selectedValues, fo
   clearChip.dataset.filterClear = 'true';
   group.appendChild(clearChip);
   for (const option of options) {
-    group.appendChild(cardChip('filter', key, option.value, option.label, selectedValues.includes(option.value)));
+    const extra = decorate ? decorate(option) : null;
+    group.appendChild(cardChip(
+      'filter', key, option.value, extra?.content ?? option.label, selectedValues.includes(option.value),
+      extra ? { title: extra.title, ariaLabel: extra.ariaLabel } : {},
+    ));
   }
   container.appendChild(group);
   if (focus.key !== key) return;
@@ -1454,7 +1544,7 @@ function renderCardFilterControls(view) {
   const extraSection = makeElement('div', 'card-filter-extra');
   extraSection.id = 'card-filter-extra';
   extraSection.hidden = !cardFilterSections.extra;
-  appendMultiChipGroup(extraSection, 'types', 'Type', view.typeOptions, cardFilters.types, focus);
+  appendMultiChipGroup(extraSection, 'types', 'Type', view.typeOptions, cardFilters.types, focus, typeChipOption);
   appendMultiChipGroup(extraSection, 'labels', 'Label',
     view.labelOptions.map((label) => ({ value: label, label })), cardFilters.labels, focus);
 
@@ -2077,7 +2167,8 @@ function renderPreview(item, markdown, { highlight = false } = {}) {
   const fields = document.createElement('dl');
   fields.className = 'preview-meta';
   const values = [
-    ['类型', item.typeLabel || '未知类型'],
+    // 与卡片同一口径：合成父级不是票据、正文没读到的对象类型不可知，都不写「未分类票据」。
+    ...(item.kind === 'virtual-parent' || item.readError ? [] : [['类型', makeTypeValue(item)]]),
     ['识别状态', item.recognition || '部分识别'],
     ['Status', item.status || '未记录'],
     ['Status 来源', item.statusSource || '未记录'],
@@ -3015,14 +3106,14 @@ async function copyShortcut(kind, extra = {}) {
 async function openSelectedDirectory() {
   if (busy) return;
   if (!snapshot?.root) {
-    toggleDirectoryMenu(directoryOpenButton);
+    setNotice('尚未选择项目目录；请先点击项目名展开历史项目，或用左侧图标手动选择目录。', true);
     return;
   }
   closeDirectoryMenu(false);
   await withBusy([
     directoryActionsToggle,
+    directorySwitchButton,
     directoryOpenButton,
-    directoryMenuToggle,
     refreshButton,
     manualRootButton,
     initializeButton,
@@ -3062,8 +3153,8 @@ async function refreshWorkspace() {
     await withBusy([
       refreshButton,
       directoryActionsToggle,
+      directorySwitchButton,
       directoryOpenButton,
-      directoryMenuToggle,
       manualRootButton,
       initializeButton,
       requirementButton,
@@ -3136,8 +3227,8 @@ function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
     cancelRootButton,
     closePathDialogButton,
     directoryActionsToggle,
+    directorySwitchButton,
     directoryOpenButton,
-    directoryMenuToggle,
     refreshButton,
     manualRootButton,
     initializeButton,
@@ -3431,7 +3522,6 @@ window.addEventListener('resize', scheduleBackToParent, { passive: true });
 window.addEventListener('scroll', scheduleBackToParent, { passive: true });
 listScroll?.addEventListener('scroll', scheduleBackToParent, { passive: true });
 if (backToParentButton) {
-  backToParentButton.replaceChildren(makeIcon('arrowUp'));
   backToParentButton.addEventListener('click', scrollBackToParent);
 }
 if (jumpToLastChildButton) {
@@ -3444,8 +3534,8 @@ syncSearchControls();
 updateResponsiveView();
 
 directoryActionsToggle?.addEventListener('click', () => toggleDirectoryMenu(directoryActionsToggle));
+directorySwitchButton.addEventListener('click', () => toggleRecentWorkspacesMenu());
 directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
-directoryMenuToggle.addEventListener('click', () => toggleRecentWorkspacesMenu());
 manualRootButton.addEventListener('click', () => showPathDialog());
 initializeButton.addEventListener('click', () => {
   closeDirectoryMenu(true);
@@ -3554,14 +3644,13 @@ document.addEventListener('pointerdown', (event) => {
   const target = event.target;
   if (!directoryMenu.hidden
     && !directoryMenu.contains(target)
-    && !directoryActionsToggle?.contains(target)
-    && !directoryOpenButton.contains(target)) {
+    && !directoryActionsToggle?.contains(target)) {
     closeActionDirectoryMenu(false);
   }
   if (recentWorkspacesMenu
     && !recentWorkspacesMenu.hidden
     && !recentWorkspacesMenu.contains(target)
-    && !directoryMenuToggle.contains(target)) {
+    && !directorySwitchButton.contains(target)) {
     closeRecentWorkspacesMenu(false);
   }
   if (entryChooserOpen

@@ -102,6 +102,7 @@ const STATIC_ASSETS = [
   ['/markdown.mjs', 'markdown.mjs', 'text/javascript; charset=utf-8'],
   ['/refresh-change.mjs', 'refresh-change.mjs', 'text/javascript; charset=utf-8'],
   ['/card-filter.mjs', 'card-filter.mjs', 'text/javascript; charset=utf-8'],
+  ['/type-visual.mjs', 'type-visual.mjs', 'text/javascript; charset=utf-8'],
   ['/group-order.mjs', 'group-order.mjs', 'text/javascript; charset=utf-8'],
   ['/card-search.mjs', 'card-search.mjs', 'text/javascript; charset=utf-8'],
   ['/card-search-state.mjs', 'card-search-state.mjs', 'text/javascript; charset=utf-8'],
@@ -113,6 +114,7 @@ const STATIC_ASSETS = [
   ['/tab-instance.mjs', 'tab-instance.mjs', 'text/javascript; charset=utf-8'],
   ['/back-to-parent.mjs', 'back-to-parent.mjs', 'text/javascript; charset=utf-8'],
   ['/docs-view-state.mjs', 'docs-view-state.mjs', 'text/javascript; charset=utf-8'],
+  ['/directory-control.mjs', 'directory-control.mjs', 'text/javascript; charset=utf-8'],
   ['/module-preflight.mjs', 'module-preflight.mjs', 'text/javascript; charset=utf-8'],
 ];
 

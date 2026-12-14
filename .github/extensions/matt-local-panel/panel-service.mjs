@@ -60,7 +60,7 @@ function parentUpdatedAt(parent, children) {
 
 function publicObject(record) {
   const keys = [
-    'id', 'relativePath', 'featureName', 'ticketNumber', 'kind', 'typeLabel', 'ticketType', 'ticketTypeSource', 'category', 'title', 'description',
+    'id', 'relativePath', 'featureName', 'ticketNumber', 'kind', 'ticketType', 'ticketTypeSource', 'category', 'title', 'description',
     'status', 'statusSource', 'assignee', 'blockedBy', 'blocked', 'labels', 'parentKind', 'parentId',
     'ownershipConfirmed', 'recognition', 'findings', 'childIds', 'childrenKnown', 'progress', 'readError', 'virtual', 'virtualReason', 'contentHash',
     'researchDocCount', 'updatedAt',
@@ -69,15 +69,11 @@ function publicObject(record) {
 }
 
 function unreadableObject({ id, relativePath, kind, ticketNumber, parentKind, parentId, parentConflict, reason }) {
-  const typeLabel = kind === 'spec' ? '规格'
-    : kind === 'map' ? '探索地图'
-      : '候选票据';
   return {
     id,
     relativePath,
     ...(ticketNumber ? { ticketNumber } : {}),
     kind,
-    typeLabel,
     ticketType: null,
     title: ticketNumber ? `#${ticketNumber}` : relativePath.split('/').at(-1),
     description: '文件存在，但正文读取失败；未以缓存内容代替当前文件。',
@@ -308,7 +304,6 @@ export async function scanWorkspace(root) {
           id: `virtual:${featureEntry.name}`,
           relativePath: `.scratch/${featureEntry.name}`,
           kind: 'virtual-parent',
-          typeLabel: '未知父级',
           ticketType: null,
           title: '归属未确定',
           description: '此分组由面板合成，不对应磁盘文件。',

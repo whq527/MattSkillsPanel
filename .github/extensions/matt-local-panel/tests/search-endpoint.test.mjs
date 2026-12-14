@@ -270,10 +270,10 @@ test('every browser module the panel serves is importable and exports what clien
   const modules = [
     'http-entry.mjs', 'panel-host.mjs', 'http-host-adapter.mjs',
     'client.js', 'actions.mjs', 'action-templates.mjs', 'prompts.mjs', 'prompt-overrides.mjs',
-    'refresh-change.mjs', 'card-filter.mjs', 'group-order.mjs', 'card-search.mjs',
+    'refresh-change.mjs', 'card-filter.mjs', 'type-visual.mjs', 'group-order.mjs', 'card-search.mjs',
     'card-search-state.mjs', 'card-search-debounce.mjs', 'card-search-keyboard.mjs',
     'markdown.mjs', 'markdown-highlight.mjs', 'scrollbar-metrics.mjs', 'tick-rail-state.mjs',
-    'tab-instance.mjs', 'back-to-parent.mjs', 'docs-view-state.mjs',
+    'tab-instance.mjs', 'back-to-parent.mjs', 'docs-view-state.mjs', 'directory-control.mjs',
   ];
   const sources = new Map();
   for (const name of modules) {

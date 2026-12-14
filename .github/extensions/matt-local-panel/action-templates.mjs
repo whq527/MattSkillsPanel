@@ -20,15 +20,15 @@ export const SHORTCUT_TEMPLATES = Object.freeze({
   handoff2: Object.freeze({ template: 'tpl.handoff2' }),
 });
 
-// specSupplement 是规格卡片上的常驻第二动作：不随子票进度替换 specSplit / specExecute / specComplete。
+// specSupplement 是规格卡片上的常驻第二动作：不随子票进度替换 specSplit / specExecute / complete。
+// complete 统一用于规格与探索地图收口：不要求首行以斜杠命令开头，也不卡 100% 进度。
 export const CONTAINER_TEMPLATES = Object.freeze({
   specSupplement: Object.freeze({ template: 'specSupplement' }),
   specSplit: Object.freeze({ template: 'specSplit' }),
   specExecute: Object.freeze({ template: 'specExecute' }),
-  specComplete: Object.freeze({ template: 'specComplete' }),
   mapInspect: Object.freeze({ template: 'mapInspect' }),
   mapExecute: Object.freeze({ template: 'mapExecute' }),
-  complete: Object.freeze({ template: 'complete' }),
+  complete: Object.freeze({ template: 'complete', requireCommand: false }),
 });
 
 export const OTHER_TEMPLATES = Object.freeze({

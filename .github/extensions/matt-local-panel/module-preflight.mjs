@@ -14,6 +14,7 @@ const MODULES = [
   'prompt-overrides.mjs',
   'refresh-change.mjs',
   'card-filter.mjs',
+  'type-visual.mjs',
   'group-order.mjs',
   'card-search.mjs',
   'card-search-state.mjs',
@@ -26,6 +27,7 @@ const MODULES = [
   'tab-instance.mjs',
   'back-to-parent.mjs',
   'docs-view-state.mjs',
+  'directory-control.mjs',
 ];
 
 const IMPORT_RE = /import\s*\{([^}]+)\}\s*from\s*['"]\.\/([\w.-]+)['"]/g;

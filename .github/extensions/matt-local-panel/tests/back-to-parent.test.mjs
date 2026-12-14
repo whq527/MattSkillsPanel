@@ -445,3 +445,107 @@ test('resolves actual parentId in dual-parent folder groups when a child ticket 
   assert.equal(navTarget.label, '回到父票：部署探索地图');
   assert.equal(navTarget.bottomLabel, '跳到末尾子票：deploy');
 });
+
+test('carries the parent type visual through the nav target without changing labels', () => {
+  const target = resolveBackToParentTarget({
+    viewport: VIEWPORT,
+    groups: [{
+      groupKey: 'feature:deploy',
+      parentId: 'parent:.scratch/deploy/map.md',
+      parentTitle: '部署探索地图',
+      parentKind: 'map',
+      shouldSelect: true,
+      expanded: true,
+      childCount: 8,
+      groupTop: -400,
+      parentBottom: -120,
+      childListTop: -112,
+      childListBottom: 950,
+      childContentLeft: 72,
+    }],
+  });
+  // 图标只加视觉层：label 仍是纯文本，供 aria-label 原样使用。
+  assert.equal(target.label, '回到父票：部署探索地图');
+  assert.equal(target.type.key, 'map');
+  assert.equal(target.type.label, '探索地图');
+  assert.equal(target.type.tone, 'accent');
+  assert.equal(typeof target.type.icon, 'string');
+});
+
+test('falls back to unclassified for a virtual parent without a ticket type', () => {
+  const target = resolveBackToParentTarget({
+    viewport: VIEWPORT,
+    groups: [{
+      groupKey: 'feature:deploy',
+      parentId: 'virtual:deploy',
+      parentTitle: '归属未确定',
+      parentKind: 'virtual-parent',
+      shouldSelect: false,
+      expanded: true,
+      childCount: 4,
+      groupTop: -400,
+      parentBottom: -120,
+      childListTop: -112,
+      childListBottom: 950,
+      childContentLeft: 72,
+    }],
+  });
+  assert.ok(target);
+  assert.equal(target.type.key, 'unclassified');
+  assert.equal(target.type.label, '未分类票据');
+});
+
+test('falls back to the first visible parent kind when the parent card is filtered away', () => {
+  const target = resolveBackToParentTarget({
+    viewport: VIEWPORT,
+    groups: [{
+      groupKey: 'feature:deploy',
+      parentId: 'feature:deploy',
+      parentTitle: 'deploy',
+      parentKind: 'map',
+      shouldSelect: false,
+      expanded: true,
+      childCount: 4,
+      groupTop: -400,
+      parentBottom: -120,
+      childListTop: -112,
+      childListBottom: 950,
+      childContentLeft: 72,
+    }],
+  });
+  assert.ok(target);
+  assert.equal(target.type.key, 'map');
+});
+
+test('the wide layout shows the parent short name while the narrow one keeps a 28px icon button', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../styles.css', import.meta.url), 'utf8');
+  const rule = (selector, from = 0) => {
+    const start = css.indexOf(`${selector} {`, from);
+    assert.ok(start >= 0, `styles.css 缺少 ${selector}`);
+    return css.slice(start, css.indexOf('}', start));
+  };
+
+  // 宽版面：按钮仍是 28×28 的定位锚点（左空隙只有 6px，放宽会压住子卡），
+  // 父票短名靠按钮外侧的绝对定位胶囊显示，因此 width 必须恒为 28px。
+  const wide = rule('.back-to-parent-button');
+  assert.match(wide, /width: 28px;/);
+  assert.match(wide, /min-width: 28px;/);
+  assert.match(wide, /height: 28px;/);
+  assert.match(wide, /position: relative;/);
+  // 只匹配行首的宽版面规则，跳过 .child-nav-controls--fixed 前缀的那条窄屏覆盖。
+  const wideLabel = css.match(/\n\.back-to-parent-button \.nav-label \{([^}]*)\}/)?.[1];
+  assert.ok(wideLabel, 'styles.css 缺少宽版面的 .nav-label 规则');
+  assert.match(wideLabel, /position: absolute;/);
+  assert.match(wideLabel, /left: calc\(100% \+ 4px\);/);
+  assert.doesNotMatch(wideLabel, /clip: rect/, '宽版面的短名不能视觉隐藏');
+  assert.match(wideLabel, /pointer-events: none;/);
+
+  // 窄版面：.child-nav-controls--fixed（client.js 在 max-width: 800px 时加上）把短名退回视觉隐藏。
+  const narrowLabel = rule('.child-nav-controls--fixed .back-to-parent-button .nav-label');
+  assert.match(narrowLabel, /clip: rect\(0, 0, 0, 0\)/);
+  // CSS 兜底同样在 800px 媒体查询里覆盖，不依赖 JS 加类。
+  const media = css.slice(css.indexOf('@media (max-width: 800px) {'));
+  assert.match(media, /\.child-nav-controls \.back-to-parent-button \.nav-label \{[^}]*clip: rect/);
+  assert.equal(BACK_TO_PARENT_BUTTON_SIZE, 28);
+});

@@ -6,6 +6,8 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   buildActionPrompt as generateActionPrompt,
+  buildMapAdvancePrompt as generateMapAdvancePrompt,
+  buildParentClosePrompt as generateParentClosePrompt,
   buildSpecSupplementPrompt as generateSpecSupplementPrompt,
   buildShortcutPrompt as generateShortcutPrompt,
   handoffTimestamp,
@@ -22,6 +24,12 @@ after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
 const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
 const buildActionPrompt = (item, configuration = defaultPromptConfiguration) => generateActionPrompt(item, configuration);
+const buildMapAdvancePrompt = (item, configuration = defaultPromptConfiguration, root = '') => (
+  generateMapAdvancePrompt(item, configuration, root)
+);
+const buildParentClosePrompt = (item, configuration = defaultPromptConfiguration, root = '') => (
+  generateParentClosePrompt(item, configuration, root)
+);
 const buildSpecSupplementPrompt = (item, configuration = defaultPromptConfiguration, root = '') => (
   generateSpecSupplementPrompt(item, configuration, root)
 );
@@ -38,7 +46,7 @@ function ticket(overrides = {}) {
     relativePath: '.scratch/demo/issues/20-example.md',
     kind: 'ticket',
     ticketNumber: '20',
-    typeLabel: '实施任务票',
+    typeLabel: '实施票',
     ticketType: 'task',
     title: '示例票据',
     status: 'ready-for-agent',
@@ -295,13 +303,20 @@ test('a prompt whose first line is not a command never becomes an executable car
     overrides: {
       ...defaultPromptConfiguration.overrides,
       checkup: '告一段落。没有任何命令开头。',
+      'tpl.implement': '没有斜杠命令的实施提示词\n{url}',
+      specExecute: '没有斜杠命令的规格执行\n{url}\n{closed}/{total}',
     },
   };
-  const result = buildShortcutPrompt('checkup', {}, configuration);
-  assert.equal(result.actionKind, null);
-  assert.equal(result.command, null);
-  assert.equal(result.text, undefined);
-  assert.match(result.unavailableReason, /命令/);
+  for (const result of [
+    buildShortcutPrompt('checkup', {}, configuration),
+    buildActionPrompt(ticket(), configuration),
+    buildActionPrompt(parent(), configuration),
+  ]) {
+    assert.equal(result.actionKind, null);
+    assert.equal(result.command, null);
+    assert.equal(result.text, undefined);
+    assert.match(result.unavailableReason, /命令/);
+  }
 });
 
 test('every built-in prompt starts with the command its card shows', () => {
@@ -449,7 +464,10 @@ test('spec containers pick split, execute or complete from their own child progr
   assert.ok(running.text.startsWith('/implement-spec'));
 
   const done = buildActionPrompt(parent({ progress: { done: 2, total: 2, percent: 100 } }));
-  assert.equal(done.actionKind, 'specComplete');
+  assert.equal(done.actionKind, 'complete');
+  assert.equal(done.label, '收口');
+  assert.equal(done.command, null);
+  assert.equal(done.text.startsWith('/'), false);
   assert.ok(done.text.includes('2/2'));
   assertFullyExpanded(done.text);
 });
@@ -495,7 +513,7 @@ test('spec cards get a second supplement-and-split action alongside the progress
   ]) {
     const item = parent({ progress });
     const main = buildActionPrompt(item);
-    assert.ok(['specSplit', 'specExecute', 'specComplete'].includes(main.actionKind));
+    assert.ok(['specSplit', 'specExecute', 'complete'].includes(main.actionKind));
     const supplement = buildSpecSupplementPrompt(item);
     assert.equal(supplement.actionKind, 'specSupplement');
     assert.equal(supplement.label, '补充规格并建票');
@@ -538,23 +556,95 @@ test('map containers pick execute or complete from their own child progress', ()
     progress: { done: 3, total: 5, percent: 60 },
   }));
   assert.equal(running.actionKind, 'mapExecute');
+  assert.equal(running.label, '推进/补充');
   assert.deepEqual(running.text.split('\n').slice(0, 2), ['/wayfinder', mapPath]);
   assertFullyExpanded(running.text);
 
   const done = buildActionPrompt(parent({ kind: 'map', typeLabel: '探索地图', progress: { done: 5, total: 5, percent: 100 } }));
   assert.equal(done.actionKind, 'complete');
-  assert.ok(done.text.startsWith('/wayfinder'));
+  assert.equal(done.label, '收口');
+  assert.equal(done.command, null);
+  assert.equal(done.text.startsWith('/'), false);
   assert.ok(done.text.includes('5/5'));
   assertFullyExpanded(done.text);
 });
 
-test('a finished spec or map offers no primary action but keeps the spec supplement entry', () => {
+test('parent closeout action works without a slash command at any progress for open spec or map', () => {
+  for (const [kind, relativePath, typeLabel] of [
+    ['spec', '.scratch/demo/spec.md', '规格'],
+    ['map', '.scratch/demo/map.md', '探索地图'],
+  ]) {
+    for (const progress of [
+      { done: 0, total: 0, percent: 0 },
+      { done: 1, total: 3, percent: 33 },
+      { done: 3, total: 3, percent: 100 },
+    ]) {
+      const item = parent({ kind, relativePath, typeLabel, status: 'needs-triage', progress });
+      const closeout = buildParentClosePrompt(item, defaultPromptConfiguration, 'D:\\work\\demo');
+      assert.equal(closeout.actionKind, 'complete');
+      assert.equal(closeout.label, '收口');
+      assert.equal(closeout.command, null);
+      assert.equal(closeout.text.startsWith('/'), false);
+      assert.ok(closeout.text.includes(`D:/work/demo/${relativePath}`));
+      assert.ok(closeout.text.includes(`${progress.done}/${progress.total}`));
+      assert.match(closeout.text, /中途终止/);
+      assert.match(closeout.text, /收口\/终止说明/);
+      assertFullyExpanded(closeout.text);
+    }
+  }
+});
+
+test('parent closeout refuses tickets, virtual parents, unknown children and format conflicts', () => {
+  assert.equal(buildParentClosePrompt(ticket()).actionKind, null);
+  assert.equal(buildParentClosePrompt(parent({ virtual: true })).actionKind, null);
+  const unknown = buildParentClosePrompt(parent({ childrenKnown: false }));
+  assert.equal(unknown.actionKind, null);
+  assert.match(unknown.unavailableReason, /子票/);
+  const conflicted = buildParentClosePrompt(parent({ recognition: '格式冲突' }));
+  assert.equal(conflicted.actionKind, null);
+  assert.match(conflicted.unavailableReason, /格式冲突/);
+});
+
+test('map advance action keeps /wayfinder available at 100% and after completion, except wontfix', () => {
+  for (const status of ['open', 'needs-triage', 'done', 'resolved', 'closed']) {
+    const mapItem = parent({
+      kind: 'map',
+      relativePath: '.scratch/demo/map.md',
+      typeLabel: '探索地图',
+      status,
+      progress: { done: 5, total: 5, percent: 100 },
+    });
+    const advance = buildMapAdvancePrompt(mapItem, defaultPromptConfiguration, 'D:\\work\\demo');
+    assert.equal(advance.actionKind, 'mapExecute', status);
+    assert.equal(advance.label, '推进/补充', status);
+    assert.equal(advance.command, '/wayfinder', status);
+    assert.ok(advance.text.startsWith('/wayfinder\nD:/work/demo/.scratch/demo/map.md'));
+    assert.match(advance.text, /补充需求/);
+    assertFullyExpanded(advance.text);
+  }
+
+  const wontfix = buildMapAdvancePrompt(parent({ kind: 'map', status: 'wontfix' }));
+  assert.equal(wontfix.actionKind, null);
+  assert.match(wontfix.unavailableReason, /wontfix/);
+
+  assert.equal(buildMapAdvancePrompt(parent({ kind: 'spec' })).actionKind, null);
+  assert.equal(buildMapAdvancePrompt(ticket()).actionKind, null);
+  assert.equal(buildMapAdvancePrompt(parent({ kind: 'map', virtual: true })).actionKind, null);
+  assert.equal(buildMapAdvancePrompt(parent({ kind: 'map', childrenKnown: false })).actionKind, null);
+  assert.equal(buildMapAdvancePrompt(parent({ kind: 'map', recognition: '格式冲突' })).actionKind, null);
+});
+
+test('a finished spec or map offers no primary or closeout action but keeps the spec supplement entry', () => {
   for (const kind of ['spec', 'map']) {
     for (const status of ['done', 'resolved', 'closed', 'wontfix']) {
-      const result = buildActionPrompt(parent({ kind, status, progress: { done: 2, total: 2, percent: 100 } }));
+      const target = parent({ kind, status, progress: { done: 2, total: 2, percent: 100 } });
+      const result = buildActionPrompt(target);
       assert.equal(result.actionKind, null, `${kind} ${status}`);
       assert.equal(result.text, undefined, `${kind} ${status}`);
       assert.match(result.unavailableReason, kind === 'spec' ? /这张规格/ : /这张探索地图/, `${kind} ${status}`);
+      const closeout = buildParentClosePrompt(target);
+      assert.equal(closeout.actionKind, null, `closeout ${kind} ${status}`);
+      assert.equal(closeout.text, undefined, `closeout ${kind} ${status}`);
     }
   }
   // 「补充规格并建票」是终态拦截的显式例外：规格收口后要调整或扩展，仍从这张卡片进。

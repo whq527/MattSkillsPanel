@@ -1,5 +1,6 @@
 import { countHeaderHits, hasSearchTerms, splitSearchTerms } from './card-search.mjs';
 import { isCompletedStatus, normalized } from './markdown.mjs';
+import { typeVisualForValue, typeVisualOf } from './type-visual.mjs';
 import {
   cardSortOf,
   latestUpdatedAt,
@@ -22,20 +23,11 @@ function typeValue(item) {
 }
 
 function typeLabel(item) {
-  if (item.kind === 'spec') return item.typeLabel || '规格';
-  if (item.kind === 'map') return item.typeLabel || '探索地图';
-  if (item.ticketType) return `Type: ${item.ticketType}`;
-  return item.typeLabel || 'Type: 未记录';
+  return typeVisualOf(item).label;
 }
 
 function typeLabelForValue(value) {
-  if (value === 'spec') return '规格';
-  if (value === 'map') return '探索地图';
-  if (value.startsWith('ticket:')) {
-    const ticketType = value.slice('ticket:'.length);
-    return ticketType === 'unknown' ? 'Type: 未记录' : `Type: ${ticketType}`;
-  }
-  return value.slice('kind:'.length) || '未知类型';
+  return typeVisualForValue(value).label;
 }
 
 function ticketKey(featureName, ticketNumber) {

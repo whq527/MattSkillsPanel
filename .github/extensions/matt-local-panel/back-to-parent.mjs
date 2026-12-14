@@ -1,6 +1,8 @@
 // 列表面板展开子票左侧导航浮层（「回到父票」↑ 与「跳到末尾子票」↓）的纯几何计算。
 // 不依赖 DOM，便于在 tests/ 下直接做单元测试，也保证宽/窄双版面共用同一套判定规则。
 
+import { typeVisualOf } from './type-visual.mjs';
+
 export const BACK_TO_PARENT_BUTTON_SIZE = 28;
 export const BACK_TO_PARENT_STACK_GAP = 6;
 export const BACK_TO_PARENT_BOTTOM_MARGIN = 12;
@@ -150,6 +152,8 @@ export function resolveBackToParentTarget({
       groupKey,
       parentId,
       parentTitle,
+      parentKind,
+      parentTicketType,
       groupTitle,
       shouldSelect = false,
       parentBottom,
@@ -196,6 +200,7 @@ export function resolveBackToParentTarget({
       groupKey: resolvedGroupKey,
       parentId: typeof parentId === 'string' && parentId ? parentId : resolvedGroupKey,
       parentTitle: title,
+      type: typeVisualOf({ kind: parentKind, ticketType: parentTicketType }),
       shouldSelect: Boolean(shouldSelect),
       label: formatBackToParentLabel(title),
       bottomLabel: formatJumpToLastChildLabel(bottomTitle),

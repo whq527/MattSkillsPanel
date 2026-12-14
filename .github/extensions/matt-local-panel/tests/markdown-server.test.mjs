@@ -1082,6 +1082,9 @@ test('serves the action modules the panel imports, and only same-origin', async 
     ['/prompt-overrides.mjs', /export function promptTemplateText/],
     ['/markdown.mjs', /export function isCompletedStatus/],
     ['/card-filter.mjs', /export function deriveCardFilterView/],
+    // type-visual 是 markdown.mjs / card-filter.mjs / client.js 与 back-to-parent.mjs 的静态依赖：
+    // 漏挂它整份模块图不执行，卡片类型图标与短名都不会出现。
+    ['/type-visual.mjs', /export function typeVisualOf/],
     // 排序模块是 card-filter 的静态依赖：漏挂整份模块图不执行，卡片区会一片空白。
     ['/group-order.mjs', /export function orderGroups/],
     ['/card-search.mjs', /export function countBodyHits/],
@@ -1125,9 +1128,9 @@ test('the sort chips split parent and child controls under the Label group and u
 
   const sortStart = client.indexOf('function renderCardSortControls(container = cardFilterControls, focus = {})');
   const sortBlock = client.slice(sortStart, client.indexOf('\nfunction renderCardFilterControls(view)', sortStart));
-  // 复用筛选胶囊的类与 aria-pressed 语义，键盘可达（原生 button）。
-  assert.match(client, /const cardChip = \(keyPrefix, key, value, label, selected\) => \{/);
-  assert.match(client, /makeElement\('button', `filter-chip\$\{keyPrefix === 'sort' \? ' sort-chip' : ''\}`, label\)/);
+  // 复用筛选胶囊的类与 aria-pressed 语义，键盘可达（原生 button）；label 既可以是文本也可以是节点。
+  assert.match(client, /const cardChip = \(keyPrefix, key, value, label, selected, \{ title = '', ariaLabel = '' \} = \{\}\) => \{/);
+  assert.match(client, /makeElement\('button', `filter-chip\$\{keyPrefix === 'sort' \? ' sort-chip' : ''\}`\)/);
   assert.match(client, /button\.setAttribute\('aria-pressed', String\(selected\)\)/);
   // 父票只提供方向切换（固定按更新），子票提供依据与方向两组切换，标签与 aria-label 清晰区分。
   assert.match(sortBlock, /key: CARD_SORT_GROUP_KEYS\.parentDirection, label: '父票排序', roleLabel: '父票排序（按更新）'/);
@@ -1333,19 +1336,45 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.match(html, /id="close-skill-view"/);
   assert.match(html, /id="manual-root"/);
   assert.match(html, /id="directory-actions-toggle"[\s\S]*?aria-controls="directory-menu"/);
-  assert.match(html, /id="directory-menu-toggle"[\s\S]*?aria-controls="recent-workspaces-menu"/);
+  // 项目名按钮负责历史项目下拉；右侧文件夹图标按钮负责在资源管理器中打开当前目录。
+  assert.match(html, /id="directory-switch"[\s\S]*?aria-controls="recent-workspaces-menu"/);
   assert.match(html, /id="recent-workspaces-menu"/);
-  assert.ok(
-    html.indexOf('id="directory-actions-toggle"') < html.indexOf('id="directory-open"'),
-    '初始化/目录操作图标按钮位于项目按钮前方',
+  const openButtonMarkup = /<button\b[^>]*id="directory-open"[\s\S]*?<\/button>/.exec(html)?.[0] ?? '';
+  assert.ok(openButtonMarkup, '项目名按钮右侧有打开目录的按钮');
+  assert.match(openButtonMarkup, /class="directory-open-icon"/, '打开目录按钮使用文件夹图标');
+  assert.doesNotMatch(openButtonMarkup, /▾/, '打开目录按钮不再使用下拉箭头');
+  assert.match(openButtonMarkup, /aria-disabled="true"/, '未选目录时打开目录按钮标记为不可用');
+  assert.match(
+    /<button\b[^>]*id="directory-switch"[\s\S]*?<\/button>/.exec(html)?.[0] ?? '',
+    /class="directory-caret"[\s\S]*?▾/,
+    '项目名按钮自带下拉箭头提示',
   );
   assert.ok(
-    html.indexOf('id="directory-open"') < html.indexOf('id="directory-menu-toggle"'),
-    '历史项目下拉按钮位于项目按钮后方',
+    html.indexOf('id="directory-actions-toggle"') < html.indexOf('id="directory-switch"'),
+    '初始化/目录操作图标按钮位于项目名按钮前方',
+  );
+  assert.ok(
+    html.indexOf('id="directory-switch"') < html.indexOf('id="directory-open"'),
+    '打开目录的文件夹按钮位于项目名按钮后方',
   );
   assert.match(client, /function renderRecentWorkspacesMenu\(/);
   assert.match(client, /function toggleRecentWorkspacesMenu\(/);
   assert.match(client, /function switchWorkspaceRoot\(/);
+  assert.match(
+    client,
+    /directorySwitchButton\.addEventListener\('click', \(\) => toggleRecentWorkspacesMenu\(\)\)/,
+    '点击项目名展开历史项目下拉',
+  );
+  assert.match(
+    client,
+    /directoryOpenButton\.addEventListener\('click', \(\) => void openSelectedDirectory\(\)\)/,
+    '点击文件夹图标打开项目目录',
+  );
+  // 按钮可用性由 directoryControlState 决定（见 tests/directory-control.test.mjs）；
+  // 这里只核对 client.js 确实把这份状态写到了 DOM，且不再用原生 disabled。
+  assert.match(client, /directoryControlState\(/);
+  assert.match(client, /directoryOpenButton\.toggleAttribute\('aria-disabled', !state\.openAvailable\)/);
+  assert.doesNotMatch(client, /directoryOpenButton\.disabled/, '不用原生 disabled，保证仍可聚焦并给出提示');
   assert.ok(html.indexOf('id="skill-view"') > html.indexOf('id="prompt-template-view"'), '技能视图与任务视图分离');
 
   const copyStart = client.indexOf('async function copySkillCommand');
