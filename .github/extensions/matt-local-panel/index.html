@@ -25,15 +25,19 @@
               <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.25"/>
             </svg>
           </button>
-          <button type="button" id="directory-open" class="directory-button" aria-haspopup="true" aria-expanded="false"
-            aria-label="选择项目目录" title="选择或打开项目目录">
+          <button type="button" id="directory-switch" class="directory-button" aria-haspopup="menu"
+            aria-expanded="false" aria-controls="recent-workspaces-menu"
+            aria-label="切换历史项目" title="切换历史项目">
             <span class="toolbar-icon" aria-hidden="true">▰</span>
             <span id="directory-name">选择目录</span>
+            <span class="directory-caret" aria-hidden="true">▾</span>
           </button>
-          <button type="button" id="directory-menu-toggle" class="directory-menu-toggle"
-            aria-label="切换历史项目" title="切换历史项目"
-            aria-haspopup="menu" aria-expanded="false" aria-controls="recent-workspaces-menu">
-            <span aria-hidden="true">▾</span>
+          <button type="button" id="directory-open" class="directory-open-button" disabled
+            aria-label="在文件资源管理器中打开项目目录" title="尚未选择项目目录">
+            <svg class="directory-open-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+              <path d="M1.8 4.4h4.1l1.3 1.6h7v6.1a.9.9 0 0 1-.9.9H2.7a.9.9 0 0 1-.9-.9z"
+                fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.25"/>
+            </svg>
           </button>
           <div id="directory-menu" class="toolbar-menu" role="menu" hidden aria-label="项目目录操作与初始化">
             <button type="button" id="manual-root" class="menu-action" role="menuitem">手动输入项目目录…</button>

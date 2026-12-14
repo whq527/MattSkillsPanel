@@ -1336,19 +1336,36 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.match(html, /id="close-skill-view"/);
   assert.match(html, /id="manual-root"/);
   assert.match(html, /id="directory-actions-toggle"[\s\S]*?aria-controls="directory-menu"/);
-  assert.match(html, /id="directory-menu-toggle"[\s\S]*?aria-controls="recent-workspaces-menu"/);
+  // 项目名按钮负责历史项目下拉；右侧文件夹图标按钮负责在资源管理器中打开当前目录。
+  assert.match(html, /id="directory-switch"[\s\S]*?aria-controls="recent-workspaces-menu"/);
+  assert.match(html, /id="directory-open"[\s\S]*?class="directory-open-icon"/);
   assert.match(html, /id="recent-workspaces-menu"/);
   assert.ok(
-    html.indexOf('id="directory-actions-toggle"') < html.indexOf('id="directory-open"'),
-    '初始化/目录操作图标按钮位于项目按钮前方',
+    html.indexOf('id="directory-actions-toggle"') < html.indexOf('id="directory-switch"'),
+    '初始化/目录操作图标按钮位于项目名按钮前方',
   );
   assert.ok(
-    html.indexOf('id="directory-open"') < html.indexOf('id="directory-menu-toggle"'),
-    '历史项目下拉按钮位于项目按钮后方',
+    html.indexOf('id="directory-switch"') < html.indexOf('id="directory-open"'),
+    '打开目录的文件夹按钮位于项目名按钮后方',
+  );
+  const openButtonMarkup = html.slice(html.indexOf('id="directory-open"'));
+  assert.ok(
+    !openButtonMarkup.slice(0, openButtonMarkup.indexOf('</button>')).includes('▾'),
+    '打开目录按钮不再使用下拉箭头',
   );
   assert.match(client, /function renderRecentWorkspacesMenu\(/);
   assert.match(client, /function toggleRecentWorkspacesMenu\(/);
   assert.match(client, /function switchWorkspaceRoot\(/);
+  assert.match(
+    client,
+    /directorySwitchButton\.addEventListener\('click', \(\) => toggleRecentWorkspacesMenu\(\)\)/,
+    '点击项目名展开历史项目下拉',
+  );
+  assert.match(
+    client,
+    /directoryOpenButton\.addEventListener\('click', \(\) => void openSelectedDirectory\(\)\)/,
+    '点击文件夹图标打开项目目录',
+  );
   assert.ok(html.indexOf('id="skill-view"') > html.indexOf('id="prompt-template-view"'), '技能视图与任务视图分离');
 
   const copyStart = client.indexOf('async function copySkillCommand');

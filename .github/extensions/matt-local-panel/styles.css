@@ -144,6 +144,7 @@ button {
   justify-content: flex-start;
   gap: 8px;
   min-width: 0;
+  padding-inline: 10px;
   border-radius: 0;
   text-align: left;
 }
@@ -153,12 +154,27 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.directory-menu-toggle {
+.directory-caret {
+  flex: none;
+  margin-left: auto;
+  font-size: .8rem;
+  opacity: .85;
+}
+.directory-open-button {
   flex: none;
   min-width: 38px;
   padding-inline: 8px;
   border-left: 1px solid rgba(255,255,255,.35);
   border-radius: 0 8px 8px 0;
+}
+.directory-open-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.directory-open-button:disabled {
+  cursor: default;
+  opacity: .5;
 }
 .toolbar-icon { font-size: 1.05rem; line-height: 1; }
 .toolbar-button-icon { display: none; width: 16px; height: 16px; flex: none; }
@@ -265,7 +281,7 @@ button {
 }
 .bug-button:hover { color: var(--bug); background: var(--danger-bg); }
 .directory-actions-toggle[aria-expanded="true"],
-.directory-menu-toggle[aria-expanded="true"] { filter: brightness(.9); }
+.directory-button[aria-expanded="true"] { filter: brightness(.9); }
 
 .entry-chooser {
   position: fixed;

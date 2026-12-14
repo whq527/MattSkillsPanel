@@ -48,9 +48,9 @@ const FONT_SIZE_SAVE_DEBOUNCE_MS = 200;
 const fontSizeSaveDebounces = [];
 
 const directoryActionsToggle = document.getElementById('directory-actions-toggle');
+const directorySwitchButton = document.getElementById('directory-switch');
 const directoryOpenButton = document.getElementById('directory-open');
 const directoryName = document.getElementById('directory-name');
-const directoryMenuToggle = document.getElementById('directory-menu-toggle');
 const directoryMenu = document.getElementById('directory-menu');
 const recentWorkspacesMenu = document.getElementById('recent-workspaces-menu');
 const manualRootButton = document.getElementById('manual-root');
@@ -803,12 +803,11 @@ function updateDirectoryButton(nextSnapshot = snapshot) {
   refreshButton.disabled = false;
   if (!root) {
     directoryName.textContent = '选择目录';
-    directoryOpenButton.title = '选择或打开项目目录';
-    directoryOpenButton.setAttribute('aria-label', '选择项目目录');
-    directoryOpenButton.setAttribute('aria-haspopup', 'true');
-    directoryOpenButton.setAttribute('aria-expanded', String(
-      !directoryMenu.hidden && directoryMenuTrigger === directoryOpenButton,
-    ));
+    directorySwitchButton.title = '切换历史项目；未选择目录时可先手动选择项目目录';
+    directorySwitchButton.setAttribute('aria-label', '切换历史项目');
+    directoryOpenButton.disabled = true;
+    directoryOpenButton.title = '尚未选择项目目录';
+    directoryOpenButton.setAttribute('aria-label', '尚未选择项目目录');
     refreshButton.title = nextSnapshot?.refreshAvailable
       ? '重新检查当前会话项目是否已初始化'
       : '重新检查；未识别目录时请先手动选择项目目录';
@@ -817,10 +816,11 @@ function updateDirectoryButton(nextSnapshot = snapshot) {
   }
   const label = workspaceLabel(root);
   directoryName.textContent = label;
-  directoryOpenButton.title = `打开已选项目目录：${root}`;
-  directoryOpenButton.setAttribute('aria-label', `在文件管理器中打开项目目录：${label}`);
-  directoryOpenButton.removeAttribute('aria-haspopup');
-  directoryOpenButton.removeAttribute('aria-expanded');
+  directorySwitchButton.title = `切换历史项目（当前：${root}）`;
+  directorySwitchButton.setAttribute('aria-label', `切换历史项目；当前项目 ${label}`);
+  directoryOpenButton.disabled = false;
+  directoryOpenButton.title = `在文件资源管理器中打开项目目录：${root}`;
+  directoryOpenButton.setAttribute('aria-label', `在文件资源管理器中打开项目目录：${label}`);
   refreshButton.title = `重新扫描当前选中目录：${root}`;
   renderRecentWorkspacesMenu();
 }
@@ -829,10 +829,7 @@ function closeActionDirectoryMenu(restoreFocus = false) {
   if (directoryMenu.hidden) return;
   directoryMenu.hidden = true;
   directoryActionsToggle?.setAttribute('aria-expanded', 'false');
-  if (!snapshot?.root) {
-    directoryOpenButton.setAttribute('aria-expanded', 'false');
-  }
-  if (restoreFocus) (directoryMenuTrigger || directoryActionsToggle || directoryOpenButton).focus();
+  if (restoreFocus) (directoryMenuTrigger || directoryActionsToggle).focus();
   directoryMenuTrigger = null;
 }
 
@@ -840,8 +837,8 @@ function closeRecentWorkspacesMenu(restoreFocus = false) {
   if (!recentWorkspacesMenu || recentWorkspacesMenu.hidden) return;
   recentWorkspacesMenu.hidden = true;
   recentWorkspacesMenuOpen = false;
-  directoryMenuToggle.setAttribute('aria-expanded', 'false');
-  if (restoreFocus) directoryMenuToggle.focus();
+  directorySwitchButton.setAttribute('aria-expanded', 'false');
+  if (restoreFocus && !directorySwitchButton.disabled) directorySwitchButton.focus();
 }
 
 function closeDirectoryMenu(restoreFocus = false) {
@@ -861,9 +858,6 @@ function toggleDirectoryMenu(trigger) {
   directoryMenuTrigger = trigger;
   directoryMenu.hidden = false;
   directoryActionsToggle?.setAttribute('aria-expanded', String(trigger === directoryActionsToggle));
-  if (!snapshot?.root && trigger === directoryOpenButton) {
-    directoryOpenButton.setAttribute('aria-expanded', 'true');
-  }
   manualRootButton.focus();
 }
 
@@ -878,7 +872,7 @@ function toggleRecentWorkspacesMenu() {
   renderRecentWorkspacesMenu();
   recentWorkspacesMenu.hidden = false;
   recentWorkspacesMenuOpen = true;
-  directoryMenuToggle.setAttribute('aria-expanded', 'true');
+  directorySwitchButton.setAttribute('aria-expanded', 'true');
   const firstItem = recentWorkspacesMenu.querySelector('[role="menuitem"]');
   if (firstItem) firstItem.focus();
   void refreshRecentWorkspaces();
@@ -3109,14 +3103,14 @@ async function copyShortcut(kind, extra = {}) {
 async function openSelectedDirectory() {
   if (busy) return;
   if (!snapshot?.root) {
-    toggleDirectoryMenu(directoryOpenButton);
+    setNotice('尚未选择项目目录；请先点击项目名展开历史项目，或用左侧图标手动选择目录。', true);
     return;
   }
   closeDirectoryMenu(false);
   await withBusy([
     directoryActionsToggle,
+    directorySwitchButton,
     directoryOpenButton,
-    directoryMenuToggle,
     refreshButton,
     manualRootButton,
     initializeButton,
@@ -3156,8 +3150,8 @@ async function refreshWorkspace() {
     await withBusy([
       refreshButton,
       directoryActionsToggle,
+      directorySwitchButton,
       directoryOpenButton,
-      directoryMenuToggle,
       manualRootButton,
       initializeButton,
       requirementButton,
@@ -3230,8 +3224,8 @@ function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
     cancelRootButton,
     closePathDialogButton,
     directoryActionsToggle,
+    directorySwitchButton,
     directoryOpenButton,
-    directoryMenuToggle,
     refreshButton,
     manualRootButton,
     initializeButton,
@@ -3537,8 +3531,8 @@ syncSearchControls();
 updateResponsiveView();
 
 directoryActionsToggle?.addEventListener('click', () => toggleDirectoryMenu(directoryActionsToggle));
+directorySwitchButton.addEventListener('click', () => toggleRecentWorkspacesMenu());
 directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
-directoryMenuToggle.addEventListener('click', () => toggleRecentWorkspacesMenu());
 manualRootButton.addEventListener('click', () => showPathDialog());
 initializeButton.addEventListener('click', () => {
   closeDirectoryMenu(true);
@@ -3654,7 +3648,7 @@ document.addEventListener('pointerdown', (event) => {
   if (recentWorkspacesMenu
     && !recentWorkspacesMenu.hidden
     && !recentWorkspacesMenu.contains(target)
-    && !directoryMenuToggle.contains(target)) {
+    && !directorySwitchButton.contains(target)) {
     closeRecentWorkspacesMenu(false);
   }
   if (entryChooserOpen
