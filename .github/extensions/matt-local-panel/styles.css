@@ -172,7 +172,7 @@ button {
   height: 15px;
   flex: none;
 }
-.directory-open-button:disabled {
+.directory-open-button[aria-disabled="true"] {
   cursor: default;
   opacity: .5;
 }

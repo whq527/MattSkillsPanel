@@ -1338,8 +1338,17 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.match(html, /id="directory-actions-toggle"[\s\S]*?aria-controls="directory-menu"/);
   // 项目名按钮负责历史项目下拉；右侧文件夹图标按钮负责在资源管理器中打开当前目录。
   assert.match(html, /id="directory-switch"[\s\S]*?aria-controls="recent-workspaces-menu"/);
-  assert.match(html, /id="directory-open"[\s\S]*?class="directory-open-icon"/);
   assert.match(html, /id="recent-workspaces-menu"/);
+  const openButtonMarkup = /<button\b[^>]*id="directory-open"[\s\S]*?<\/button>/.exec(html)?.[0] ?? '';
+  assert.ok(openButtonMarkup, '项目名按钮右侧有打开目录的按钮');
+  assert.match(openButtonMarkup, /class="directory-open-icon"/, '打开目录按钮使用文件夹图标');
+  assert.doesNotMatch(openButtonMarkup, /▾/, '打开目录按钮不再使用下拉箭头');
+  assert.match(openButtonMarkup, /aria-disabled="true"/, '未选目录时打开目录按钮标记为不可用');
+  assert.match(
+    /<button\b[^>]*id="directory-switch"[\s\S]*?<\/button>/.exec(html)?.[0] ?? '',
+    /class="directory-caret"[\s\S]*?▾/,
+    '项目名按钮自带下拉箭头提示',
+  );
   assert.ok(
     html.indexOf('id="directory-actions-toggle"') < html.indexOf('id="directory-switch"'),
     '初始化/目录操作图标按钮位于项目名按钮前方',
@@ -1347,11 +1356,6 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.ok(
     html.indexOf('id="directory-switch"') < html.indexOf('id="directory-open"'),
     '打开目录的文件夹按钮位于项目名按钮后方',
-  );
-  const openButtonMarkup = html.slice(html.indexOf('id="directory-open"'));
-  assert.ok(
-    !openButtonMarkup.slice(0, openButtonMarkup.indexOf('</button>')).includes('▾'),
-    '打开目录按钮不再使用下拉箭头',
   );
   assert.match(client, /function renderRecentWorkspacesMenu\(/);
   assert.match(client, /function toggleRecentWorkspacesMenu\(/);
@@ -1366,6 +1370,15 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
     /directoryOpenButton\.addEventListener\('click', \(\) => void openSelectedDirectory\(\)\)/,
     '点击文件夹图标打开项目目录',
   );
+  // 打开目录按钮的可用性跟随当前目录：无目录标 aria-disabled，选中后恢复。
+  const updateStart = client.indexOf('function updateDirectoryButton(');
+  const updateBlock = client.slice(updateStart, client.indexOf('\nfunction ', updateStart + 10));
+  const noRootBranch = updateBlock.slice(0, updateBlock.indexOf('return;'));
+  assert.match(noRootBranch, /directoryOpenButton\.setAttribute\('aria-disabled', 'true'\)/);
+  assert.match(noRootBranch, /directoryOpenButton\.title = '尚未选择项目目录'/);
+  assert.match(updateBlock, /directoryOpenButton\.removeAttribute\('aria-disabled'\)/);
+  assert.match(updateBlock, /directoryOpenButton\.title = `在文件资源管理器中打开项目目录：\$\{root\}`/);
+  assert.doesNotMatch(updateBlock, /directoryOpenButton\.disabled/, '不用原生 disabled，保证仍可聚焦并给出提示');
   assert.ok(html.indexOf('id="skill-view"') > html.indexOf('id="prompt-template-view"'), '技能视图与任务视图分离');
 
   const copyStart = client.indexOf('async function copySkillCommand');

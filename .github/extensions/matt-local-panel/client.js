@@ -805,7 +805,8 @@ function updateDirectoryButton(nextSnapshot = snapshot) {
     directoryName.textContent = '选择目录';
     directorySwitchButton.title = '切换历史项目；未选择目录时可先手动选择项目目录';
     directorySwitchButton.setAttribute('aria-label', '切换历史项目');
-    directoryOpenButton.disabled = true;
+    // 用 aria-disabled 而不是 disabled：按钮仍可聚焦，点击时能提示该怎么先选目录。
+    directoryOpenButton.setAttribute('aria-disabled', 'true');
     directoryOpenButton.title = '尚未选择项目目录';
     directoryOpenButton.setAttribute('aria-label', '尚未选择项目目录');
     refreshButton.title = nextSnapshot?.refreshAvailable
@@ -818,7 +819,7 @@ function updateDirectoryButton(nextSnapshot = snapshot) {
   directoryName.textContent = label;
   directorySwitchButton.title = `切换历史项目（当前：${root}）`;
   directorySwitchButton.setAttribute('aria-label', `切换历史项目；当前项目 ${label}`);
-  directoryOpenButton.disabled = false;
+  directoryOpenButton.removeAttribute('aria-disabled');
   directoryOpenButton.title = `在文件资源管理器中打开项目目录：${root}`;
   directoryOpenButton.setAttribute('aria-label', `在文件资源管理器中打开项目目录：${label}`);
   refreshButton.title = `重新扫描当前选中目录：${root}`;
@@ -838,7 +839,7 @@ function closeRecentWorkspacesMenu(restoreFocus = false) {
   recentWorkspacesMenu.hidden = true;
   recentWorkspacesMenuOpen = false;
   directorySwitchButton.setAttribute('aria-expanded', 'false');
-  if (restoreFocus && !directorySwitchButton.disabled) directorySwitchButton.focus();
+  if (restoreFocus) directorySwitchButton.focus();
 }
 
 function closeDirectoryMenu(restoreFocus = false) {
@@ -3641,8 +3642,7 @@ document.addEventListener('pointerdown', (event) => {
   const target = event.target;
   if (!directoryMenu.hidden
     && !directoryMenu.contains(target)
-    && !directoryActionsToggle?.contains(target)
-    && !directoryOpenButton.contains(target)) {
+    && !directoryActionsToggle?.contains(target)) {
     closeActionDirectoryMenu(false);
   }
   if (recentWorkspacesMenu
