@@ -114,6 +114,7 @@ const STATIC_ASSETS = [
   ['/tab-instance.mjs', 'tab-instance.mjs', 'text/javascript; charset=utf-8'],
   ['/back-to-parent.mjs', 'back-to-parent.mjs', 'text/javascript; charset=utf-8'],
   ['/docs-view-state.mjs', 'docs-view-state.mjs', 'text/javascript; charset=utf-8'],
+  ['/directory-control.mjs', 'directory-control.mjs', 'text/javascript; charset=utf-8'],
   ['/module-preflight.mjs', 'module-preflight.mjs', 'text/javascript; charset=utf-8'],
 ];
 

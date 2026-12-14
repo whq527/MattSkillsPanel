@@ -27,6 +27,7 @@ const MODULES = [
   'tab-instance.mjs',
   'back-to-parent.mjs',
   'docs-view-state.mjs',
+  'directory-control.mjs',
 ];
 
 const IMPORT_RE = /import\s*\{([^}]+)\}\s*from\s*['"]\.\/([\w.-]+)['"]/g;

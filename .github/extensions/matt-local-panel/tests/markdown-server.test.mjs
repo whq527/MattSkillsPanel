@@ -1370,15 +1370,11 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
     /directoryOpenButton\.addEventListener\('click', \(\) => void openSelectedDirectory\(\)\)/,
     '点击文件夹图标打开项目目录',
   );
-  // 打开目录按钮的可用性跟随当前目录：无目录标 aria-disabled，选中后恢复。
-  const updateStart = client.indexOf('function updateDirectoryButton(');
-  const updateBlock = client.slice(updateStart, client.indexOf('\nfunction ', updateStart + 10));
-  const noRootBranch = updateBlock.slice(0, updateBlock.indexOf('return;'));
-  assert.match(noRootBranch, /directoryOpenButton\.setAttribute\('aria-disabled', 'true'\)/);
-  assert.match(noRootBranch, /directoryOpenButton\.title = '尚未选择项目目录'/);
-  assert.match(updateBlock, /directoryOpenButton\.removeAttribute\('aria-disabled'\)/);
-  assert.match(updateBlock, /directoryOpenButton\.title = `在文件资源管理器中打开项目目录：\$\{root\}`/);
-  assert.doesNotMatch(updateBlock, /directoryOpenButton\.disabled/, '不用原生 disabled，保证仍可聚焦并给出提示');
+  // 按钮可用性由 directoryControlState 决定（见 tests/directory-control.test.mjs）；
+  // 这里只核对 client.js 确实把这份状态写到了 DOM，且不再用原生 disabled。
+  assert.match(client, /directoryControlState\(/);
+  assert.match(client, /directoryOpenButton\.toggleAttribute\('aria-disabled', !state\.openAvailable\)/);
+  assert.doesNotMatch(client, /directoryOpenButton\.disabled/, '不用原生 disabled，保证仍可聚焦并给出提示');
   assert.ok(html.indexOf('id="skill-view"') > html.indexOf('id="prompt-template-view"'), '技能视图与任务视图分离');
 
   const copyStart = client.indexOf('async function copySkillCommand');

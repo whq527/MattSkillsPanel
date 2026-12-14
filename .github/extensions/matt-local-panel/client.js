@@ -22,6 +22,7 @@ import {
   docsSummaryText, filterDocGroups, filterDocsByFeature, findDocByPath, formatDocMtime, formatDocSize,
   planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
+import { directoryControlState, workspaceLabel } from './directory-control.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
   FONT_SIZE_SPECS,
@@ -792,37 +793,23 @@ function resetFontSizePreferences() {
   void preferenceCoordinator.reset();
 }
 
-function workspaceLabel(root) {
-  const parts = String(root || '').split(/[\\/]/).filter(Boolean);
-  return parts.at(-1) || root || '选择目录';
-}
-
 function updateDirectoryButton(nextSnapshot = snapshot) {
   const root = nextSnapshot?.root;
+  const state = directoryControlState(root);
   document.title = formatDocumentTitle(root);
   refreshButton.disabled = false;
-  if (!root) {
-    directoryName.textContent = '选择目录';
-    directorySwitchButton.title = '切换历史项目；未选择目录时可先手动选择项目目录';
-    directorySwitchButton.setAttribute('aria-label', '切换历史项目');
-    // 用 aria-disabled 而不是 disabled：按钮仍可聚焦，点击时能提示该怎么先选目录。
-    directoryOpenButton.setAttribute('aria-disabled', 'true');
-    directoryOpenButton.title = '尚未选择项目目录';
-    directoryOpenButton.setAttribute('aria-label', '尚未选择项目目录');
-    refreshButton.title = nextSnapshot?.refreshAvailable
+  directoryName.textContent = state.projectLabel;
+  directorySwitchButton.title = state.switchTitle;
+  directorySwitchButton.setAttribute('aria-label', state.switchAriaLabel);
+  // 用 aria-disabled 而不是 disabled：按钮仍可聚焦，点击时能提示该怎么先选目录。
+  directoryOpenButton.toggleAttribute('aria-disabled', !state.openAvailable);
+  directoryOpenButton.title = state.openTitle;
+  directoryOpenButton.setAttribute('aria-label', state.openAriaLabel);
+  refreshButton.title = state.openAvailable
+    ? `重新扫描当前选中目录：${root}`
+    : (nextSnapshot?.refreshAvailable
       ? '重新检查当前会话项目是否已初始化'
-      : '重新检查；未识别目录时请先手动选择项目目录';
-    renderRecentWorkspacesMenu();
-    return;
-  }
-  const label = workspaceLabel(root);
-  directoryName.textContent = label;
-  directorySwitchButton.title = `切换历史项目（当前：${root}）`;
-  directorySwitchButton.setAttribute('aria-label', `切换历史项目；当前项目 ${label}`);
-  directoryOpenButton.removeAttribute('aria-disabled');
-  directoryOpenButton.title = `在文件资源管理器中打开项目目录：${root}`;
-  directoryOpenButton.setAttribute('aria-label', `在文件资源管理器中打开项目目录：${label}`);
-  refreshButton.title = `重新扫描当前选中目录：${root}`;
+      : '重新检查；未识别目录时请先手动选择项目目录');
   renderRecentWorkspacesMenu();
 }
 
