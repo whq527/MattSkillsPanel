@@ -227,6 +227,32 @@ button {
   padding: 7px 10px;
   line-height: 1.35;
 }
+.recent-workspace-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+}
+.recent-workspace-row .recent-workspace-item { flex: 1; min-width: 0; width: auto; }
+button.recent-workspace-remove {
+  flex: none;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  box-shadow: none;
+  font-weight: 700;
+  line-height: 1;
+}
+button.recent-workspace-remove:hover:not(:disabled) {
+  background: var(--danger-bg);
+  color: var(--danger);
+  transform: none;
+  box-shadow: none;
+}
+button.recent-workspace-remove:active:not(:disabled) { transform: none; box-shadow: none; }
 .recent-workspace-item.is-current {
   background: var(--hover-bg);
 }

@@ -3320,7 +3320,19 @@ function renderRecentWorkspacesMenu() {
       closeRecentWorkspacesMenu(false);
       switchWorkspaceRoot(item, { source: 'recent' });
     });
-    return button;
+    const row = makeElement('div', 'recent-workspace-row');
+    const removeButton = makeElement('button', 'recent-workspace-remove', '×');
+    removeButton.type = 'button';
+    removeButton.setAttribute('role', 'menuitem');
+    removeButton.title = `移除 ${item}`;
+    removeButton.setAttribute('aria-label', `移除最近目录：${workspaceLabel(item)}`);
+    removeButton.disabled = removingRecentKeys.has(recentWorkspaceKey(item));
+    removeButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      void removeRecentRoot(item, removeButton);
+    });
+    row.append(button, removeButton);
+    return row;
   });
   recentWorkspacesMenu.replaceChildren(...items);
 }
