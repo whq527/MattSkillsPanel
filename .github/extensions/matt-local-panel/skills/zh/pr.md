@@ -1,6 +1,7 @@
 ---
 name: pr
 description: "写 PR 正文时使用。"
+aligned-en-sha: ab63f1cf78647389edcd386c9427c5dfca27ed2836930c24773ffee834c19bcd
 metadata:
   credits:
     skill: show-me

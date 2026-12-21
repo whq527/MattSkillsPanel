@@ -1,4 +1,5 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -182,5 +183,39 @@ test('server and renderer agree on every bundled heading line', async () => {
         assert.equal(parsed[2].trim().replace(/[ \t]*#*[ \t]*$/, ''), heading.text, `${name}/${lang} 文本一致`);
       }
     }
+  }
+});
+
+// 译文基线：每篇 zh 快照记录它对齐的英文版本指纹（en 全文 LF 归一化后的 sha256）。
+async function readBundledPairs() {
+  const directory = fileURLToPath(new URL('..', import.meta.url));
+  const catalog = JSON.parse(await readFile(path.join(directory, 'skills', 'index.json'), 'utf8'));
+  const pairs = [];
+  for (const { name } of catalog.skills) {
+    const [en, zh] = await Promise.all([
+      readFile(path.join(directory, 'skills', 'en', `${name}.md`), 'utf8'),
+      readFile(path.join(directory, 'skills', 'zh', `${name}.md`), 'utf8'),
+    ]);
+    pairs.push({ name, en, zh });
+  }
+  return pairs;
+}
+
+test('every Chinese snapshot records the sha256 of the English snapshot it aligns to', async () => {
+  for (const { name, en, zh } of await readBundledPairs()) {
+    const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(zh)?.[1] ?? '';
+    const match = /^aligned-en-sha:[ \t]*(\S*)[ \t]*$/m.exec(frontmatter.replace(/\r/g, ''));
+    assert.ok(match, `${name} (zh) 缺少 aligned-en-sha 基线`);
+    assert.match(match[1], /^[0-9a-f]{64}$/, `${name} (zh) 的 aligned-en-sha 必须是 64 位小写 hex`);
+    const expected = createHash('sha256').update(en.replace(/\r\n/g, '\n')).digest('hex');
+    assert.equal(match[1], expected, `${name} (zh) 的基线与当前 en 快照不符：en 已变更，需重译并更新基线`);
+    assert.ok(!/^aligned-en-sha:/m.test(en), `${name} (en) 快照不应带基线字段`);
+  }
+});
+
+test('heading level sequence is identical between the Chinese and English snapshots', async () => {
+  for (const { name, en, zh } of await readBundledPairs()) {
+    const levels = (text) => headingsFrom(text).map((item) => item.level);
+    assert.deepEqual(levels(zh), levels(en), `${name} (zh vs en) 标题层级序列必须逐位一致`);
   }
 });

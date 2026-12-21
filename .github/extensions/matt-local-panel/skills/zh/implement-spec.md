@@ -1,6 +1,7 @@
 ---
 name: implement-spec
 description: "把 /to-spec 与 /to-tickets 的成果用代码实现出来。"
+aligned-en-sha: 1993a473cec40ac85d081c112cdffdc63ec3267c2e412055ad09e013a2f623d1
 disable-model-invocation: true
 ---
 

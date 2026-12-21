@@ -1,6 +1,7 @@
 ---
 name: to-tickets
 description: 把一份计划、一份规格说明或当前对话拆成一组曳光弹工单，每张工单都声明自己的阻塞边，并发布到已配置的跟踪器（本地形式是每张工单一个文件、把阻塞边写成文字，真实跟踪器上则用原生阻塞链接）。
+aligned-en-sha: d952e2e773ace0bf72e06356d37e375f06e7e89c6071668699b3f6dffb3543c1
 disable-model-invocation: true
 ---
 

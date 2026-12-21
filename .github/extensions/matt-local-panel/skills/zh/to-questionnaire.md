@@ -1,6 +1,7 @@
 ---
 name: to-questionnaire
 description: 把一项你自己无法完全回答的决定，变成一份交给别人填写的问卷。
+aligned-en-sha: b5eb929842ee0e93d867c5e906d183d350f2f2d149eaeaa86967d94d8eda1d3b
 disable-model-invocation: true
 ---
 

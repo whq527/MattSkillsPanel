@@ -1,6 +1,7 @@
 ---
 name: setup-matt-pocock-skills
 description: "为这个仓库配置这几项工程技能所需的设置：搭好议题跟踪器、分诊标签词汇和领域文档布局。第一次使用其他工程技能之前运行一次。"
+aligned-en-sha: b01e05bfe8c323171275c6ceec78b12f1bd4c62dfd26c2cfe8be806d3883f1ed
 disable-model-invocation: true
 ---
 

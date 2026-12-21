@@ -1,6 +1,7 @@
 ---
 name: diagnosing-bugs
 description: 针对难缠缺陷与性能回归的诊断循环。适用于用户说「diagnose」「debug this」，或者报告某个东西坏了、在抛错、在失败、很慢的场合。
+aligned-en-sha: 849198df88cdb65fd0d97236604c1fca7ff2f22d2f705f9724a800d0266b118d
 ---
 
 # 诊断缺陷

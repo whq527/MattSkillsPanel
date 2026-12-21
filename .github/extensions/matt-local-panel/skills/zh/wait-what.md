@@ -1,6 +1,7 @@
 ---
 name: wait-what
 description: "停。刚才那条消息我没接住：重新讲一遍。"
+aligned-en-sha: d961bb37defd975c539427edb8f450cdbccdcdd552e213c1ece46676a7970905
 disable-model-invocation: true
 ---
 

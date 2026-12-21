@@ -1,6 +1,7 @@
 ---
 name: to-spec
 description: "把当前对话整理成一份规格说明并发布到项目的议题跟踪器：不做访谈，只把你已经讨论过的内容综合出来。"
+aligned-en-sha: 43ad9cf318e5e7d3d1fa360253a37021796dc87a0c2e595ad262661a10f85088
 disable-model-invocation: true
 ---
 

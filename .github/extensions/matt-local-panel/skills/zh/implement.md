@@ -1,6 +1,7 @@
 ---
 name: implement
 description: "按照一份规格说明或一组工单，把其中描述的工作实现出来。"
+aligned-en-sha: 483bdc4ccf4ac31d86ac7beeaa0d0db80313e71e120bb8c59b3196ae5decd53d
 disable-model-invocation: true
 ---
 

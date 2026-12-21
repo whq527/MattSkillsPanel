@@ -1,6 +1,7 @@
 ---
 name: handoff
 description: 把当前这次对话压缩成一份交接文档，供另一个代理接手。
+aligned-en-sha: 4cbb043950dad2ffd3662ff1a5a0b51ae676004b5cae10e3787e8ee7a4ee69d3
 argument-hint: "下一次会话要用来做什么？"
 disable-model-invocation: true
 ---

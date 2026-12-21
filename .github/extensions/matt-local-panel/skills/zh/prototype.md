@@ -1,6 +1,7 @@
 ---
 name: prototype
 description: 构建一个用完即弃的原型，用来回答某个设计问题。当用户想先验证某种状态模型或逻辑是否顺手，或者想探索界面应该长什么样时使用。
+aligned-en-sha: 714de632d116bb73f65cdb5a882db15b9369a6713b9a47c0fad827848f0bfbe3
 ---
 
 # 原型

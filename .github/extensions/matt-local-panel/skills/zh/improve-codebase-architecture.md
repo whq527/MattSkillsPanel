@@ -1,6 +1,7 @@
 ---
 name: improve-codebase-architecture
 description: 扫描代码库，找出加深机会，把它们做成一份可视化的 HTML 报告呈上，然后就你选中的那一个展开盘问。
+aligned-en-sha: 35b03a3db61e0f5aa333ea59b54963e45a3d2ace6649b2ef4f9576603e2582a6
 disable-model-invocation: true
 ---
 

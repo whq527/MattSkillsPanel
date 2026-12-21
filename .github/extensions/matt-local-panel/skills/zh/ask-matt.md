@@ -1,6 +1,7 @@
 ---
 name: ask-matt
 description: 问一问哪一种技能或流程适合你眼下的处境。它是本仓库各项技能之上的一个路由技能。
+aligned-en-sha: 1371f5ce005de0992a44b137748bfb960a56948aa9871b405fe9d90b24332e3c
 disable-model-invocation: true
 ---
 

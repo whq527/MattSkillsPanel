@@ -1,6 +1,7 @@
 ---
 name: writing-for-agents
 description: 为代理写文档。在创建或编辑技能，或者修改 AGENTS.md 或 CLAUDE.md 时使用。
+aligned-en-sha: 551adca942227b44192edba88acd4e8db911f0121ce58ad16944ccf6a896a74a
 ---
 
 这是给代理读的任何文档的写作参考：一份技能、一个 `AGENTS.md` / `CLAUDE.md`，或者顺着指针够到的一份文档。它们的打包方式各不相同，写法却是一样的：让每一份都变得可预测的是同一组杠杆，因为代理每次运行走的是同一个_过程_，而不是产出同样的结果。

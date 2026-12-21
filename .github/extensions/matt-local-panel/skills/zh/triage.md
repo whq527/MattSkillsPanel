@@ -1,6 +1,7 @@
 ---
 name: triage
 description: 让议题与外部 PR 走过一台由分诊角色组成的状态机：分类、核实、必要时盘问，最后写出代理可以直接上手的简报。
+aligned-en-sha: 917b0baf74be583e74f110857ed45df2766617f75c00baf61fd136d7af515edf
 disable-model-invocation: true
 ---
 

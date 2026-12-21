@@ -1,6 +1,7 @@
 ---
 name: domain-modeling
 description: 构建并打磨项目的领域模型。当讨论代码库术语、编写或修改 GLOSSARY.md、记录或修改 ADR 时使用。
+aligned-en-sha: 7b925d7b1e341a2eeae33ad68a8a8c0ab889a38ddd22a7598e4c240e5a7556a3
 ---
 
 # 领域建模

@@ -1,6 +1,7 @@
 ---
 name: retro
 description: "对一次编码会话做复盘。"
+aligned-en-sha: 33fbc28568e3146f20fd908b12998bc0ab30aa4f4c87288199a40793efa94696
 disable-model-invocation: true
 ---
 

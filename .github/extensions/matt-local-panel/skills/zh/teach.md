@@ -1,6 +1,7 @@
 ---
 name: teach
 description: 在这个工作区里教用户一项新技能或新概念。
+aligned-en-sha: 550482c2d674b085c9043b87bfdc14a8f2ec453c736119e7fcbb1e9332bffeba
 disable-model-invocation: true
 argument-hint: "你想学点什么？"
 ---

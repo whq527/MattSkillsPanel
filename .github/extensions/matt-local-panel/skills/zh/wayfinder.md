@@ -1,6 +1,7 @@
 ---
 name: wayfinder
 description: 把一大块工作（大到一个代理会话装不下）规划成议题跟踪器上一张共享地图，地图由决策工单组成；再一张一张地解决这些工单，直到通往目的地的路变得清楚。
+aligned-en-sha: 0c9fa96791aebf3b7d654cf35c6aadde97d81f57c17b07d13b27c14d9c46561f
 disable-model-invocation: true
 ---
 
