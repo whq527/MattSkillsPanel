@@ -3,7 +3,13 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt, buildSpecSupplementPrompt } from '../actions.mjs';
+import {
+  buildActionPrompt,
+  buildMapAdvancePrompt,
+  buildMapToSpecPrompt,
+  buildParentClosePrompt,
+  buildSpecSupplementPrompt,
+} from '../actions.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
 
 class FakeElement {
@@ -12,6 +18,7 @@ class FakeElement {
     this.children = [];
     this.attributes = {};
     this.dataset = {};
+    this.listeners = {};
     this.className = '';
     this.textContent = '';
     this.hidden = false;
@@ -27,17 +34,23 @@ class FakeElement {
     this.attributes[name] = String(value);
   }
 
-  addEventListener() {}
+  addEventListener(type, listener) {
+    (this.listeners[type] ||= []).push(listener);
+  }
 }
 
 globalThis.document = { createElement: (tagName) => new FakeElement(tagName) };
 
 const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
 const clientSource = await readFile(path.join(extensionDirectory, 'client.js'), 'utf8');
-const slice = (name, nextName) => clientSource.slice(
-  clientSource.indexOf(`function ${name}`),
-  clientSource.indexOf(`function ${nextName}`),
-);
+const functionStart = (name) => {
+  const index = clientSource.indexOf(`function ${name}`);
+  assert.ok(index >= 0, `client.js 缺少 function ${name}`);
+  return clientSource.slice(Math.max(0, index - 'async '.length), index) === 'async '
+    ? index - 'async '.length
+    : index;
+};
+const slice = (name, nextName) => clientSource.slice(functionStart(name), functionStart(nextName));
 const { appendObjectGroups } = new Function(
   'makeIcon',
   `${slice('makeElement', 'promptTemplateIsDirty')}\n`
@@ -117,6 +130,7 @@ test('createCardAction renders commandless parent closeout at any progress and d
   const { createCardAction } = new Function(
     'makeIcon',
     'buildActionPrompt',
+    'buildMapToSpecPrompt',
     'buildMapAdvancePrompt',
     'buildSpecSupplementPrompt',
     'buildParentClosePrompt',
@@ -133,6 +147,7 @@ test('createCardAction renders commandless parent closeout at any progress and d
       return icon;
     },
     buildActionPrompt,
+    buildMapToSpecPrompt,
     buildMapAdvancePrompt,
     buildSpecSupplementPrompt,
     buildParentClosePrompt,
@@ -186,29 +201,39 @@ test('createCardAction renders commandless parent closeout at any progress and d
     { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
   ]);
 
-  // 0/0 探索地图：主按钮「检查 /wayfinder」（mapInspect）+ 次级「收口」，不重复第二个 /wayfinder。
+  // 0/0 探索地图：主按钮「转规格 /to-spec」+ 次级「检查 /wayfinder」与「收口」，不重复第二个 /wayfinder。
   const mapBase = { kind: 'map', relativePath: '.scratch/demo/map.md', typeLabel: '探索地图', status: 'needs-triage' };
   assert.deepEqual(buttonSummary(createCardAction(makeParent({ ...mapBase, progress: { done: 0, total: 0, percent: 0 } }))), [
-    { secondary: false, texts: ['检查', '/wayfinder'] },
+    { secondary: false, texts: ['转规格', '/to-spec'] },
+    { secondary: true, texts: ['检查', '/wayfinder'] },
     { secondary: true, texts: ['收口'] },
   ]);
 
-  // 未满 100% 探索地图：主按钮「推进/补充 /wayfinder」+ 次级「收口」，与满进度次级文案一致。
+  // 未满 100% 探索地图：主按钮「转规格 /to-spec」+ 次级「推进/补充 /wayfinder」与「收口」。
   assert.deepEqual(buttonSummary(createCardAction(makeParent(mapBase))), [
-    { secondary: false, texts: ['推进/补充', '/wayfinder'] },
+    { secondary: false, texts: ['转规格', '/to-spec'] },
+    { secondary: true, texts: ['推进/补充', '/wayfinder'] },
     { secondary: true, texts: ['收口'] },
   ]);
 
-  // 100% 探索地图：主按钮「收口」+ 次级「推进/补充 /wayfinder」，不重复「收口」。
+  // 100% 未收口探索地图：主按钮「转规格 /to-spec」+ 次级「收口」与「推进/补充 /wayfinder」，不重复「收口」。
   assert.deepEqual(buttonSummary(createCardAction(makeParent({ ...mapBase, progress: { done: 9, total: 9, percent: 100 } }))), [
-    { secondary: false, texts: ['收口'] },
+    { secondary: false, texts: ['转规格', '/to-spec'] },
+    { secondary: true, texts: ['收口'] },
     { secondary: true, texts: ['推进/补充', '/wayfinder'] },
   ]);
 
-  // 已收口探索地图（closed / resolved / done）：保留次级「推进/补充 /wayfinder」。
-  assert.deepEqual(buttonSummary(createCardAction(makeParent({ ...mapBase, status: 'closed', progress: { done: 9, total: 9, percent: 100 } }))), [
-    { secondary: true, texts: ['推进/补充', '/wayfinder'] },
-  ]);
+  // 已收口探索地图（closed / resolved / done）：仍以「转规格 /to-spec」为主按钮，保留次级「推进/补充 /wayfinder」，不再显示「收口」。
+  for (const status of ['closed', 'resolved', 'done']) {
+    assert.deepEqual(buttonSummary(createCardAction(makeParent({
+      ...mapBase,
+      status,
+      progress: { done: 9, total: 9, percent: 100 },
+    }))), [
+      { secondary: false, texts: ['转规格', '/to-spec'] },
+      { secondary: true, texts: ['推进/补充', '/wayfinder'] },
+    ], status);
+  }
 
   // 子票按钮同样统一显示中文说明 + 命令。
   assert.deepEqual(buttonSummary(createCardAction(makeParent({
@@ -229,4 +254,101 @@ test('createCardAction renders commandless parent closeout at any progress and d
   const wontfixMapRow = createCardAction(makeParent({ ...mapBase, status: 'wontfix', progress: { done: 9, total: 9, percent: 100 } }));
   assert.deepEqual(buttonSummary(wontfixMapRow), []);
   assert.equal(collect(wontfixMapRow, (node) => node.className === 'action-unavailable').length, 1);
+});
+
+test('clicking map to-spec copies only the prompt rebuilt from the current template configuration', async () => {
+  const { config: promptConfiguration } = await loadPromptConfiguration(extensionDirectory);
+  const customized = {
+    ...promptConfiguration,
+    overrides: {
+      ...promptConfiguration.overrides,
+      mapToSpec: '/custom-to-spec\n{url}\n自定义转规格正文',
+    },
+  };
+  const clipboardWrites = [];
+  const reads = [];
+  const notices = [];
+  const host = {
+    writeClipboard: async (text) => { clipboardWrites.push(text); },
+    transport: {
+      getPromptTemplateConfig: async () => {
+        reads.push('getPromptTemplateConfig');
+        return { config: customized, notice: null };
+      },
+    },
+  };
+  const snapshot = { root: 'D:\\work\\demo' };
+  const snapshotStale = { hidden: true };
+  const { createCardAction } = new Function(
+    'makeIcon',
+    'buildActionPrompt',
+    'buildMapToSpecPrompt',
+    'buildMapAdvancePrompt',
+    'buildParentClosePrompt',
+    'buildSpecSupplementPrompt',
+    'promptConfiguration',
+    'snapshot',
+    'snapshotStale',
+    'host',
+    'setNotice',
+    `${slice('refreshPromptConfiguration', 'promptTemplateIsDirty')}\n`
+    + `${slice('actionBuildersFor', 'renderErrors')}\n`
+    + `${slice('writeClipboard', 'copySkillCommand')}\n`
+    + `${slice('copyPreparedPrompt', 'absoluteMarkdownPath')}\n`
+    + 'return { createCardAction };',
+  )(
+    (name) => {
+      const icon = new FakeElement('span');
+      icon.attributes.icon = name;
+      return icon;
+    },
+    buildActionPrompt,
+    buildMapToSpecPrompt,
+    buildMapAdvancePrompt,
+    buildParentClosePrompt,
+    buildSpecSupplementPrompt,
+    promptConfiguration,
+    snapshot,
+    snapshotStale,
+    host,
+    (message, isError = false) => { notices.push({ message, isError }); },
+  );
+
+  const mapItem = {
+    id: 'parent:.scratch/demo/map.md',
+    relativePath: '.scratch/demo/map.md',
+    kind: 'map',
+    typeLabel: '探索地图',
+    ticketType: null,
+    title: '示例探索地图',
+    status: 'closed',
+    assignee: '未记录',
+    blockedBy: [],
+    blocked: false,
+    labels: ['wayfinder:map'],
+    parentKind: null,
+    parentId: null,
+    ownershipConfirmed: true,
+    recognition: '已识别',
+    findings: [],
+    childrenKnown: true,
+    progress: { done: 9, total: 9, percent: 100 },
+  };
+  const before = structuredClone(mapItem);
+  const row = createCardAction(mapItem);
+  const buttons = collect(row, (node) => node.tagName === 'BUTTON');
+  assert.equal(buttons.length, 2);
+  assert.equal(buttons[0].attributes['aria-label'], '执行「转规格」：复制提示词');
+  assert.equal(buttons[0].listeners.click.length, 1);
+
+  buttons[0].listeners.click[0]();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(clipboardWrites, ['/custom-to-spec\nD:/work/demo/.scratch/demo/map.md\n自定义转规格正文']);
+  assert.deepEqual(reads, ['getPromptTemplateConfig']);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].isError, false);
+  assert.match(notices[0].message, /已复制「示例探索地图」提示词。仅复制，不会创建、切换、预填或发送会话。/);
+  assert.deepEqual(mapItem, before, '点击复制提示词不得修改票据对象、正文或状态');
 });

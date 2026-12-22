@@ -1,4 +1,4 @@
-import { buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
+import { buildActionPrompt, buildMapAdvancePrompt, buildMapToSpecPrompt, buildParentClosePrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
@@ -1365,10 +1365,11 @@ function createCardTools(item) {
 }
 
 // 卡片动作只有「复制提示词」一件事：按钮文字取派生出的命令或动作名，条件不足时给出原因。
-// 规格卡片并列常驻「补充规格并建票」与不卡 100% 进度的「收口」；探索地图并列常驻「推进/补充」与「收口」。
+// 探索地图列首常驻「转规格」，随后并列「推进/补充」与「收口」；
+// 规格卡片并列常驻「补充规格并建票」与不卡 100% 进度的「收口」。
 function actionBuildersFor(item) {
   if (item.kind === 'spec') return [buildActionPrompt, buildSpecSupplementPrompt, buildParentClosePrompt];
-  if (item.kind === 'map') return [buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt];
+  if (item.kind === 'map') return [buildMapToSpecPrompt, buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt];
   return [buildActionPrompt];
 }
 
@@ -1386,13 +1387,13 @@ function createCardAction(item) {
     }
   });
 
-  // 避免重复渲染同类动作：主按钮已是 complete 时跳过次级 complete；
-  // 地图主按钮已是 mapInspect / mapExecute 时跳过次级 mapExecute。
+  // 同一动作种类只渲染一次；可用动作中已有「检查 /wayfinder」（mapInspect）时跳过重复的
+  // 「推进/补充 /wayfinder」（mapExecute），不再假设检查一定是原来的主按钮。
+  const availableKinds = new Set(entries.map(({ prepared }) => prepared.actionKind).filter(Boolean));
   const seenKinds = new Set();
-  const primaryKind = entries[0]?.prepared?.actionKind || null;
-  const usable = entries.filter(({ prepared, isPrimary }) => {
+  const usable = entries.filter(({ prepared }) => {
     if (!prepared.actionKind || seenKinds.has(prepared.actionKind)) return false;
-    if (!isPrimary && prepared.actionKind === 'mapExecute' && primaryKind === 'mapInspect') return false;
+    if (prepared.actionKind === 'mapExecute' && availableKinds.has('mapInspect')) return false;
     seenKinds.add(prepared.actionKind);
     return true;
   });

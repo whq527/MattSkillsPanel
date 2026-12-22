@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildActionPrompt as generateActionPrompt,
   buildMapAdvancePrompt as generateMapAdvancePrompt,
+  buildMapToSpecPrompt as generateMapToSpecPrompt,
   buildParentClosePrompt as generateParentClosePrompt,
   buildSpecSupplementPrompt as generateSpecSupplementPrompt,
   buildShortcutPrompt as generateShortcutPrompt,
@@ -26,6 +27,9 @@ const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirec
 const buildActionPrompt = (item, configuration = defaultPromptConfiguration) => generateActionPrompt(item, configuration);
 const buildMapAdvancePrompt = (item, configuration = defaultPromptConfiguration, root = '') => (
   generateMapAdvancePrompt(item, configuration, root)
+);
+const buildMapToSpecPrompt = (item, configuration = defaultPromptConfiguration, root = '') => (
+  generateMapToSpecPrompt(item, configuration, root)
 );
 const buildParentClosePrompt = (item, configuration = defaultPromptConfiguration, root = '') => (
   generateParentClosePrompt(item, configuration, root)
@@ -632,6 +636,126 @@ test('map advance action keeps /wayfinder available at 100% and after completion
   assert.equal(buildMapAdvancePrompt(parent({ kind: 'map', virtual: true })).actionKind, null);
   assert.equal(buildMapAdvancePrompt(parent({ kind: 'map', childrenKnown: false })).actionKind, null);
   assert.equal(buildMapAdvancePrompt(parent({ kind: 'map', recognition: '格式冲突' })).actionKind, null);
+});
+
+function exploreMap(overrides = {}) {
+  return parent({
+    kind: 'map',
+    relativePath: '.scratch/demo/map.md',
+    typeLabel: '探索地图',
+    title: '示例探索地图',
+    ...overrides,
+  });
+}
+
+test('map to-spec action is available for every non-wontfix map regardless of status or progress', () => {
+  for (const status of ['open', 'closed', 'done', 'resolved', 'needs-triage', undefined, '未记录']) {
+    for (const progress of [
+      { done: 0, total: 0, percent: 0 },
+      { done: 1, total: 3, percent: 33 },
+      { done: 3, total: 3, percent: 100 },
+      null,
+    ]) {
+      for (const childrenKnown of [true, false]) {
+        const result = buildMapToSpecPrompt(exploreMap({ status, progress, childrenKnown }));
+        assert.equal(result.actionKind, 'mapToSpec', `${status} ${JSON.stringify(progress)}`);
+        assert.equal(result.label, '转规格');
+        assert.equal(result.command, '/to-spec');
+        assert.equal(result.unavailableReason, null);
+        assert.ok(result.text.startsWith('/to-spec\n.scratch/demo/map.md\n'), `${status}`);
+        assertFullyExpanded(result.text);
+        assert.match(result.text, /matt-issue_create/);
+        assert.match(result.text, /## 交棒记录/);
+      }
+    }
+  }
+});
+
+test('map to-spec renders only {url}, follows root and override rules, and keeps old action gates', () => {
+  const mapItem = exploreMap();
+  const root = 'D:\\work\\demo\\';
+  const absolute = buildMapToSpecPrompt(mapItem, defaultPromptConfiguration, root);
+  assert.deepEqual(absolute.text.split('\n').slice(0, 2), [
+    '/to-spec',
+    'D:/work/demo/.scratch/demo/map.md',
+  ]);
+  assertFullyExpanded(absolute.text);
+  assert.ok(buildMapToSpecPrompt(mapItem).text.split('\n')[1] === '.scratch/demo/map.md');
+
+  const configuration = {
+    ...defaultPromptConfiguration,
+    overrides: {
+      ...defaultPromptConfiguration.overrides,
+      mapToSpec: '/custom-to-spec\n{url}\n{{shared:firstPrinciples}}',
+      'shared.firstPrinciples': '自定义转规格原则。',
+    },
+  };
+  const overridden = buildMapToSpecPrompt(mapItem, configuration, root);
+  assert.equal(overridden.actionKind, 'mapToSpec');
+  assert.equal(overridden.label, '转规格');
+  assert.equal(overridden.command, '/custom-to-spec');
+  assert.match(overridden.text, /^\/custom-to-spec\nD:\/work\/demo\/\.scratch\/demo\/map\.md\n/);
+  assert.match(overridden.text, /自定义转规格原则。/);
+  assertFullyExpanded(overridden.text);
+
+  const nonCommand = {
+    ...defaultPromptConfiguration,
+    overrides: {
+      ...defaultPromptConfiguration.overrides,
+      mapToSpec: '请把这张地图转成规格\n{url}',
+    },
+  };
+  const refused = buildMapToSpecPrompt(mapItem, nonCommand);
+  assert.equal(refused.actionKind, null);
+  assert.equal(refused.command, null);
+  assert.equal(refused.text, undefined);
+  assert.match(refused.unavailableReason, /没有以命令开头/);
+
+  const unsupportedPlaceholder = {
+    ...defaultPromptConfiguration,
+    overrides: {
+      ...defaultPromptConfiguration.overrides,
+      mapToSpec: '/to-spec\n{url}\n{total}',
+    },
+  };
+  assert.throws(() => buildMapToSpecPrompt(mapItem, unsupportedPlaceholder), /提示词缺少必需参数：total/);
+
+  // 转规格是独立入口，不放宽旧构建器的完成态与 wontfix 拦截。
+  assert.equal(buildActionPrompt(exploreMap({ status: 'done' })).actionKind, null);
+  assert.equal(buildParentClosePrompt(exploreMap({ status: 'closed' })).actionKind, null);
+  assert.equal(buildMapAdvancePrompt(exploreMap({ status: 'wontfix' })).actionKind, null);
+});
+
+test('map to-spec refuses unsafe objects but allows partial recognition', () => {
+  const refused = [
+    [exploreMap({ status: 'wontfix' }), /wontfix/],
+    [exploreMap({ status: '未读取' }), /无法读取/],
+    [exploreMap({ readError: 'EACCES' }), /无法读取/],
+    [exploreMap({ recognition: '格式冲突' }), /格式冲突/],
+    [exploreMap({ virtual: true }), /只对已确认的探索地图可用/],
+    [parent({ kind: 'spec' }), /只对已确认的探索地图可用/],
+    [ticket(), /只对已确认的探索地图可用/],
+  ];
+  for (const [item, reason] of refused) {
+    const result = buildMapToSpecPrompt(item);
+    assert.equal(result.actionKind, null);
+    assert.equal(result.label, null);
+    assert.equal(result.command, null);
+    assert.equal(result.text, undefined);
+    assert.match(result.unavailableReason, reason);
+  }
+  assert.throws(() => buildMapToSpecPrompt(null), TypeError);
+
+  const partial = buildMapToSpecPrompt(exploreMap({
+    recognition: '部分识别',
+    findings: ['某个非关键字段未能解析'],
+    progress: null,
+    childrenKnown: false,
+  }));
+  assert.equal(partial.actionKind, 'mapToSpec');
+  assert.equal(partial.label, '转规格');
+  assert.equal(partial.command, '/to-spec');
+  assert.match(partial.text, /^\/to-spec\n/);
 });
 
 test('a finished spec or map offers no primary or closeout action but keeps the spec supplement entry', () => {

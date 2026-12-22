@@ -30,6 +30,7 @@ export const CONTAINER_LABELS = Object.freeze({
   mapInspect: '检查',
   mapExecute: '推进/补充',
   complete: '收口',
+  mapToSpec: '转规格',
 });
 
 export const SHORTCUT_LABELS = Object.freeze({
@@ -349,6 +350,32 @@ export function buildMapAdvancePrompt(item, configuration, root = '') {
     template.template,
     containerValues(item, 'mapExecute', root),
     configuration,
+  );
+}
+
+// 探索地图卡片上的常驻转规格入口：只对真实、可读、非 wontfix、无格式冲突的探索地图开放，
+// 不看状态、进度、子票数量或非致命的「部分识别」告警。模板只消费地图的 {url}。
+export function buildMapToSpecPrompt(item, configuration, root = '') {
+  if (!item || typeof item !== 'object') throw new TypeError('需要一个已解析的本地 Markdown 对象。');
+  if (isUnreadable(item)) {
+    return unavailable('这个文件当前无法读取；没有以缓存内容生成提示词。修复读取原因后再试。');
+  }
+  const refusal = refusesAction(item);
+  if (refusal) return unavailable(refusal);
+  if (item.kind !== 'map' || item.virtual) {
+    return unavailable('「转规格」只对已确认的探索地图可用。');
+  }
+  if (normalized(item.status) === 'wontfix') {
+    return unavailable(`${objectNoun(item)}已标记为 wontfix，不会继续处理，因此没有可执行的转规格动作。`);
+  }
+  const template = CONTAINER_TEMPLATES.mapToSpec;
+  return describeAction(
+    'mapToSpec',
+    CONTAINER_LABELS.mapToSpec,
+    template.template,
+    { url: absoluteUrl(item, root) },
+    configuration,
+    { requireCommand: template.requireCommand !== false },
   );
 }
 
