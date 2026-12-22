@@ -1,8 +1,8 @@
 # 按类型区分卡片：七类显示名与图标
 
-Status: ready-for-human
-Label: ready-for-human
-Updated: 2026-12-13 14:49:21
+Status: closed
+Label: 
+Updated: 2026-12-21 10:16:56
 ## 问题背景
 
 面板用一枚纯文字胶囊区分对象类型（[client.js] 的 `createCard` 里 `addChip(badges, 'type-chip', item.typeLabel ...)`），实际标签由 [markdown.mjs] 的 `typeLabel` 派生，共 6 种。三个问题：
@@ -109,4 +109,18 @@ Updated: 2026-12-13 14:49:21
 **额外**：`npm run build:app` 与 `npm run build:plugin` 均通过（653.0 KiB，在限制内）。
 
 请点规格详情页的「完成」按钮做收口核对。
+
+### agent — 2026-12-21T02:16:56.333Z
+
+## 收口（正常完成）
+
+**范围**：规格 + 3 张子票（#01/#02/#03 状态均为 done，无遗留阻塞）。
+
+**依据**
+- 交付：#01 e38213c、#03 7bd2482、#02 8f2529a、评审修复 1c51efe/4ba03bb 均已包含在本地长期分支 main（`git branch --contains` 均返回 main；规格合并提交 85fa70d）。无远端 PR 流程，未使用自动关单关键词。
+- 检查：在 main 上执行 `npm run test:panel`，452 项、451 通过、0 失败、1 跳过（既有跳过用例）。
+- 验收抽查：`git grep 地图票据` 在非测试生产代码中零命中；其余验收项对应的实现与测试见上一条「实施完成」评论（type-visual.mjs、type-visual*.test.mjs、card-filter.test.mjs 等）。
+- 未新增 CSS 变量，符合 Out of Scope。
+
+**遗留**：无未完子票、无待定项；无临时分支（仅 main）。
 
