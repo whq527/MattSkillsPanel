@@ -41,6 +41,7 @@ const CONTAINER_LABELS = Object.freeze({
   mapInspect: '检查探索地图',
   mapExecute: '推进探索地图',
   complete: '收口（规格 / 探索地图）',
+  mapToSpec: '转规格（探索地图）',
 });
 const SHORTCUT_LABELS = Object.freeze({
   handoff1: '交接（写交接文档）',
@@ -52,6 +53,10 @@ const COPY_RUNTIME_PARAMETERS = Object.freeze({
   newWayfinder: ['repo'],
   newSpec: ['repo'],
   newBugWayfinder: ['repo'],
+});
+const CONTAINER_RUNTIME_PARAMETERS = Object.freeze({
+  mapInspect: ['url', 'total', 'closed', 'n', 'title', 'subIssue'],
+  mapToSpec: ['url'],
 });
 
 const BASE_DEFINITIONS = [
@@ -71,9 +76,7 @@ const BASE_DEFINITIONS = [
     id: template.template,
     label: CONTAINER_LABELS[kind],
     group: '父级动作',
-    runtimeParameters: kind === 'mapInspect'
-      ? ['url', 'total', 'closed', 'n', 'title', 'subIssue']
-      : ['url', 'total', 'closed'],
+    runtimeParameters: CONTAINER_RUNTIME_PARAMETERS[kind] || ['url', 'total', 'closed'],
   })),
   ...Object.entries(SHORTCUT_TEMPLATES).map(([kind, template]) => ({
     id: template.template,
@@ -381,7 +384,9 @@ export function previewPromptTemplate(id, text, configuration) {
   );
   const sampleValues = {
     repo: 'C:\\example\\project',
-    url: 'C:/example/project/.scratch/example/issues/01-example.md',
+    url: id === 'mapToSpec'
+      ? 'C:/example/project/.scratch/example/map.md'
+      : 'C:/example/project/.scratch/example/issues/01-example.md',
     total: '3',
     closed: '1',
     n: '01',

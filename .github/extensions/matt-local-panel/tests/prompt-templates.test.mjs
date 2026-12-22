@@ -64,12 +64,69 @@ test('the template catalog covers each existing prompt entry and shared section'
     'newWayfinder', 'newSpec', 'newBugWayfinder', 'setupRun',
     'tpl.diagnose', 'tpl.takeover', 'tpl.supplement', 'tpl.fix',
     'tpl.grill', 'tpl.research', 'tpl.prototype', 'tpl.execute', 'tpl.implement', 'tpl.review', 'tpl.route',
-    'specSupplement', 'specSplit', 'specExecute', 'mapInspect', 'mapExecute', 'complete',
+    'specSupplement', 'specSplit', 'specExecute', 'mapInspect', 'mapExecute', 'mapToSpec', 'complete',
     'tpl.handoff1', 'tpl.handoff2', 'fixate', 'checkup',
     'shared.firstPrinciples', 'shared.investigation', 'shared.sharedTools',
     'shared.mapTicketAdvance', 'shared.mapTicketAdvanceOpening', 'shared.mapTicketAdvanceWrapUp',
   ]) assert.ok(ids.has(id), `missing prompt template ${id}`);
   assert.ok(templates.find(({ id }) => id === 'shared.firstPrinciples').usedBy.includes('新增需求 · 探索地图'));
+});
+
+test('the map-to-spec parent template is catalogued with a map-specific label and only {url} at runtime', () => {
+  const template = listPromptTemplates().find(({ id }) => id === 'mapToSpec');
+  assert.ok(template, 'missing mapToSpec prompt template');
+  assert.equal(template.group, '父级动作');
+  assert.equal(template.label, '转规格（探索地图）');
+  const [command, url] = template.text.split('\n');
+  assert.equal(command, '/to-spec');
+  assert.equal(url, '{url}');
+  assert.equal(defaultPromptConfiguration.templateSetVersion, 11);
+});
+
+test('the default map-to-spec prompt covers the safe handoff contract', () => {
+  const text = listPromptTemplates().find(({ id }) => id === 'mapToSpec').text;
+  // 先防重复：交棒记录与已有规格分别覆盖正常、不一致、双信号与不可确认的规格。
+  assert.match(text, /## 交棒记录/);
+  assert.match(text, /spec\.md/);
+  assert.match(text, /已有有效规格/);
+  assert.match(text, /只在回复里报告规格链接并停止/);
+  assert.match(text, /不重建、不覆盖、不另起第二份规格/);
+  assert.match(text, /补充规格并建票/);
+  assert.match(text, /不一致/);
+  assert.match(text, /两种信号/);
+  assert.match(text, /不可读或格式冲突/);
+  // 读全再写。
+  for (const heading of ['Destination', 'Notes', 'Decisions so far', 'Not yet specified', 'Out of scope']) {
+    assert.ok(text.includes(heading), `missing map section ${heading}`);
+  }
+  assert.match(text, /全部子票/);
+  assert.match(text, /调研/);
+  assert.match(text, /读取失败/);
+  assert.match(text, /不能声称已核对完整/);
+  // 只做转规格。
+  assert.match(text, /测试接缝/);
+  assert.match(text, /不重开需求访谈/);
+  assert.match(text, /不开始实施/);
+  assert.match(text, /不拆实施票/);
+  assert.match(text, /不自动继续 `\/to-tickets`/);
+  // 规格落点与工具创建。
+  assert.match(text, /\.scratch\/<feature>\/spec\.md/);
+  assert.match(text, /matt-issue_create/);
+  assert.match(text, /kind="spec"/);
+  assert.match(text, /不手写/);
+  // 成功后记交棒，失败即停。
+  assert.match(text, /最新.*digest/i);
+  assert.match(text, /追加/);
+  assert.match(text, /规格链接与日期/);
+  assert.match(text, /不重复追加/);
+  assert.match(text, /不改 `## Decisions so far`/);
+  assert.match(text, /不改变地图的 Status/);
+  assert.match(text, /失败/);
+  assert.match(text, /不写交棒记录/);
+  assert.match(text, /不谎报成功/);
+  assert.match(text, /\{\{shared:sessionTitle\}\}/);
+  assert.match(text, /\{\{shared:firstPrinciples\}\}/);
+  assert.match(text, /\{\{shared:sharedTools\}\}/);
 });
 
 test('issue prompts use the local Matt MCP tool names and supported operations', () => {
@@ -111,6 +168,21 @@ test('template validation retains required markers and rejects unknown ones', ()
   );
 });
 
+test('mapToSpec validation requires {url} and rejects map progress placeholders', () => {
+  const template = listPromptTemplates().find(({ id }) => id === 'mapToSpec');
+  assert.equal(validatePromptTemplate('mapToSpec', template.text), true);
+  assert.throws(
+    () => validatePromptTemplate('mapToSpec', template.text.replace('{url}', '')),
+    /缺少必需占位符.*\{url\}/,
+  );
+  for (const placeholder of ['total', 'closed']) {
+    assert.throws(
+      () => validatePromptTemplate('mapToSpec', `${template.text}\n{${placeholder}}`),
+      new RegExp(`当前提示词入口无法提供.*\\{${placeholder}\\}`),
+    );
+  }
+});
+
 test('preview expands sample values and the current shared-section override', () => {
   const template = listPromptTemplates().find(({ id }) => id === 'newWayfinder');
   const text = previewPromptTemplate('newWayfinder', template.text, {
@@ -120,6 +192,18 @@ test('preview expands sample values and the current shared-section override', ()
   assert.match(text, /从自定义原则出发。/);
   assert.match(text, /C:\\example\\project/);
   assert.doesNotMatch(text, /\{\{shared:|\{repo\}/);
+});
+
+test('mapToSpec preview expands the sample map path and shared-section overrides', () => {
+  const template = listPromptTemplates().find(({ id }) => id === 'mapToSpec');
+  const text = previewPromptTemplate('mapToSpec', template.text, {
+    ...defaultPromptConfiguration,
+    overrides: { ...defaultPromptConfiguration.overrides, 'shared.firstPrinciples': '从自定义原则出发。' },
+  });
+  assert.ok(text.startsWith('/to-spec\nC:/example/project/.scratch/example/map.md\n'));
+  assert.match(text, /从自定义原则出发。/);
+  assert.match(text, /matt-issue_create/);
+  assert.doesNotMatch(text, /\{\{shared:|\{[A-Za-z][A-Za-z0-9]*\}/);
 });
 
 test('every bundled template and shared section previews without unresolved markers', () => {
@@ -145,6 +229,31 @@ test('saving persists a validated override and reloading returns it', async (t) 
     overrides: saved.overrides,
   }, null, 2)}\n`);
   assert.equal(loaded.notice, null);
+});
+
+test('a mapToSpec override persists, appears in the catalog and still follows template validation', async (t) => {
+  const directory = await createDirectory(t);
+  const before = await loadPromptConfiguration(directory);
+  const template = listPromptTemplates(before.config).find(({ id }) => id === 'mapToSpec');
+  const customized = template.text.replace('/to-spec', '/custom-to-spec');
+  const saved = await savePromptTemplate(directory, 'mapToSpec', customized);
+  const loaded = await loadPromptConfiguration(directory);
+
+  assert.equal(saved.overrides.mapToSpec, customized);
+  assert.equal(loaded.config.overrides.mapToSpec, customized);
+  assert.equal(listPromptTemplates(loaded.config).find(({ id }) => id === 'mapToSpec').text, customized);
+  assert.ok(
+    previewPromptTemplate('mapToSpec', customized, loaded.config)
+      .startsWith('/custom-to-spec\nC:/example/project/.scratch/example/map.md'),
+  );
+
+  const filePath = path.join(directory, 'prompt-templates.json');
+  const beforeRejected = await readFile(filePath, 'utf8');
+  await assert.rejects(
+    savePromptTemplate(directory, 'mapToSpec', `${customized}\n{total}`),
+    /当前提示词入口无法提供.*\{total\}/,
+  );
+  assert.equal(await readFile(filePath, 'utf8'), beforeRejected);
 });
 
 test('bundled JSON supplies the default prompt used by action generation', async (t) => {
@@ -251,6 +360,26 @@ test('changing the template-set version backs up the old config and resets overr
   assert.ok(backupPath, result.notice);
   assert.equal(result.config.templateSetVersion, defaults.templateSetVersion);
   assert.deepEqual(result.config.overrides, {});
+  assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
+});
+
+test('a version-10 config with a mapToSpec override is backed up and reset to the new default', async (t) => {
+  const directory = await createDirectory(t);
+  const template = listPromptTemplates().find(({ id }) => id === 'mapToSpec');
+  const oldConfig = {
+    templateSetVersion: defaultPromptConfiguration.templateSetVersion - 1,
+    overrides: { mapToSpec: `${template.text}\n旧版本覆盖` },
+  };
+  await writeFile(path.join(directory, 'prompt-templates.json'), `${JSON.stringify(oldConfig, null, 2)}\n`);
+
+  const result = await loadPromptConfiguration(directory);
+  const backupPath = result.notice?.match(/备份：(.+)$/)?.[1];
+
+  assert.equal(oldConfig.templateSetVersion, 10);
+  assert.ok(backupPath, result.notice ?? 'expected version reset notice');
+  assert.equal(result.config.templateSetVersion, 11);
+  assert.deepEqual(result.config.overrides, {});
+  assert.equal(listPromptTemplates(result.config).find(({ id }) => id === 'mapToSpec').text, template.text);
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 });
 

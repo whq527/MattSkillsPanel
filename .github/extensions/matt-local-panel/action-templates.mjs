@@ -29,6 +29,8 @@ export const CONTAINER_TEMPLATES = Object.freeze({
   mapInspect: Object.freeze({ template: 'mapInspect' }),
   mapExecute: Object.freeze({ template: 'mapExecute' }),
   complete: Object.freeze({ template: 'complete', requireCommand: false }),
+  // mapToSpec 是探索地图的转规格父级模板：只消费 {url}，默认正文首行为 /to-spec。
+  mapToSpec: Object.freeze({ template: 'mapToSpec' }),
 });
 
 export const OTHER_TEMPLATES = Object.freeze({
