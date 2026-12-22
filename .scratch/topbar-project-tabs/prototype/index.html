@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>可丢弃原型 · 宽窄栏项目标签条</title>
+  <link rel="stylesheet" href="prototype.css">
+</head>
+<body class="prototype-page">
+  <header class="harness-head">
+    <div class="harness-title-row">
+      <div>
+        <p class="harness-eyebrow">WAYFINDER · 票 03 · 可丢弃原型 · 不是正式实现</p>
+        <h1>宽窄栏项目标签条原型</h1>
+      </div>
+      <p class="harness-lead">本版已选用 <strong>B · 硬边印章</strong>；A / C 只留作过程对照，不算数。点击已有标签只切换、不改顺序；只有新打开的项目会放到第 1 位（点「模拟新项目」或菜单第一项试）。</p>
+    </div>
+
+    <div class="harness-controls">
+      <fieldset class="harness-group harness-group-width">
+        <legend>模拟宽度（px）</legend>
+        <div class="harness-options" id="width-presets">
+          <button type="button" class="harness-chip" data-width="1100">1100 宽屏</button>
+          <button type="button" class="harness-chip" data-width="801">801 宽屏下限</button>
+          <button type="button" class="harness-chip" data-width="800">800 窄屏上限</button>
+          <button type="button" class="harness-chip" data-width="480">480</button>
+          <button type="button" class="harness-chip" data-width="420">420</button>
+          <button type="button" class="harness-chip" data-width="360">360 最紧</button>
+        </div>
+        <label class="harness-range-label" for="width-range">自定义 <input id="width-range" type="range" min="360" max="1400" step="1" value="1100"> <output id="width-readout">1100</output></label>
+      </fieldset>
+
+      <fieldset class="harness-group">
+        <legend>主题</legend>
+        <div class="harness-options" id="theme-prefs">
+          <button type="button" class="harness-chip" data-theme-pref="light">亮</button>
+          <button type="button" class="harness-chip" data-theme-pref="auto">跟随系统</button>
+          <button type="button" class="harness-chip" data-theme-pref="dark">暗</button>
+        </div>
+        <label class="harness-check"><input type="checkbox" id="toggle-motion"> 减少动效</label>
+        <label class="harness-check"><input type="checkbox" id="toggle-contrast"> 强制色彩（模拟）</label>
+      </fieldset>
+
+      <fieldset class="harness-group">
+        <legend>项目数量 / 状态</legend>
+        <div class="harness-options" id="scenario-presets">
+          <button type="button" class="harness-chip" data-scenario="empty">空态</button>
+          <button type="button" class="harness-chip" data-scenario="one">1 个</button>
+          <button type="button" class="harness-chip" data-scenario="four">4 个</button>
+          <button type="button" class="harness-chip" data-scenario="twenty">20 个</button>
+          <button type="button" class="harness-chip" id="simulate-new-project" title="模拟打开一个此前不在候选集里的新项目">＋ 模拟新项目</button>
+        </div>
+      </fieldset>
+    </div>
+
+    <div class="harness-readouts" aria-live="off">
+      <p><strong>当前方案</strong> <span id="variant-spec"></span></p>
+      <p><strong>实时测量</strong> <span id="metrics">载入中…</span></p>
+    </div>
+
+    <details class="harness-help">
+      <summary>怎么看这份原型（交互与观察提示）</summary>
+      <ul>
+        <li><strong>切方案：</strong>点底部居中的深色浮条左右箭头，或按 ← / →。三个方案是 <strong>A 纸质页签</strong>、<strong>B 硬边印章</strong>、<strong>C 安静目录轨</strong>。</li>
+        <li><strong>看宽度：</strong>先用 1100、801、800、480、420、360 逐个看。≤800 时右侧三枚应为图标按钮；首个齿轮按钮始终 38px 不缩；第一行始终只有一行。</li>
+        <li><strong>项目数：</strong>空态看无项目提示；1 个不溢出、无箭头；20 个时标签条自身横向滚动，且只有溢出才出现两端箭头。点「＋ 模拟新项目」会模拟打开一个此前不在候选集里的项目，它排在第一位；之后无论点几个已有标签，顺序都不会再变。</li>
+        <li><strong>顺序：</strong>点已有标签只切高亮、不重排。拖动或 Shift+←/→ 才改顺序；新项目才放最前。「恢复默认顺序」在顺序与最近历史顺序不一致时出现，点了才按最近历史重排。</li>
+        <li><strong>标签：</strong>悬停看完整路径 title；Tab 聚焦、Shift+←/→ 逐位重排并看读屏播报区；点 × 立即从最近历史移除（当前项目会保留但 × 消失）。</li>
+        <li><strong>拖动：</strong>按住标签名称后移动超过 6px 拿起（触屏为按住约 450ms）。拖动中不切换项目；可同时用滚轮 / 触控板横滚，但没有边缘自动滚动。Esc、在项目条外松手或 pointercancel 取消。</li>
+        <li><strong>视觉变体：</strong>亮 / 暗 / 跟随系统；减少动效；强制色彩模拟。工具条必须始终严格两行，第二行完全不变。</li>
+        <li><strong>第二行的窄栏取值（已确认）：</strong>≤440px 时为了让「刷新、新增需求、新增 Bug、交接、沉淀、体检」仍在一行，第二行的 gap 为 4px、padding 为 5px、字号为 .72rem；按钮集合、顺序、图标与行为不变。</li>
+      </ul>
+    </details>
+  </header>
+
+  <main class="harness-stage" id="harness-stage">
+    <div class="stage-caption"><span>模拟视口</span><span id="stage-width-label">1100 × 自适应</span></div>
+
+    <div class="prototype-app" id="prototype-app" data-variant="B" data-theme="light" style="width:1100px">
+      <div class="shell">
+        <header class="toolbar" aria-label="画布工具栏">
+          <div class="toolbar-row toolbar-primary-row">
+            <div class="directory-control">
+              <button type="button" id="directory-actions-toggle" class="directory-actions-toggle"
+                aria-label="项目目录操作与初始化" title="手动输入项目目录或复制初始化提示词"
+                aria-haspopup="menu" aria-expanded="false" aria-controls="directory-menu">
+                <svg class="directory-actions-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+                  <path d="M6.8 2.2h2.4l.4 1.6c.4.15.78.36 1.12.63l1.55-.52 1.2 2.08-1.18 1.08c.05.3.08.61.08.93s-.03.63-.08.93l1.18 1.08-1.2 2.08-1.55-.52c-.34.27-.72.48-1.12.63l-.4 1.6H6.8l-.4-1.6c-.4-.15-.78-.36-1.12-.63l-1.55.52-1.2-2.08 1.18-1.08a5.4 5.4 0 0 1 0-1.86L2.53 5.99l1.2-2.08 1.55.52c.34-.27.72-.48 1.12-.63z"
+                    fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.25"/>
+                  <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.25"/>
+                </svg>
+              </button>
+              <div id="directory-menu" class="toolbar-menu directory-menu" role="menu" hidden aria-label="项目目录操作与初始化">
+                <button type="button" class="menu-action" role="menuitem" data-menu-action="manual">手动输入项目目录…</button>
+                <button type="button" class="menu-action" role="menuitem" data-menu-action="initialize">复制初始化提示词</button>
+                <button type="button" class="menu-action" role="menuitem" data-menu-action="open">打开当前项目目录</button>
+                <button type="button" class="menu-action" role="menuitem" data-menu-action="reset" hidden>恢复默认顺序</button>
+              </div>
+            </div>
+
+            <div class="project-strip" id="project-strip" data-overflow="false" data-can-left="false" data-can-right="false">
+              <button type="button" class="strip-arrow strip-arrow-left" id="strip-left" aria-label="向左滚动项目标签" title="向左滚动一个项目标签">
+                <svg aria-hidden="true" viewBox="0 0 16 16" focusable="false"><path d="M10 3.5 5.5 8 10 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="project-tabs-viewport" id="project-tabs-viewport">
+                <div class="project-tabs-track" id="project-tabs-track" role="list" aria-label="项目标签"></div>
+              </div>
+              <button type="button" class="strip-arrow strip-arrow-right" id="strip-right" aria-label="向右滚动项目标签" title="向右滚动一个项目标签">
+                <svg aria-hidden="true" viewBox="0 0 16 16" focusable="false"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+
+            <div class="toolbar-end" role="group" aria-label="面板功能">
+              <button type="button" id="prompt-templates" class="toolbar-button" aria-label="提示词模板" title="提示词模板">
+                <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+                  <path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8h4M6 10.5h4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+                </svg>
+                <span class="toolbar-button-label">提示词模板</span>
+              </button>
+              <button type="button" id="panel-settings" class="toolbar-button" aria-label="设置" title="设置">
+                <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+                  <path d="M3 4h10M3 8h10M3 12h10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.3"/>
+                  <circle cx="6" cy="4" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
+                  <circle cx="10" cy="8" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
+                  <circle cx="7" cy="12" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
+                </svg>
+                <span class="toolbar-button-label">设置</span>
+              </button>
+              <button type="button" id="skills" class="toolbar-button" aria-label="技能" title="浏览随扩展提供的 Matt 技能目录，复制斜杠命令">
+                <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+                  <path d="M2.5 12.5 6 3.5h1.2l3.5 9M4 9.5h4.2M12 3.5v9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+                </svg>
+                <span class="toolbar-button-label">技能</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="toolbar-row toolbar-shortcuts-row" role="group" aria-label="快捷操作">
+            <button type="button" id="refresh-workspace" class="toolbar-button"
+              aria-label="重新检查当前项目初始化状态并刷新预览" title="重新检查当前项目是否已初始化">
+              <span class="toolbar-icon refresh-icon" aria-hidden="true">↻</span>
+              <span class="toolbar-button-label">刷新</span>
+            </button>
+            <button type="button" id="new-requirement" class="toolbar-button requirement-button">
+              <span class="toolbar-button-label">新增需求</span><span aria-hidden="true">▾</span>
+            </button>
+            <button type="button" id="new-bug" class="toolbar-button bug-button" aria-label="新增 Bug" title="新增 Bug">
+              <svg class="bug-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+                <path d="M6 4.5 4.8 3.2M10 4.5l1.2-1.3M3.4 6 1.9 5.3M12.6 6l1.5-.7M3.1 9H1.5m11.4 0h1.6M4 12.4l-1.2 1.2m9.2-1.2 1.2 1.2" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4"/>
+                <path d="M4.2 7.1a3.8 3.8 0 0 1 7.6 0v3a3.8 3.8 0 0 1-7.6 0z" fill="none" stroke="currentColor" stroke-width="1.4"/>
+                <path d="M6.5 8.2h.01M9.5 8.2h.01M6.5 10.1h3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4"/>
+              </svg>
+              <span class="toolbar-button-label">新增 Bug</span>
+            </button>
+            <button type="button" id="handoff" class="toolbar-button" aria-label="交接" title="交接：读取 .scratch/handoff 中最新的交接文档，复制读取提示词">
+              <span class="toolbar-button-label">交接</span>
+            </button>
+            <button type="button" id="fixate" class="toolbar-button" aria-label="沉淀" title="沉淀：复制「思维对齐 · 成果沉淀」提示词">
+              <span class="toolbar-button-label">沉淀</span>
+            </button>
+            <button type="button" id="checkup" class="toolbar-button" aria-label="体检" title="体检：列出游离的开放票，先给建议清单，点头后才归位">
+              <span class="toolbar-button-label">体检</span>
+            </button>
+          </div>
+        </header>
+
+        <div id="notice" class="notice" aria-live="polite"></div>
+        <div id="reorder-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+        <section class="demo-primary-tabs" aria-label="一级视图">
+          <button type="button" class="primary-tab" aria-selected="true">任务</button>
+          <button type="button" class="primary-tab">文档</button>
+        </section>
+
+        <div class="demo-columns" aria-hidden="true">
+          <section class="demo-panel">
+            <div class="demo-panel-head"><span>7 个事项</span><span class="demo-muted">演示数据</span></div>
+            <article class="demo-card">
+              <div class="demo-card-top"><span class="demo-type">盘问</span><span class="demo-state">resolved</span></div>
+              <h3>项目标签手动排序与置首规则</h3>
+              <p>点击已有标签只切换、不改顺序；只有新打开的项目排最前；标签顺序始终保存。</p>
+              <div class="demo-tags"><span>wayfinder:grilling</span><span>topbar-project-tabs</span></div>
+            </article>
+            <article class="demo-card demo-card-current">
+              <div class="demo-card-top"><span class="demo-type demo-type-proto">原型</span><span class="demo-state">resolved</span></div>
+              <h3>宽窄栏项目标签条原型</h3>
+              <p>用一张可丢弃的原型验证顶栏改版在宽 / 窄版面下的观感与可用性。</p>
+              <div class="demo-tags"><span>wayfinder:prototype</span><span>topbar-project-tabs</span></div>
+            </article>
+            <article class="demo-card">
+              <div class="demo-card-top"><span class="demo-type">盘问</span><span class="demo-state">resolved</span></div>
+              <h3>标签上的移除小按钮管什么</h3>
+              <p>× 只做从最近工作区历史移除；所有带历史记录的标签在宽 / 窄栏常显。</p>
+              <div class="demo-tags"><span>wayfinder:grilling</span><span>topbar-project-tabs</span></div>
+            </article>
+            <article class="demo-card">
+              <div class="demo-card-top"><span class="demo-type">任务</span><span class="demo-state">open</span></div>
+              <h3>简化最近工作区胶囊与历史菜单</h3>
+              <p>既有移除入口保留，与标签 × 共用同一数据源与同一操作。</p>
+              <div class="demo-tags"><span>enhancement</span><span>vscode-matt-local-panel</span></div>
+            </article>
+          </section>
+          <section class="demo-panel demo-preview">
+            <div class="demo-panel-head"><span>宽窄栏项目标签条原型</span><span class="demo-muted">预览占位</span></div>
+            <div class="demo-preview-body">
+              <p class="demo-kicker">WAYFINDER · PROTOTYPE · RESOLVED</p>
+              <h2>宽窄栏项目标签条原型</h2>
+              <p>这里填充与真实面板相近的列表与预览密度，让顶栏看起来不是悬在真空里。内容区只是静态占位，不参与原型判断。</p>
+              <div class="demo-preview-rule"></div>
+              <h4>## Question</h4>
+              <p>在行为口径定下后，用一张可丢弃的原型验证顶栏改版在宽 / 窄版面下的观感与可用性，回答“看起来、用起来对不对，哪些视觉口径应写进规格”。</p>
+              <h4>## 观察点</h4>
+              <p>第一行 = 首个「初始化/选择目录」菜单按钮 + 可横向滚动的项目标签条 + 右侧固定「提示词模板 / 设置 / 技能」。第二行保持六个按钮不动。</p>
+              <div class="demo-code">.project-tab.is-current { border-color: var(--line-strong); }</div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="prototype-switcher" id="prototype-switcher" role="group" aria-label="切换原型方案">
+    <button type="button" id="variant-prev" aria-label="上一个方案" title="上一个方案（←）">←</button>
+    <div class="switcher-label" id="variant-label" aria-live="polite">B · 硬边印章</div>
+    <button type="button" id="variant-next" aria-label="下一个方案" title="下一个方案（→）">→</button>
+  </div>
+
+  <noscript><p class="noscript">这份原型需要启用 JavaScript 才能切换方案和试用拖拽。</p></noscript>
+  <script src="prototype.js"></script>
+</body>
+</html>
