@@ -171,7 +171,7 @@ test('renders without anchors when no headings are supplied', () => {
   assert.equal(collect(host, (node) => node.tagName === 'H1').length, 1);
 });
 
-test('renders the invocation badge immediately after each skill command', () => {
+test('renders the invocation and installed badges in the command column immediately after each skill command', () => {
   const skillList = new FakeElement('ul');
   const renderSkillList = skillListRenderer(skillList);
   const skills = [
@@ -189,8 +189,13 @@ test('renders the invocation badge immediately after each skill command', () => 
     },
   ];
   const expectedLabels = ['主动', '被动'];
+  const environment = {
+    skillsDirectory: '/tmp/skills',
+    provenance: 'explicit',
+    installed: { 'manual-demo': true, 'auto-demo': false },
+  };
 
-  renderSkillList(skills);
+  renderSkillList(skills, environment);
 
   assert.equal(skillList.children.length, skills.length);
   for (const [index, skill] of skills.entries()) {
@@ -201,16 +206,63 @@ test('renders the invocation badge immediately after each skill command', () => 
       `${skill.name} 仍按命令、短说明、操作的顺序排列`,
     );
 
-    const [command, badge] = row.children[0].children;
+    const [command, invocationBadge, installedBadge] = row.children[0].children;
     assert.equal(command.className, 'skill-command');
     assert.equal(command.textContent, skill.command);
-    assert.equal(badge.textContent, expectedLabels[index], `${skill.name} 的调用方式文案`);
+    assert.equal(invocationBadge.textContent, expectedLabels[index], `${skill.name} 的调用方式文案`);
     assert.deepEqual(
-      badge.className.split(/\s+/),
+      invocationBadge.className.split(/\s+/),
       ['status-chip', skill.invocation === 'manual' ? 'tone-active' : 'tone-neutral'],
       `${skill.name} 复用既有状态簇与色阶`,
     );
+    assert.equal(
+      installedBadge.textContent,
+      index === 0 ? '已装' : '未装',
+      `${skill.name} 的环境徽章文案只说装没装，不说启用`,
+    );
+    assert.deepEqual(
+      installedBadge.className.split(/\s+/),
+      ['status-chip', index === 0 ? 'tone-complete' : 'tone-neutral'],
+      `${skill.name} 的环境徽章也复用既有状态簇与色阶`,
+    );
     assert.equal(row.children[1].textContent, skill.summary);
+    assert.deepEqual(
+      row.children[2].children.map((button) => button.textContent),
+      ['详情', '加载'],
+      `${skill.name} 的操作顺序不变`,
+    );
+  }
+});
+
+test('renders no environment badge when installed is null, while invocation badges and actions stay unchanged', () => {
+  const skillList = new FakeElement('ul');
+  const renderSkillList = skillListRenderer(skillList);
+  const skills = [
+    { name: 'manual-demo', command: '/manual-demo', summary: '只能由人调用', invocation: 'manual' },
+    { name: 'auto-demo', command: '/auto-demo', summary: '模型可自行触发', invocation: 'auto' },
+  ];
+
+  renderSkillList(skills, { skillsDirectory: null, provenance: 'unknown', installed: null });
+
+  assert.equal(skillList.children.length, skills.length);
+  for (const [index, skill] of skills.entries()) {
+    const row = skillList.children[index];
+    assert.deepEqual(
+      row.children.map((child) => child.className),
+      ['skill-command-group', 'skill-summary', 'skill-actions'],
+      `${skill.name} 的行结构不变`,
+    );
+    assert.deepEqual(
+      row.children[0].children.map((child) => child.textContent),
+      [skill.command, index === 0 ? '主动' : '被动'],
+      `${skill.name} 未知时仍显示命令与主动/被动徽章，但不渲染任何环境徽章`,
+    );
+    assert.equal(
+      collect(row, (node) => ['已装', '未装', '本机已装', '本机未装'].includes(node.textContent)).length,
+      0,
+      `${skill.name} 未知时不渲染环境徽章，也不把未知说成未装`,
+    );
+    assert.doesNotMatch(text(row), /启用/, `${skill.name} 不使用宿主行为的「启用」措辞`);
     assert.deepEqual(
       row.children[2].children.map((button) => button.textContent),
       ['详情', '加载'],

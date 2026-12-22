@@ -408,9 +408,14 @@ test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance
   const root = await createSampleWorkspace(t);
   const openedDirs = [];
   const openedFiles = [];
+  const skillProbeDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-http-skill-probe-'));
+  t.after(() => rm(skillProbeDirectory, { recursive: true, force: true }));
+  await mkdir(path.join(skillProbeDirectory, 'to-tickets'), { recursive: true });
   const panel = await createPanelServer({
     dataDirectory: suiteDataDirectory,
     sessionWorkingDirectory: root,
+    env: {},
+    skillProbeDirectory,
     openDirectory: async (dir) => { openedDirs.push(dir); },
     openFile: async (filePath) => { openedFiles.push(filePath); },
   });
@@ -527,6 +532,27 @@ test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance
 
   const skills = await host.transport.listSkills();
   assert.ok(skills.skills.length > 0);
+  assert.equal(skills.environment.provenance, 'explicit', 'HTTP host adapter 原样透传环境信封');
+  assert.equal(
+    path.resolve(skills.environment.skillsDirectory),
+    path.resolve(skillProbeDirectory),
+    'HTTP host adapter 透传已解析的探测目录',
+  );
+  assert.equal(skills.environment.installed['to-tickets'], true);
+  assert.equal(skills.environment.installed.implement, false);
+  assert.equal('find-skills' in skills.environment.installed, false, '不把本机其他第三方技能写进结果');
+  for (const skill of skills.skills) {
+    assert.deepEqual(
+      Object.keys(skill).sort(),
+      ['command', 'invocation', 'name', 'summary'],
+      `${skill.name} 行内仍只有四个键`,
+    );
+  }
+  assert.deepEqual(
+    skills,
+    await (await fetch(`${origin}/api/skills`)).json(),
+    'host adapter 返回的环境信封与直接请求 HTTP 端点完全一致',
+  );
 
   const skillDetail = await host.transport.getSkillDetail('implement', 'zh');
   assert.equal(skillDetail.lang, 'zh');

@@ -9,6 +9,7 @@ import { deriveCardFilterView } from '../card-filter.mjs';
 import { parseMattMarkdown } from '../markdown.mjs';
 import { buildCopyPrompt } from '../prompts.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
+import { SKILLS_DIRECTORY_ENV_VAR } from '../skills.mjs';
 
 const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
 const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
@@ -1293,11 +1294,12 @@ const MATT_SKILL_NAMES = [
 ];
 
 test('serves the bundled Matt skill catalog without a selected workspace', async (t) => {
-  const panel = await createPanel(t);
+  const panel = await createPanel(t, { env: {} });
   const response = await fetch(new URL('/api/skills', panel.url));
   assert.equal(response.status, 200);
   const body = await response.json();
 
+  assert.deepEqual(Object.keys(body).sort(), ['environment', 'skills'], '列表响应是 skills 加 environment 的信封');
   assert.deepEqual(body.skills.map((skill) => skill.name).sort(), [...MATT_SKILL_NAMES].sort());
   for (const skill of body.skills) {
     assert.deepEqual(Object.keys(skill).sort(), ['command', 'invocation', 'name', 'summary'], skill.name);
@@ -1307,6 +1309,77 @@ test('serves the bundled Matt skill catalog without a selected workspace', async
     assert.ok(skill.summary.length <= 60, `${skill.name} has a short summary`);
   }
   assert.ok(!body.skills.some((skill) => skill.name === 'find-skills'), 'user-installed skills stay out');
+  assert.deepEqual(
+    body.environment,
+    { skillsDirectory: null, provenance: 'unknown', installed: null },
+    '未配置探测目录且宿主不是插件入口时，环境事实整体未知',
+  );
+});
+
+test('reports machine-installed skills from an injected probe directory on every request', async (t) => {
+  const probeDirectory = await createWorkspace(t);
+  await mkdir(path.join(probeDirectory, 'to-tickets'), { recursive: true });
+  await mkdir(path.join(probeDirectory, 'find-skills'), { recursive: true });
+  const panel = await createPanel(t, { env: {}, skillProbeDirectory: probeDirectory });
+  const readCatalog = async () => {
+    const response = await fetch(new URL('/api/skills', panel.url));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+
+  const first = await readCatalog();
+  assert.equal(first.environment.provenance, 'explicit');
+  assert.equal(path.resolve(first.environment.skillsDirectory), path.resolve(probeDirectory));
+  assert.deepEqual(
+    Object.keys(first.environment.installed).sort(),
+    [...MATT_SKILL_NAMES].sort(),
+    'installed 恰好只列出这 27 个技能名',
+  );
+  assert.equal(first.environment.installed['to-tickets'], true, '目录名存在即已装，即使目录里没有 SKILL.md');
+  assert.equal(first.environment.installed.implement, false);
+  assert.equal('find-skills' in first.environment.installed, false, '不把本机其他第三方技能写进结果');
+  for (const skill of first.skills) {
+    assert.deepEqual(
+      Object.keys(skill).sort(),
+      ['command', 'invocation', 'name', 'summary'],
+      `${skill.name} 行内不加任何环境字段`,
+    );
+  }
+
+  await mkdir(path.join(probeDirectory, 'implement'), { recursive: true });
+  const second = await readCatalog();
+  assert.equal(second.environment.installed.implement, true, '下一次请求重新列举目录，不沿用上一次结果');
+
+  await rm(path.join(probeDirectory, 'to-tickets'), { recursive: true, force: true });
+  const third = await readCatalog();
+  assert.equal(third.environment.installed['to-tickets'], false, '目录移除后的下一次请求即报告未装');
+  assert.deepEqual(
+    (await readdir(probeDirectory)).sort(),
+    ['find-skills', 'implement'],
+    '探测只读取目录，不向探测目录写入任何内容',
+  );
+});
+
+test('reports an unreadable MATT_PANEL_SKILLS_DIR probe path as unknown while still serving the catalog', async (t) => {
+  const probeParent = await createWorkspace(t);
+  const missingDirectory = path.join(probeParent, 'missing-skills');
+  const panel = await createPanel(t, {
+    env: { [SKILLS_DIRECTORY_ENV_VAR]: missingDirectory },
+  });
+  const response = await fetch(new URL('/api/skills', panel.url));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.skills.length, 27);
+  assert.equal(body.environment.provenance, 'explicit');
+  assert.equal(path.resolve(body.environment.skillsDirectory), path.resolve(missingDirectory));
+  assert.equal(body.environment.installed, null, '读不到目录是未知，不是 27 条全未装');
+  for (const skill of body.skills) {
+    assert.deepEqual(
+      Object.keys(skill).sort(),
+      ['command', 'invocation', 'name', 'summary'],
+      `${skill.name} 的行对象不受环境读取失败影响`,
+    );
+  }
 });
 
 test('the skills entry sits at the end of the refresh toolbar row and copies only slash commands', async (t) => {
@@ -1389,6 +1462,11 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.equal((httpAdapter.match(/clipboard\.writeText\(/g) || []).length, 1,
     '剪贴板写入收敛到一处，避免各路径重复守卫');
   assert.match(client, /listSkills\(\)/);
+  assert.match(
+    client,
+    /renderSkillList\(result\.skills, result\.environment\)/,
+    '列表渲染拿到同一响应的环境信封，未知态由徽章渲染决定',
+  );
   assert.match(httpAdapter, /\/api\/skills/);
   assert.doesNotMatch(client, /joinSession|createSession|switchSession|sessionDraft|insertText/, '技能浏览不触碰会话');
 

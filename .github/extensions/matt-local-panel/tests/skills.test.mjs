@@ -5,7 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { headingsFrom, isSkillLanguage, loadSkillBody, loadSkillCatalog, stripFrontmatter } from '../skills.mjs';
+import {
+  SKILLS_DIRECTORY_ENV_VAR,
+  headingsFrom,
+  isSkillLanguage,
+  loadSkillBody,
+  loadSkillCatalog,
+  probeSkillEnvironment,
+  resolveSkillProbeDirectory,
+  stripFrontmatter,
+} from '../skills.mjs';
 
 async function makeCatalog(t, skills, invocation = 'auto') {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'matt-skill-body-'));
@@ -297,4 +306,86 @@ test('heading level sequence is identical between the Chinese and English snapsh
     const levels = (text) => headingsFrom(text).map((item) => item.level);
     assert.deepEqual(levels(zh), levels(en), `${name} (zh vs en) 标题层级序列必须逐位一致`);
   }
+});
+
+test('resolves the skill probe directory explicitly, then only for the plugin host, otherwise unknown', () => {
+  const home = path.join(os.tmpdir(), 'matt-skill-probe-home');
+  const explicitDirectory = path.join(os.tmpdir(), 'matt-skill-probe-explicit');
+  const envDirectory = path.join(os.tmpdir(), 'matt-skill-probe-env');
+
+  assert.deepEqual(
+    resolveSkillProbeDirectory({ env: {}, pluginHost: false, homeDirectory: home }),
+    { directory: null, provenance: 'unknown' },
+    '没有显式目录且不是插件宿主时不猜目录',
+  );
+  assert.deepEqual(
+    resolveSkillProbeDirectory({ env: {}, pluginHost: true, homeDirectory: home }),
+    { directory: path.join(home, '.gemini', 'config', 'skills'), provenance: 'host-default' },
+    '只有插件宿主采用宿主默认目录',
+  );
+  assert.deepEqual(
+    resolveSkillProbeDirectory({
+      env: {}, explicitDirectory, pluginHost: true, homeDirectory: home,
+    }),
+    { directory: path.resolve(explicitDirectory), provenance: 'explicit' },
+    '调用方注入的探测目录压过宿主默认',
+  );
+  assert.deepEqual(
+    resolveSkillProbeDirectory({
+      env: { [SKILLS_DIRECTORY_ENV_VAR]: `  ${envDirectory}  ` },
+      explicitDirectory,
+      pluginHost: true,
+      homeDirectory: home,
+    }),
+    { directory: path.resolve(envDirectory), provenance: 'explicit' },
+    '环境变量是最高优先级的显式目录',
+  );
+  assert.deepEqual(
+    resolveSkillProbeDirectory({
+      env: { [SKILLS_DIRECTORY_ENV_VAR]: '   ' },
+      pluginHost: false,
+      homeDirectory: home,
+    }),
+    { directory: null, provenance: 'unknown' },
+    '空白环境变量视为未配置',
+  );
+});
+
+test('probes installed skills from directory names only and reports unreadable or unknown as null', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'matt-skill-probe-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(path.join(directory, 'to-tickets'));
+  await mkdir(path.join(directory, 'find-skills'));
+
+  const names = ['to-tickets', 'ask-matt', 'implement'];
+  assert.deepEqual(
+    await probeSkillEnvironment({ env: {}, explicitDirectory: directory, names }),
+    {
+      skillsDirectory: path.resolve(directory),
+      provenance: 'explicit',
+      installed: { 'to-tickets': true, 'ask-matt': false, implement: false },
+    },
+    '只按目录名判定，且 installed 只包含传入的 27 个名字',
+  );
+
+  const unreadable = await probeSkillEnvironment({
+    env: {}, explicitDirectory: path.join(directory, 'missing'), names,
+  });
+  assert.equal(unreadable.provenance, 'explicit');
+  assert.equal(unreadable.skillsDirectory, path.resolve(directory, 'missing'));
+  assert.equal(unreadable.installed, null, '读不到的目录是未知，而不是全未装');
+
+  assert.deepEqual(
+    await probeSkillEnvironment({ env: {}, pluginHost: false, names }),
+    { skillsDirectory: null, provenance: 'unknown', installed: null },
+    '未配置且非插件宿主时整体未知',
+  );
+
+  const fromEnv = await probeSkillEnvironment({
+    env: { [SKILLS_DIRECTORY_ENV_VAR]: ` ${directory} ` },
+    pluginHost: true,
+    names,
+  });
+  assert.equal(fromEnv.provenance, 'explicit');
+  assert.equal(fromEnv.installed['to-tickets'], true);
 });

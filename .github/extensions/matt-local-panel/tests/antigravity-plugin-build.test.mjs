@@ -20,6 +20,7 @@ import { DATA_DIRECTORY_ENV_VAR } from '../data-directory.mjs';
 import { APP_HTML_ENV_VAR, APP_RESOURCE_MIME_TYPE, APP_RESOURCE_URI } from '../mcp-apps.mjs';
 import { PROMPT_CONFIGURATION_FILENAME } from '../prompt-templates.mjs';
 import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
+import { SKILLS_DIRECTORY_ENV_VAR } from '../skills.mjs';
 import { UI_PREFERENCES_FILENAME } from '../ui-preferences.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -212,7 +213,12 @@ test('built plugin starts standalone outside the repository and passes MCP initi
     command: process.execPath,
     args: expandedArgs,
     cwd: emptyCwd,
-    env: { ...process.env, [DATA_DIRECTORY_ENV_VAR]: '', [APP_HTML_ENV_VAR]: '' },
+    env: {
+      ...process.env,
+      [DATA_DIRECTORY_ENV_VAR]: '',
+      [APP_HTML_ENV_VAR]: '',
+      [SKILLS_DIRECTORY_ENV_VAR]: '',
+    },
     requests: [
       {
         jsonrpc: '2.0',
@@ -278,6 +284,24 @@ test('built plugin starts standalone outside the repository and passes MCP initi
 
   assert.equal(skillsRes.result.isError, false);
   assert.ok(skillsRes.result.structuredContent.skills.length > 0);
+  const builtSkills = skillsRes.result.structuredContent;
+  assert.equal(
+    builtSkills.environment.provenance,
+    'host-default',
+    '以 --plugin-ui 启动的构建产物采用宿主默认探测目录',
+  );
+  assert.equal(
+    path.resolve(builtSkills.environment.skillsDirectory),
+    path.join(os.homedir(), '.gemini', 'config', 'skills'),
+    '宿主默认目录是用户主目录下的 .gemini/config/skills',
+  );
+  if (builtSkills.environment.installed !== null) {
+    const bundledNames = new Set(builtSkills.skills.map((skill) => skill.name));
+    assert.equal(Object.keys(builtSkills.environment.installed).length, bundledNames.size);
+    for (const name of Object.keys(builtSkills.environment.installed)) {
+      assert.ok(bundledNames.has(name), `installed 只含面板的 27 个技能名：${name}`);
+    }
+  }
 
   assert.equal(templatesRes.result.isError, false);
   assert.ok(templatesRes.result.structuredContent.items.length > 0);
