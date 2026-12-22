@@ -2,6 +2,8 @@
 
 ## Agent skills
 
+- **刷新技能目录**（仅由人显式调用，模型不会自动加载）：人工维护 27 篇双语技能快照时，按 [.github/skills/refresh-skill-catalog/SKILL.md](.github/skills/refresh-skill-catalog/SKILL.md) 执行。
+
 ### Issue tracker
 
 Issues live as Local Markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.
