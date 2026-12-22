@@ -1,10 +1,10 @@
 # 05: 发布构建期最小校验：坏清单不许出门
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: done
+Label: enhancement
 Blocked by: 03
-Updated: 2026-12-06 23:59:40
+Updated: 2026-12-22 12:04:50
 ## What to build
 
 发布构建遇到写错的目录清单直接失败，而不是把坏数据原样发出去。目标是「错在构建时红，而不是几个月后在用户机器上表现为一枚不渲染的徽章」。
@@ -16,3 +16,10 @@ Updated: 2026-12-06 23:59:40
 - [ ] 好清单照旧构建成功，快照**仍按字节拷贝**，不新增任何手工同步步骤
 - [ ] 构建脚本不依赖运行时加载器（发布链路不抱扩展代码）
 - [ ] 构建测试覆盖上述四种坏法与一条好路径
+
+## Comments
+
+### agent — 2026-12-22T04:04:50.194Z
+
+已完成并提交 02687b4。发布构建在 staging 前独立校验源清单（恰好 27、名称格式唯一、summary 非空、invocation manual|auto），不复用运行时加载器；失败信息可定位到技能/字段。既有构建测试新增少项、重复名、名称非法、空 summary、非法 invocation 与正常字节拷贝路径。主线复跑 antigravity-plugin-build 12 项全通过。
+

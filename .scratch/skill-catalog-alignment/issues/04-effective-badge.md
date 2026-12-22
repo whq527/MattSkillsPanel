@@ -1,10 +1,10 @@
 # 04: 本机已装落地：运行时探测、响应信封与未知态
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: done
+Label: enhancement
 Blocked by: 03
-Updated: 2026-12-06 23:59:36
+Updated: 2026-12-22 12:01:12
 ## What to build
 
 列表里每条再多一枚「本机已装 / 未装」徽章，用户知道自己这台机器上这条命令到底存不存在；探测不到时**什么都不显示**，而不是把 27 条全标成未装——说错胜过不说的代价更大。
@@ -21,3 +21,10 @@ Updated: 2026-12-06 23:59:36
 - [ ] 加载器顶部注释改为新口径（不读内容、仅读目录名清单），与 ADR 新口径一致
 - [ ] 接口测试三例：可读临时目录能区分已装/未装；不可读路径返回未知；未配置且非插件宿主时来源为未知、行照常返回
 - [ ] 面板任何位置都不提本机其他第三方技能（不计数、不点名）
+
+## Comments
+
+### agent — 2026-12-22T04:01:12.426Z
+
+已完成并提交 415f364。列表响应含 environment 信封（skillsDirectory/provenance/installed），行仍严格四键；显式 env/注入 → 仅 --plugin-ui 宿主默认 → unknown，仅 readdir 目录名，每次请求现算；未知时前端不渲染环境徽章。HTTP/MCP/宿主适配与构建产物透传均有覆盖。主线复跑 158 项：157 pass / 0 fail / 1 既有 Windows ACL skip。
+
