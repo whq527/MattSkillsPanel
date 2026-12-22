@@ -1219,6 +1219,13 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   border-radius: var(--radius-md);
 }
 .skill-row:hover { border-color: var(--accent-line); background: var(--hover-bg); }
+.skill-command-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
 .skill-command {
   color: var(--accent);
   font: .82rem/1.5 Consolas, "Cascadia Code", monospace;

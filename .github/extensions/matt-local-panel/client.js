@@ -930,12 +930,25 @@ function updatePromptEditorButtons() {
   }
 }
 
+function skillInvocationBadge(invocation) {
+  const display = {
+    manual: { text: '主动', tone: 'tone-active' },
+    auto: { text: '被动', tone: 'tone-neutral' },
+  }[invocation];
+  return makeElement('span', `status-chip ${display.tone}`, display.text);
+}
+
 function renderSkillList(skills) {
   skillList.replaceChildren();
   for (const skill of skills) {
     const item = makeElement('li', 'skill-row');
-    item.append(
+    const commandGroup = makeElement('span', 'skill-command-group');
+    commandGroup.append(
       makeElement('span', 'skill-command', skill.command),
+      skillInvocationBadge(skill.invocation),
+    );
+    item.append(
+      commandGroup,
       makeElement('span', 'skill-summary', skill.summary),
     );
     const actions = makeElement('span', 'skill-actions');

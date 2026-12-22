@@ -17,6 +17,7 @@ class FakeElement {
     this.dataset = {};
     this.className = '';
     this.textContent = '';
+    this.listeners = {};
   }
 
   appendChild(child) {
@@ -38,6 +39,10 @@ class FakeElement {
     if (name.startsWith('data-')) {
       this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = String(value);
     }
+  }
+
+  addEventListener(type, listener) {
+    this.listeners[type] = listener;
   }
 
   get lastElementChild() {
@@ -73,6 +78,15 @@ function render(markdown, headings = null) {
   const host = new FakeElement('div');
   renderMarkdown(host, markdown, headings);
   return host;
+}
+
+function skillListRenderer(target) {
+  return new Function(
+    'skillList',
+    'openSkillDetail',
+    'copySkillCommand',
+    `${slice('makeElement', 'renderPromptTemplateList')}\nreturn { renderSkillList };`,
+  )(target, () => {}, () => {}).renderSkillList;
 }
 
 function collect(node, predicate, found = []) {
@@ -155,4 +169,52 @@ test('renders without anchors when no headings are supplied', () => {
   const host = render('# Title\n\nBody\n');
   assert.equal(collect(host, (node) => typeof node.dataset?.skillHeading === 'string').length, 0);
   assert.equal(collect(host, (node) => node.tagName === 'H1').length, 1);
+});
+
+test('renders the invocation badge immediately after each skill command', () => {
+  const skillList = new FakeElement('ul');
+  const renderSkillList = skillListRenderer(skillList);
+  const skills = [
+    {
+      name: 'manual-demo',
+      command: '/manual-demo',
+      summary: '只能由人调用',
+      invocation: 'manual',
+    },
+    {
+      name: 'auto-demo',
+      command: '/auto-demo',
+      summary: '模型可自行触发',
+      invocation: 'auto',
+    },
+  ];
+  const expectedLabels = ['主动', '被动'];
+
+  renderSkillList(skills);
+
+  assert.equal(skillList.children.length, skills.length);
+  for (const [index, skill] of skills.entries()) {
+    const row = skillList.children[index];
+    assert.deepEqual(
+      row.children.map((child) => child.className),
+      ['skill-command-group', 'skill-summary', 'skill-actions'],
+      `${skill.name} 仍按命令、短说明、操作的顺序排列`,
+    );
+
+    const [command, badge] = row.children[0].children;
+    assert.equal(command.className, 'skill-command');
+    assert.equal(command.textContent, skill.command);
+    assert.equal(badge.textContent, expectedLabels[index], `${skill.name} 的调用方式文案`);
+    assert.deepEqual(
+      badge.className.split(/\s+/),
+      ['status-chip', skill.invocation === 'manual' ? 'tone-active' : 'tone-neutral'],
+      `${skill.name} 复用既有状态簇与色阶`,
+    );
+    assert.equal(row.children[1].textContent, skill.summary);
+    assert.deepEqual(
+      row.children[2].children.map((button) => button.textContent),
+      ['详情', '加载'],
+      `${skill.name} 的操作顺序不变`,
+    );
+  }
 });

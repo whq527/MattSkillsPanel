@@ -1300,8 +1300,9 @@ test('serves the bundled Matt skill catalog without a selected workspace', async
 
   assert.deepEqual(body.skills.map((skill) => skill.name).sort(), [...MATT_SKILL_NAMES].sort());
   for (const skill of body.skills) {
-    assert.deepEqual(Object.keys(skill).sort(), ['command', 'name', 'summary'], skill.name);
+    assert.deepEqual(Object.keys(skill).sort(), ['command', 'invocation', 'name', 'summary'], skill.name);
     assert.equal(skill.command, `/${skill.name}`);
+    assert.ok(['manual', 'auto'].includes(skill.invocation), `${skill.name} declares a valid invocation`);
     assert.match(skill.summary, /[\u4e00-\u9fff]/, `${skill.name} carries a Chinese summary`);
     assert.ok(skill.summary.length <= 60, `${skill.name} has a short summary`);
   }
@@ -1381,7 +1382,7 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.ok(copyStart > 0, 'client 提供复制技能命令的实现');
   const copyBlock = client.slice(copyStart, client.indexOf('\nasync function', copyStart + 10));
   assert.match(copyBlock, /writeClipboard\(skill\.command\)/);
-  assert.doesNotMatch(copyBlock, /summary|detail|markdown/);
+  assert.doesNotMatch(copyBlock, /summary|detail|markdown|invocation/);
   const writeStart = client.indexOf('async function writeClipboard');
   const writeBlock = client.slice(writeStart, client.indexOf('\nasync function', writeStart + 10));
   assert.match(writeBlock, /host\.writeClipboard\(text\)/, '只允许写入传入文本');
@@ -1393,6 +1394,10 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
 
   assert.match(styles, /\.skill-view\s*\{/);
   assert.match(styles, /\.skill-command\s*\{/);
+  const commandGroupStyle = /\.skill-command-group\s*\{([^}]*)\}/.exec(styles)?.[1] ?? '';
+  assert.match(commandGroupStyle, /display:\s*flex/, '徽章与命令同属第一列的同一行容器');
+  assert.match(commandGroupStyle, /flex-wrap:\s*wrap/, '窄屏下徽章可换行，不挤占短说明列');
+  assert.match(commandGroupStyle, /min-width:\s*0/, '命令列可收缩，不撑破三列网格');
   assert.match(styles, /\.skill-load\s*\{/);
 });
 

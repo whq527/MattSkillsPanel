@@ -1,22 +1,101 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { headingsFrom, isSkillLanguage, loadSkillBody, stripFrontmatter } from '../skills.mjs';
+import { headingsFrom, isSkillLanguage, loadSkillBody, loadSkillCatalog, stripFrontmatter } from '../skills.mjs';
 
-async function makeCatalog(t, skills) {
+async function makeCatalog(t, skills, invocation = 'auto') {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'matt-skill-body-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(path.join(directory, 'skills', 'en'), { recursive: true });
   await mkdir(path.join(directory, 'skills', 'zh'), { recursive: true });
   await writeFile(path.join(directory, 'skills', 'index.json'), JSON.stringify({
-    skills: skills.map((name) => ({ name, summary: '测试用短说明' })),
+    skills: skills.map((name) => ({ name, summary: '测试用短说明', invocation })),
   }));
   return directory;
 }
+
+test('passes each declared invocation through the skill catalog', async (t) => {
+  const manualDirectory = await makeCatalog(t, ['manual-demo'], 'manual');
+  const autoDirectory = await makeCatalog(t, ['auto-demo'], 'auto');
+
+  assert.deepEqual(await loadSkillCatalog(manualDirectory), [
+    {
+      name: 'manual-demo',
+      command: '/manual-demo',
+      summary: '测试用短说明',
+      invocation: 'manual',
+    },
+  ]);
+  assert.deepEqual(await loadSkillCatalog(autoDirectory), [
+    {
+      name: 'auto-demo',
+      command: '/auto-demo',
+      summary: '测试用短说明',
+      invocation: 'auto',
+    },
+  ]);
+});
+
+test('rejects a skill entry with no invocation instead of choosing a default', async (t) => {
+  const directory = await makeCatalog(t, ['missing-invocation']);
+  const catalogPath = path.join(directory, 'skills', 'index.json');
+  const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+  delete catalog.skills[0].invocation;
+  await writeFile(catalogPath, JSON.stringify(catalog));
+
+  await assert.rejects(loadSkillCatalog(directory), (error) => {
+    assert.match(error.message, /missing-invocation/, '错误信息指出是哪一项');
+    assert.match(error.message, /缺少 invocation/, '明确说明缺少 invocation');
+    assert.match(error.message, /manual/, '给出允许的取值');
+    assert.match(error.message, /auto/, '给出允许的取值');
+    return true;
+  });
+});
+
+test('rejects invocation values outside the manual and auto domain', async (t) => {
+  const directory = await makeCatalog(t, ['invalid-invocation']);
+  const catalogPath = path.join(directory, 'skills', 'index.json');
+  const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+
+  for (const invocation of ['active', 'passive', 'true', true, '']) {
+    const invalidCatalog = {
+      ...catalog,
+      skills: [{ ...catalog.skills[0], invocation }],
+    };
+    await writeFile(catalogPath, JSON.stringify(invalidCatalog));
+
+    await assert.rejects(loadSkillCatalog(directory), (error) => {
+      assert.match(error.message, /invalid-invocation/, `错误信息指出是哪一项：${JSON.stringify(invocation)}`);
+      assert.match(error.message, /invocation 无效/, `明确说明取值无效：${JSON.stringify(invocation)}`);
+      assert.match(error.message, /manual/, '给出允许的取值');
+      assert.match(error.message, /auto/, '给出允许的取值');
+      return true;
+    });
+  }
+});
+
+test('bundled skills derive invocation from their source frontmatter', async () => {
+  const directory = fileURLToPath(new URL('..', import.meta.url));
+  const catalog = JSON.parse(await readFile(path.join(directory, 'skills', 'index.json'), 'utf8'));
+  assert.equal(catalog.skills.length, 27);
+
+  for (const entry of catalog.skills) {
+    assert.deepEqual(Object.keys(entry), ['name', 'summary', 'invocation'], `${entry.name} 的目录键序固定`);
+    assert.ok(['manual', 'auto'].includes(entry.invocation), `${entry.name} 的 invocation 只有 manual 与 auto 两值`);
+    const source = await readFile(path.join(directory, 'skills', 'en', `${entry.name}.md`), 'utf8');
+    const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(source)?.[1] ?? '';
+    const modelInvocationDisabled = /^disable-model-invocation:[ \t]*true[ \t]*$/m.test(frontmatter.replace(/\r/g, ''));
+    assert.equal(
+      entry.invocation,
+      modelInvocationDisabled ? 'manual' : 'auto',
+      `${entry.name} 的 invocation 必须由源 frontmatter 的 disable-model-invocation 派生`,
+    );
+  }
+});
 
 test('strips only a leading frontmatter block', () => {
   const markdown = '---\nname: demo\n---\n\n# Title\n\n---\n\nBody\n';

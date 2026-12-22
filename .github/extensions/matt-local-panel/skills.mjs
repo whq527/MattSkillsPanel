@@ -6,6 +6,7 @@ export const SKILL_CATALOG_FILENAME = 'skills/index.json';
 export const SKILL_LANGUAGES = Object.freeze(['zh', 'en']);
 export const SKILL_LANGUAGE_LABELS = Object.freeze({ zh: '中文', en: '英文原文' });
 const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SKILL_INVOCATION_VALUES = new Set(['manual', 'auto']);
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 
 // 技能目录只描述随扩展发布的 Matt Pocock 技能集，不读取用户级技能目录。
@@ -41,7 +42,14 @@ export async function loadSkillCatalog(directory) {
     if (typeof summary !== 'string' || !summary.trim()) {
       throw new Error(`技能目录 ${name} 缺少中文短说明。`);
     }
-    return { name, command: `/${name}`, summary: summary.trim() };
+    const invocation = entry.invocation;
+    if (invocation === undefined) {
+      throw new Error(`技能目录 ${name} 缺少 invocation；只能是 manual 或 auto。`);
+    }
+    if (!SKILL_INVOCATION_VALUES.has(invocation)) {
+      throw new Error(`技能目录 ${name} 的 invocation 无效：${JSON.stringify(invocation)}；只能是 manual 或 auto。`);
+    }
+    return { name, command: `/${name}`, summary: summary.trim(), invocation };
   });
   return skills;
 }
