@@ -34,6 +34,7 @@ node scripts/sync-antigravity-plugin.mjs --target /path/to/plugins/matt-panel
 插件默认将可写状态保存在 Antigravity 分配的 `${PLUGIN_DATA}` 目录，并加载 `${PLUGIN_ROOT}/app.html`。如需覆盖：
 
 - **`MATT_PANEL_DATA_DIR`**：覆盖持久化数据目录（存放 `prompt-templates.json`、`recent-workspaces.json`、`ui-preferences.json`）。若希望与 VS Code Copilot Canvas / 独立浏览器共享同一份自定义提示词模板与最近工作区，可将该变量指向仓库的 `.github/extensions/matt-local-panel/.data` 目录（**不要**指向 `.github/extensions/matt-local-panel` 本身，那会把状态文件写回安装目录）。
+- **`MATT_PANEL_SKILLS_DIR`**：显式覆盖本机技能安装状态的探测目录。面板只列举该目录下的目录名（不读取技能正文），用于列表中的「已装／未装」徽章。
 - **`MATT_PANEL_APP_HTML`**：开发期热加载开关，指向任意本地单文件 `app.html` 路径。关闭并重新打开面板标签页即可加载最新界面，无需重启 MCP 服务。
 
 可在系统环境变量中设置，或在本机已同步目录 `~/.gemini/config/plugins/matt-panel/mcp_config.json` 的 `mcpServers.matt.env` 中临时配置。

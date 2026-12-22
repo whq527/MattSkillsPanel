@@ -356,6 +356,7 @@ test('probes installed skills from directory names only and reports unreadable o
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(path.join(directory, 'to-tickets'));
   await mkdir(path.join(directory, 'find-skills'));
+  await writeFile(path.join(directory, 'ask-matt'), '同名普通文件不算已装');
 
   const names = ['to-tickets', 'ask-matt', 'implement'];
   assert.deepEqual(

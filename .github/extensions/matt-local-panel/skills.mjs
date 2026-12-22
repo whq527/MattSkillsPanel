@@ -90,7 +90,7 @@ export function resolveSkillProbeDirectory({
   return { directory: null, provenance: 'unknown' };
 }
 
-// 每次请求重新列举一次目录名；只比对传入的技能名，失败即未知（installed: null）。
+// 每次请求重新列举一次目录项，仅目录条目算已装；只比对传入的技能名，失败即未知（installed: null）。
 // 不读取任何正文，不落盘、不缓存，也不把目录里未登记的名字带进结果。
 export async function probeSkillEnvironment({
   env = process.env,
@@ -109,12 +109,12 @@ export async function probeSkillEnvironment({
 
   let entries;
   try {
-    entries = await readdir(directory);
+    entries = await readdir(directory, { withFileTypes: true });
   } catch {
     return { skillsDirectory: directory, provenance, installed: null };
   }
 
-  const present = new Set(entries);
+  const present = new Set(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name));
   const installed = {};
   for (const name of Array.isArray(names) ? names : []) {
     installed[name] = present.has(name);

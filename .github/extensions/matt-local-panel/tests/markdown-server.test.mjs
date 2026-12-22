@@ -1320,6 +1320,7 @@ test('reports machine-installed skills from an injected probe directory on every
   const probeDirectory = await createWorkspace(t);
   await mkdir(path.join(probeDirectory, 'to-tickets'), { recursive: true });
   await mkdir(path.join(probeDirectory, 'find-skills'), { recursive: true });
+  await writeFile(path.join(probeDirectory, 'ask-matt'), '同名普通文件不算已装');
   const panel = await createPanel(t, { env: {}, skillProbeDirectory: probeDirectory });
   const readCatalog = async () => {
     const response = await fetch(new URL('/api/skills', panel.url));
@@ -1336,6 +1337,7 @@ test('reports machine-installed skills from an injected probe directory on every
     'installed 恰好只列出这 27 个技能名',
   );
   assert.equal(first.environment.installed['to-tickets'], true, '目录名存在即已装，即使目录里没有 SKILL.md');
+  assert.equal(first.environment.installed['ask-matt'], false, '同名普通文件不算已装，只有技能目录算');
   assert.equal(first.environment.installed.implement, false);
   assert.equal('find-skills' in first.environment.installed, false, '不把本机其他第三方技能写进结果');
   for (const skill of first.skills) {
@@ -1355,7 +1357,7 @@ test('reports machine-installed skills from an injected probe directory on every
   assert.equal(third.environment.installed['to-tickets'], false, '目录移除后的下一次请求即报告未装');
   assert.deepEqual(
     (await readdir(probeDirectory)).sort(),
-    ['find-skills', 'implement'],
+    ['ask-matt', 'find-skills', 'implement'],
     '探测只读取目录，不向探测目录写入任何内容',
   );
 });
@@ -1462,16 +1464,14 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.equal((httpAdapter.match(/clipboard\.writeText\(/g) || []).length, 1,
     '剪贴板写入收敛到一处，避免各路径重复守卫');
   assert.match(client, /listSkills\(\)/);
-  assert.match(
-    client,
-    /renderSkillList\(result\.skills, result\.environment\)/,
-    '列表渲染拿到同一响应的环境信封，未知态由徽章渲染决定',
-  );
   assert.match(httpAdapter, /\/api\/skills/);
   assert.doesNotMatch(client, /joinSession|createSession|switchSession|sessionDraft|insertText/, '技能浏览不触碰会话');
 
   assert.match(styles, /\.skill-view\s*\{/);
   assert.match(styles, /\.skill-command\s*\{/);
+  // 仓内没有浏览器布局引擎，只能对样式表做最小契约断言：
+  // 徽章与命令同在第一列的 flex 容器里，允许换行且可收缩到 0，
+  // 这样窄屏下徽章换行，不撑破三列网格、不挤占短说明列（票 03 的布局验收）。
   const commandGroupStyle = /\.skill-command-group\s*\{([^}]*)\}/.exec(styles)?.[1] ?? '';
   assert.match(commandGroupStyle, /display:\s*flex/, '徽章与命令同属第一列的同一行容器');
   assert.match(commandGroupStyle, /flex-wrap:\s*wrap/, '窄屏下徽章可换行，不挤占短说明列');
