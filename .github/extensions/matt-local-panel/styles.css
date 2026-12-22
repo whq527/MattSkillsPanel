@@ -119,8 +119,9 @@ button {
 .directory-control {
   position: relative;
   display: inline-flex;
-  flex: 1 1 180px;
+  flex: 0 1 auto;
   min-width: 150px;
+  max-width: min(100%, 36rem);
 }
 .directory-actions-toggle {
   display: inline-flex;
@@ -938,11 +939,11 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 20px;
+  width: auto;
   min-width: 20px;
   min-height: 20px;
-  padding: 0;
-  border: 1px solid transparent;
+  padding: 0 8px;
+  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   color: var(--muted);
   background: transparent;
