@@ -363,12 +363,13 @@ test('changing the template-set version backs up the old config and resets overr
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 });
 
-test('a version-10 config with a mapToSpec override is backed up and reset to the new default', async (t) => {
+test('a version-10 config with an existing-template override is backed up and reset while mapToSpec gets its new default', async (t) => {
   const directory = await createDirectory(t);
   const template = listPromptTemplates().find(({ id }) => id === 'mapToSpec');
+  const existingTemplate = listPromptTemplates().find(({ id }) => id === 'complete');
   const oldConfig = {
     templateSetVersion: defaultPromptConfiguration.templateSetVersion - 1,
-    overrides: { mapToSpec: `${template.text}\n旧版本覆盖` },
+    overrides: { complete: `${existingTemplate.text}\n旧版本覆盖` },
   };
   await writeFile(path.join(directory, 'prompt-templates.json'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 
