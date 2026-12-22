@@ -1,8 +1,8 @@
 # 技能目录对齐安装副本：译文基线、两枚标记与刷新流程
 
-Status: ready-for-agent
-Label: ready-for-agent
-Updated: 2026-12-07 00:00:29
+Status: closed
+Label: enhancement
+Updated: 2026-12-22 13:24:38
 ## Problem Statement
 
 看板里那 27 篇 Matt 技能，与用户真正在用的安装副本之间已经漂了：有 13 篇英文快照落后于源，中文译文也跟着失去了参照——没人能回答「这篇译文对应的是哪一版英文」。同时，列表上既看不出哪些技能只能人喊、哪些模型可以自行触发，也看不出哪些在这台机器上根本没装；用户只能把整个看板当半信半疑的存档。更麻烦的是：即便今天把它们对齐一次，下次用户手动刷了安装副本，**没有任何人知道该按什么规矩重做一遍**——规则散在九张票的对话里，新会话接不上。
@@ -193,3 +193,29 @@ Updated: 2026-12-07 00:00:29
 - **绝对路径不得入库**：两份目录路径属环境事实，仓库里不出现其默认值（与 ADR 0007 同口径）。
 - **数字会漂，别当基线**：当前 16 主动 / 11 被动、生效目录 29 项之类，下次手动刷新就变；任何断言都不得锁定这些计数。
 - **提交时机**：本轮的票据与地图目录目前未被 git 跟踪；提交由用户决定。
+
+## Comments
+
+### agent — 2026-12-22T05:24:38.436Z
+
+### 验收核对与收口结论（正常完成）
+
+收口类型：正常完成。核对范围：spec.md 全文（正文及评论，无终止说明）与 issue 01–07；逐票 matt-issue_get 核实 7/7 均为 done，无未关闭子票。
+
+逐票证据：
+- 01 done：27 篇 zh 快照含 aligned-en-sha；tests/skills.test.mjs 的基线 SHA-256、标题层级序列与既有代码块断言通过；直接读文件复算 27 篇基线全部一致。
+- 02 done：只读逐篇比对当前安装副本与上游原仓库的 27 篇 SKILL.md，均与本仓库 en 快照原始字节一致（problems=[]）。
+- 03 done（266b238）：index.json 27 项键序 name/summary/invocation，值由 en frontmatter 派生且仅 manual/auto；加载器拒绝缺失/非法值；列表行四键，client.js 只列表行渲染主动/被动徽章并复用 status-chip；详情链路未改。相关 tests/skills.test.mjs、tests/skill-detail-render.test.mjs、tests/markdown-server.test.mjs 通过。
+- 04 done（415f364，评审修复 041d405）：列表响应为 {skills, environment}；显式 env/注入 > 仅 --plugin-ui 宿主默认 > unknown；仅 readdir 目录条目（withFileTypes/isDirectory），读不到为 installed:null，每次请求现算；未知态不渲染环境徽章；HTTP/MCP/宿主适配与构建产物均有测试。
+- 05 done（02687b4）：build-antigravity-plugin.mjs 复制清单前独立校验恰好 27 项、名称唯一且格式合法、summary 非空、invocation 值域；不复用运行时加载器；少项/重复名/空说明/非法 invocation 均构建失败，正常构建与逐字节拷贝测试通过。
+- 06 done（5c49aee）：ADR 0008 五段式含四条决策及带拒绝理由的备选；ADR 0005 仅修订要求的两句并加交叉引用，未动历史规格。
+- 07 done（2b43c17）：.github/skills/refresh-skill-catalog/SKILL.md 有 disable-model-invocation: true、双目录 argument-hint、七步流程、可写白名单、整篇重译、三硬两软与三档失败语义；AGENTS.md 有入口指针；文件未放在快照目录。
+
+交付与检查（于集成分支 integrate/skill-catalog-alignment，代码 HEAD eafffcb，工作区 clean）：
+- `npm run test:panel`：474 tests / 473 pass / 0 fail / 1 skip（既有 Windows ACL 权限用例）。
+- `npm run build:app`：通过；`npm run build:plugin`：通过（82 files，app.html 657.2 KiB；产物技能清单 27 项）。
+- 代码评审：Spec 轴 0 发现；Standards 轴 1 项硬违规（普通同名文件曾被误报已装）已在 041d405 用 withFileTypes/isDirectory 修复并补回归测试，另有测试解耦、README 环境变量说明及保留最小 CSS 布局契约等判断项已收敛。
+- `git worktree list` 仅主工作区；无临时工作树、无未决子票或阻塞遗留。未做真实浏览器像素级目视验收（规格 S3 要求由 fake DOM/CSS 契约测试覆盖）。
+
+结论：规格目标已达成，无剩余缺口，正常收口关闭。
+
