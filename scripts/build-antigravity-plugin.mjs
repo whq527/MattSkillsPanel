@@ -33,6 +33,9 @@ const ALLOWED_PLUGIN_MANIFEST_KEYS = new Set([
 const ALLOWED_LOGO_EXTENSIONS = new Set(['.svg', '.png', '.jpg', '.jpeg', '.webp']);
 const PLUGIN_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const EXPECTED_SKILL_COUNT = 27;
+const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SKILL_INVOCATION_VALUES = new Set(['manual', 'auto']);
 const STATIC_IMPORT_SPECIFIER_RE = /(?:^|[\s;])(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/gm;
 
 export const FORBIDDEN_PLUGIN_FILES = Object.freeze([
@@ -366,6 +369,62 @@ async function copyReadOnlySkillCatalog(sourceSkillDir, targetSkillDir) {
   }
 }
 
+// 发布链路不依赖运行时加载器：这里只按目录清单的字段契约独立校验，校验通过后仍按字节拷贝。
+async function assertValidSkillCatalogSource(sourceSkillDir) {
+  const catalogPath = path.join(sourceSkillDir, 'index.json');
+  let raw;
+  try {
+    raw = await fs.readFile(catalogPath, 'utf8');
+  } catch (error) {
+    throw new Error(`发布构建：技能目录清单 ${catalogPath} 读取失败：${error.message}`, { cause: error });
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`发布构建：技能目录清单 ${catalogPath} 不是有效 JSON：${error.message}`, { cause: error });
+  }
+  if (!isPlainRecord(parsed) || !Array.isArray(parsed.skills)) {
+    throw new Error(`发布构建：技能目录清单 ${catalogPath} 格式无效：缺少 skills 数组。`);
+  }
+
+  const skills = parsed.skills;
+  if (skills.length !== EXPECTED_SKILL_COUNT) {
+    throw new Error(
+      `发布构建：技能目录清单必须恰好包含 ${EXPECTED_SKILL_COUNT} 项技能，实际为 ${skills.length} 项（${catalogPath}）。`,
+    );
+  }
+
+  const seen = new Set();
+  skills.forEach((entry, index) => {
+    const label = `第 ${index + 1} 项`;
+    if (!isPlainRecord(entry)) {
+      throw new Error(`发布构建：技能目录清单${label}不是对象（${catalogPath}）。`);
+    }
+    const name = entry.name;
+    if (typeof name !== 'string' || !SKILL_NAME_PATTERN.test(name)) {
+      throw new Error(
+        `发布构建：技能目录清单${label}的名称无效：${JSON.stringify(name)}；`
+        + `名称须符合 ${SKILL_NAME_PATTERN}（${catalogPath}）。`,
+      );
+    }
+    if (seen.has(name)) {
+      throw new Error(`发布构建：技能目录清单存在重复技能名：${name}（${label}，${catalogPath}）。`);
+    }
+    seen.add(name);
+    if (typeof entry.summary !== 'string' || !entry.summary.trim()) {
+      throw new Error(`发布构建：技能目录清单中技能 ${name} 的 summary 必须是非空字符串（${catalogPath}）。`);
+    }
+    if (!SKILL_INVOCATION_VALUES.has(entry.invocation)) {
+      const value = JSON.stringify(entry.invocation) ?? 'undefined';
+      throw new Error(
+        `发布构建：技能目录清单中技能 ${name} 的 invocation 无效：${value}；只能是 manual 或 auto（${catalogPath}）。`,
+      );
+    }
+  });
+}
+
 export async function buildAntigravityPlugin({
   extensionSourceDir = EXTENSION_SOURCE_DIR,
   pluginSourceDir = DEFAULT_PLUGIN_SOURCE_DIR,
@@ -378,6 +437,8 @@ export async function buildAntigravityPlugin({
     ancestorProtected: [REPO_ROOT],
     treeProtected: [resolvedExtensionSource, resolvedPluginSource],
   });
+  const resolvedSkillCatalogDir = path.join(resolvedExtensionSource, 'skills');
+  await assertValidSkillCatalogSource(resolvedSkillCatalogDir);
 
   await fs.mkdir(path.dirname(resolvedOut), { recursive: true });
   const stagingDir = path.join(
@@ -420,7 +481,7 @@ export async function buildAntigravityPlugin({
       path.join(serverDir, 'prompt-templates.defaults.json'),
     );
     await copyReadOnlySkillCatalog(
-      path.join(resolvedExtensionSource, 'skills'),
+      resolvedSkillCatalogDir,
       path.join(serverDir, 'skills'),
     );
 
