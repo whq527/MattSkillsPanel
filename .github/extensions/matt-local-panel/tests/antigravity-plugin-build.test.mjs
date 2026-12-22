@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -20,6 +20,7 @@ import { DATA_DIRECTORY_ENV_VAR } from '../data-directory.mjs';
 import { APP_HTML_ENV_VAR, APP_RESOURCE_MIME_TYPE, APP_RESOURCE_URI } from '../mcp-apps.mjs';
 import { PROMPT_CONFIGURATION_FILENAME } from '../prompt-templates.mjs';
 import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
+import { SKILLS_DIRECTORY_ENV_VAR } from '../skills.mjs';
 import { UI_PREFERENCES_FILENAME } from '../ui-preferences.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -191,6 +192,112 @@ test('buildAntigravityPlugin outputs a clean, valid, self-contained plugin bundl
   assert.equal(await exists(path.join(outDir, 'server', 'skills', 'en', 'implement.md')), true);
 });
 
+async function createTempExtensionSource(t) {
+  const tempRoot = await createTempDir(t, 'matt-plugin-catalog-');
+  const extensionSourceDir = path.join(tempRoot, 'extension');
+  await cp(EXTENSION_SOURCE_DIR, extensionSourceDir, { recursive: true });
+  // esbuild resolves the MCP App dependency from the importer's ancestors; expose the repo's node_modules.
+  await symlink(
+    path.join(REPO_ROOT, 'node_modules'),
+    path.join(tempRoot, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  return {
+    extensionSourceDir,
+    catalogPath: path.join(extensionSourceDir, 'skills', 'index.json'),
+    outDir: path.join(tempRoot, 'built-plugin'),
+  };
+}
+
+test('buildAntigravityPlugin rejects malformed skill catalogs with readable errors', async (t) => {
+  const badCatalogs = [
+    {
+      label: '少一项',
+      mutate(catalog) {
+        catalog.skills.pop();
+      },
+      expectedError: /技能目录清单必须恰好包含 27 项技能，实际为 26 项/,
+    },
+    {
+      label: '名称重复',
+      mutate(catalog) {
+        catalog.skills[1].name = catalog.skills[0].name;
+      },
+      expectedError: /重复技能名：ask-matt/,
+    },
+    {
+      label: '名称格式无效',
+      mutate(catalog) {
+        catalog.skills[0].name = 'Ask Matt';
+      },
+      expectedError: /第 1 项的名称无效："Ask Matt"/,
+    },
+    {
+      label: '短说明为空',
+      mutate(catalog) {
+        catalog.skills.find((skill) => skill.name === 'to-tickets').summary = '   ';
+      },
+      expectedError: /技能 to-tickets 的 summary 必须是非空字符串/,
+    },
+    {
+      label: 'invocation 值域外',
+      mutate(catalog) {
+        catalog.skills.find((skill) => skill.name === 'research').invocation = 'active';
+      },
+      expectedError: /技能 research 的 invocation 无效："active"；只能是 manual 或 auto/,
+    },
+  ];
+
+  for (const badCatalog of badCatalogs) {
+    await t.test(badCatalog.label, async (t) => {
+      const fixture = await createTempExtensionSource(t);
+      const catalog = JSON.parse(await readFile(fixture.catalogPath, 'utf8'));
+      badCatalog.mutate(catalog);
+      await writeFile(fixture.catalogPath, `${JSON.stringify(catalog, null, 2)}\n`, 'utf8');
+
+      await assert.rejects(
+        () => buildAntigravityPlugin({
+          extensionSourceDir: fixture.extensionSourceDir,
+          outDir: fixture.outDir,
+        }),
+        badCatalog.expectedError,
+      );
+    });
+  }
+});
+
+test('buildAntigravityPlugin succeeds with a valid skill catalog and copies the catalog and snapshots byte-for-byte', async (t) => {
+  const fixture = await createTempExtensionSource(t);
+  const rawCatalog = await readFile(fixture.catalogPath, 'utf8');
+  // Use a valid but differently formatted catalog so a re-serializing build could not pass the byte check.
+  const reformattedCatalog = `${rawCatalog.replace(/\r?\n/g, '\n').replace(/\n/g, '\r\n').trimEnd()}\r\n\r\n`;
+  await writeFile(fixture.catalogPath, reformattedCatalog, 'utf8');
+
+  const built = await buildAntigravityPlugin({
+    extensionSourceDir: fixture.extensionSourceDir,
+    outDir: fixture.outDir,
+    minify: false,
+  });
+  assert.equal(built.outDir, fixture.outDir);
+
+  const builtSkillsDir = path.join(fixture.outDir, 'server', 'skills');
+  const sourceIndexBytes = await readFile(fixture.catalogPath);
+  const builtIndexBytes = await readFile(path.join(builtSkillsDir, 'index.json'));
+  assert.equal(
+    builtIndexBytes.equals(sourceIndexBytes),
+    true,
+    '构建后的 skill 清单必须与源清单逐字节一致，不得重新序列化',
+  );
+
+  for (const lang of ['zh', 'en']) {
+    for (const name of ['implement', 'to-tickets']) {
+      const sourceBytes = await readFile(path.join(fixture.extensionSourceDir, 'skills', lang, `${name}.md`));
+      const builtBytes = await readFile(path.join(builtSkillsDir, lang, `${name}.md`));
+      assert.equal(builtBytes.equals(sourceBytes), true, `${lang}/${name}.md 必须按字节拷贝`);
+    }
+  }
+});
+
 test('built plugin starts standalone outside the repository and passes MCP initialize, tools/list, resources/read, and data isolation', async (t) => {
   const tempRoot = await createTempDir(t, 'matt-plugin-standalone-');
   const pluginDir = path.join(tempRoot, 'matt-panel');
@@ -212,7 +319,12 @@ test('built plugin starts standalone outside the repository and passes MCP initi
     command: process.execPath,
     args: expandedArgs,
     cwd: emptyCwd,
-    env: { ...process.env, [DATA_DIRECTORY_ENV_VAR]: '', [APP_HTML_ENV_VAR]: '' },
+    env: {
+      ...process.env,
+      [DATA_DIRECTORY_ENV_VAR]: '',
+      [APP_HTML_ENV_VAR]: '',
+      [SKILLS_DIRECTORY_ENV_VAR]: '',
+    },
     requests: [
       {
         jsonrpc: '2.0',
@@ -278,6 +390,24 @@ test('built plugin starts standalone outside the repository and passes MCP initi
 
   assert.equal(skillsRes.result.isError, false);
   assert.ok(skillsRes.result.structuredContent.skills.length > 0);
+  const builtSkills = skillsRes.result.structuredContent;
+  assert.equal(
+    builtSkills.environment.provenance,
+    'host-default',
+    '以 --plugin-ui 启动的构建产物采用宿主默认探测目录',
+  );
+  assert.equal(
+    path.resolve(builtSkills.environment.skillsDirectory),
+    path.join(os.homedir(), '.gemini', 'config', 'skills'),
+    '宿主默认目录是用户主目录下的 .gemini/config/skills',
+  );
+  if (builtSkills.environment.installed !== null) {
+    const bundledNames = new Set(builtSkills.skills.map((skill) => skill.name));
+    assert.equal(Object.keys(builtSkills.environment.installed).length, bundledNames.size);
+    for (const name of Object.keys(builtSkills.environment.installed)) {
+      assert.ok(bundledNames.has(name), `installed 只含面板的 27 个技能名：${name}`);
+    }
+  }
 
   assert.equal(templatesRes.result.isError, false);
   assert.ok(templatesRes.result.structuredContent.items.length > 0);

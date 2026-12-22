@@ -1,14 +1,20 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 
 export const SKILL_CATALOG_FILENAME = 'skills/index.json';
 // 双语正文与目录分开存放：目录只给列表用的短说明，正文按语言各存一份原文快照。
 export const SKILL_LANGUAGES = Object.freeze(['zh', 'en']);
 export const SKILL_LANGUAGE_LABELS = Object.freeze({ zh: '中文', en: '英文原文' });
+export const SKILLS_DIRECTORY_ENV_VAR = 'MATT_PANEL_SKILLS_DIR';
 const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SKILL_INVOCATION_VALUES = new Set(['manual', 'auto']);
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+const HOST_DEFAULT_SKILLS_SEGMENTS = Object.freeze(['.gemini', 'config', 'skills']);
 
-// 技能目录只描述随扩展发布的 Matt Pocock 技能集，不读取用户级技能目录。
+// 技能目录只描述随扩展发布的 Matt Pocock 技能集：不读取用户级技能目录的正文，
+// 仅在请求时读取目录名清单，以回答「本机是否安装」（ADR 0005 的收窄口径，见 ADR 0007）。
 export async function loadSkillCatalog(directory) {
   const filePath = path.join(directory, SKILL_CATALOG_FILENAME);
   let contents;
@@ -41,9 +47,79 @@ export async function loadSkillCatalog(directory) {
     if (typeof summary !== 'string' || !summary.trim()) {
       throw new Error(`技能目录 ${name} 缺少中文短说明。`);
     }
-    return { name, command: `/${name}`, summary: summary.trim() };
+    const invocation = entry.invocation;
+    if (invocation === undefined) {
+      throw new Error(`技能目录 ${name} 缺少 invocation；只能是 manual 或 auto。`);
+    }
+    if (!SKILL_INVOCATION_VALUES.has(invocation)) {
+      throw new Error(`技能目录 ${name} 的 invocation 无效：${JSON.stringify(invocation)}；只能是 manual 或 auto。`);
+    }
+    return { name, command: `/${name}`, summary: summary.trim(), invocation };
   });
   return skills;
+}
+
+function normalizeExplicitProbeDirectory(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new TypeError('skillProbeDirectory 必须是非空路径字符串。');
+  }
+  return value.trim();
+}
+
+// 探测目录三级解析，不猜：显式（环境变量 > 调用方注入）→ 仅插件宿主的默认目录 → 未知。
+export function resolveSkillProbeDirectory({
+  env = process.env,
+  explicitDirectory,
+  pluginHost = false,
+  homeDirectory = os.homedir(),
+} = {}) {
+  const rawEnv = env && typeof env === 'object' ? env[SKILLS_DIRECTORY_ENV_VAR] : undefined;
+  const envDirectory = typeof rawEnv === 'string' && rawEnv.trim() ? rawEnv.trim() : null;
+  if (envDirectory) return { directory: path.resolve(envDirectory), provenance: 'explicit' };
+
+  const explicit = normalizeExplicitProbeDirectory(explicitDirectory);
+  if (explicit) return { directory: path.resolve(explicit), provenance: 'explicit' };
+
+  if (pluginHost) {
+    return {
+      directory: path.resolve(homeDirectory, ...HOST_DEFAULT_SKILLS_SEGMENTS),
+      provenance: 'host-default',
+    };
+  }
+  return { directory: null, provenance: 'unknown' };
+}
+
+// 每次请求重新列举一次目录项，仅目录条目算已装；只比对传入的技能名，失败即未知（installed: null）。
+// 不读取任何正文，不落盘、不缓存，也不把目录里未登记的名字带进结果。
+export async function probeSkillEnvironment({
+  env = process.env,
+  explicitDirectory,
+  pluginHost = false,
+  homeDirectory = os.homedir(),
+  names = [],
+} = {}) {
+  const { directory, provenance } = resolveSkillProbeDirectory({
+    env,
+    explicitDirectory,
+    pluginHost,
+    homeDirectory,
+  });
+  if (!directory) return { skillsDirectory: null, provenance, installed: null };
+
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch {
+    return { skillsDirectory: directory, provenance, installed: null };
+  }
+
+  const present = new Set(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name));
+  const installed = {};
+  for (const name of Array.isArray(names) ? names : []) {
+    installed[name] = present.has(name);
+  }
+  return { skillsDirectory: directory, provenance, installed };
 }
 
 export function isSkillLanguage(value) {

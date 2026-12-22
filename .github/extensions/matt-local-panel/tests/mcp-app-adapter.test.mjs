@@ -680,6 +680,8 @@ test('MCP App adapter covers full-parity search, handoff, prompt templates, skil
   const plainCwd = await createTempDir(t, 'matt-full-cwd-');
   const dataDir = await createTempDir(t, 'matt-full-data-');
   const openedDirs = [];
+  const skillProbeDirectory = await createTempDir(t, 'matt-full-skill-probe-');
+  await mkdir(path.join(skillProbeDirectory, 'to-tickets'), { recursive: true });
 
   let currentTime = 50_000;
   const session = createMcpSession({
@@ -692,6 +694,7 @@ test('MCP App adapter covers full-parity search, handoff, prompt templates, skil
       idleInstanceTtlMs: 5_000,
       idleSweepIntervalMs: 0,
       now: () => currentTime,
+      skillProbeDirectory,
     },
   });
   t.after(() => session.dispose());
@@ -748,6 +751,22 @@ test('MCP App adapter covers full-parity search, handoff, prompt templates, skil
   // 4) Skills catalog & bilingual detail (zh & en).
   const skills = await host.transport.listSkills();
   assert.ok(skills.skills.length > 0);
+  assert.equal(skills.environment.provenance, 'explicit', 'MCP App 适配器原样透传环境信封');
+  assert.equal(
+    path.resolve(skills.environment.skillsDirectory),
+    path.resolve(skillProbeDirectory),
+    'MCP App 适配器透传已解析的探测目录',
+  );
+  assert.equal(skills.environment.installed['to-tickets'], true);
+  assert.equal(skills.environment.installed.implement, false);
+  assert.equal('find-skills' in skills.environment.installed, false, '不把本机其他第三方技能写进结果');
+  for (const skill of skills.skills) {
+    assert.deepEqual(
+      Object.keys(skill).sort(),
+      ['command', 'invocation', 'name', 'summary'],
+      `${skill.name} 行内仍只有四个键`,
+    );
+  }
   const skillName = skills.skills[0].name;
   const zhDetail = await host.transport.getSkillDetail(skillName, 'zh');
   const enDetail = await host.transport.getSkillDetail(skillName, 'en');

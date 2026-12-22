@@ -64,6 +64,7 @@ const VALUE_FLAG_SPECS = new Map([
 export function parseMcpServerArgs(argv = []) {
   const options = {
     enableUi: false,
+    pluginUi: false,
     dataDirectory: undefined,
     appHtmlPath: undefined,
     root: undefined,
@@ -73,6 +74,7 @@ export function parseMcpServerArgs(argv = []) {
     const arg = argv[index];
     if (arg === '--ui' || arg === '--plugin-ui') {
       options.enableUi = true;
+      if (arg === '--plugin-ui') options.pluginUi = true;
       continue;
     }
 
@@ -208,6 +210,7 @@ export async function dispatchMessage(message, tools, options = {}) {
 export function createMcpSession({
   root = process.cwd(),
   enableUi = false,
+  pluginUi = false,
   dataDirectory,
   appHtmlPath,
   defaultHtmlPath,
@@ -227,6 +230,7 @@ export function createMcpSession({
     if (!ownedPanelServicePromise) {
       ownedPanelServicePromise = createPanelService({
         sessionWorkingDirectory: root,
+        pluginUi,
         ...(dataDirectory !== undefined ? { dataDirectory } : {}),
         env,
         ...panelServiceOptions,
@@ -297,6 +301,7 @@ export async function startStdioServer({
   errorOutput = process.stderr,
   root = process.cwd(),
   enableUi = false,
+  pluginUi = false,
   dataDirectory,
   appHtmlPath,
   defaultHtmlPath,
@@ -308,6 +313,7 @@ export async function startStdioServer({
   const session = createMcpSession({
     root,
     enableUi,
+    pluginUi,
     dataDirectory,
     appHtmlPath,
     defaultHtmlPath,

@@ -683,7 +683,7 @@ export function createPanelMcpTools({ getPanelService }) {
     {
       name: 'panel_list_skills',
       title: '读取内置技能目录索引',
-      description: '仅应用内部调用：读取随插件提供的只读 Matt 技能目录索引（不读取或修改用户全局技能目录）。',
+      description: '仅应用内部调用：读取随插件提供的只读 Matt 技能目录索引，并在请求时列举本机技能目录的目录名以回答「本机是否安装」（不读取其正文，不修改用户目录）。',
       parameters: {
         type: 'object',
         additionalProperties: false,

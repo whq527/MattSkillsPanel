@@ -10,6 +10,7 @@ import { createPanelServer } from '../server.mjs';
 import { DATA_DIRECTORY_ENV_VAR } from '../data-directory.mjs';
 import { PROMPT_CONFIGURATION_FILENAME, PROMPT_DEFAULTS_FILENAME } from '../prompt-templates.mjs';
 import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
+import { SKILLS_DIRECTORY_ENV_VAR } from '../skills.mjs';
 import { UI_PREFERENCES_FILENAME } from '../ui-preferences.mjs';
 
 const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
@@ -613,6 +614,7 @@ test('two concurrent view instances stay completely isolated across select, refr
 test('CLI arg parser and stdio server support plugin UI mode cleanly', async (t) => {
   assert.deepEqual(parseMcpServerArgs([]), {
     enableUi: false,
+    pluginUi: false,
     dataDirectory: undefined,
     appHtmlPath: undefined,
     root: undefined,
@@ -621,11 +623,19 @@ test('CLI arg parser and stdio server support plugin UI mode cleanly', async (t)
     parseMcpServerArgs(['--ui', '--data-dir=C:\\tmp\\data', '--app-html', 'C:\\tmp\\app.html', '--root=C:\\tmp\\ws']),
     {
       enableUi: true,
+      pluginUi: false,
       dataDirectory: 'C:\\tmp\\data',
       appHtmlPath: 'C:\\tmp\\app.html',
       root: 'C:\\tmp\\ws',
     },
   );
+  assert.deepEqual(parseMcpServerArgs(['--plugin-ui']), {
+    enableUi: true,
+    pluginUi: true,
+    dataDirectory: undefined,
+    appHtmlPath: undefined,
+    root: undefined,
+  }, '--plugin-ui 必须与普通 --ui 可区分，才能只对插件入口猜宿主默认目录');
   assert.throws(() => parseMcpServerArgs(['--data-dir=   ']), /--data-dir=/);
   assert.throws(() => parseMcpServerArgs(['--unknown-flag']), /未知参数/);
 
@@ -663,12 +673,59 @@ test('CLI arg parser and stdio server support plugin UI mode cleanly', async (t)
   assert.equal(stderr, '');
 });
 
+test('only plugin UI sessions fall back to the host-default skill directory; plain --ui stays unknown', async (t) => {
+  const root = await createScratchWorkspace(t, 'skill-host-probe');
+  const dataDir = await createTempDir(t, 'matt-skill-host-data-');
+  let rpcId = 1;
+  const listSkills = async (sessionOptions) => {
+    const session = createMcpSession({ root, dataDirectory: dataDir, env: {}, ...sessionOptions });
+    t.after(() => session.dispose());
+    const response = await session.dispatchMessage({
+      jsonrpc: '2.0',
+      id: rpcId++,
+      method: 'tools/call',
+      params: { name: 'panel_list_skills', arguments: {} },
+    });
+    assert.equal(response.result.isError, false);
+    return response.result.structuredContent;
+  };
+
+  const plainUi = await listSkills({ enableUi: true });
+  assert.deepEqual(
+    plainUi.environment,
+    { skillsDirectory: null, provenance: 'unknown', installed: null },
+    '普通 --ui 宿主不猜技能目录',
+  );
+  assert.equal(plainUi.skills.length, 27, '未知环境不影响技能行照常返回');
+
+  const pluginUi = await listSkills({ enableUi: true, pluginUi: true });
+  assert.equal(pluginUi.environment.provenance, 'host-default');
+  assert.equal(
+    path.resolve(pluginUi.environment.skillsDirectory),
+    path.join(os.homedir(), '.gemini', 'config', 'skills'),
+    '只有插件入口采用宿主默认目录',
+  );
+  assert.equal(pluginUi.skills.length, 27);
+
+  const overrideDirectory = await createTempDir(t, 'matt-skill-host-explicit-');
+  const overridden = await listSkills({
+    enableUi: true,
+    pluginUi: true,
+    env: { [SKILLS_DIRECTORY_ENV_VAR]: overrideDirectory },
+  });
+  assert.equal(overridden.environment.provenance, 'explicit', '显式环境变量压过宿主默认目录');
+  assert.equal(path.resolve(overridden.environment.skillsDirectory), path.resolve(overrideDirectory));
+  assert.equal(overridden.environment.installed.implement, false);
+});
+
 test('app-only MCP tools match HTTP API semantics across search, handoff, prompt templates, skills, recent workspaces, and open workspace', async (t) => {
   const wsA = await createTempDir(t, 'matt-parity-a-');
   const wsB = await createTempDir(t, 'matt-parity-b-');
   const plainCwd = await createTempDir(t, 'matt-parity-cwd-');
   const mcpDataDir = await createTempDir(t, 'matt-parity-mcp-data-');
   const httpDataDir = await createTempDir(t, 'matt-parity-http-data-');
+  const skillProbeDirectory = await createTempDir(t, 'matt-parity-skill-probe-');
+  await mkdir(path.join(skillProbeDirectory, 'to-tickets'), { recursive: true });
 
   await mkdir(path.join(wsA, '.scratch', 'alpha', 'issues'), { recursive: true });
   await writeFile(
@@ -714,6 +771,7 @@ test('app-only MCP tools match HTTP API semantics across search, handoff, prompt
     env: {},
     panelServiceOptions: {
       openDirectory: async (dir) => { mcpOpenedDirs.push(dir); },
+      skillProbeDirectory,
     },
   });
   t.after(() => session.dispose());
@@ -722,6 +780,7 @@ test('app-only MCP tools match HTTP API semantics across search, handoff, prompt
     sessionWorkingDirectory: plainCwd,
     dataDirectory: httpDataDir,
     env: {},
+    skillProbeDirectory,
     openDirectory: async (dir) => { httpOpenedDirs.push(dir); },
   });
   t.after(() => httpServer.close());
@@ -870,6 +929,26 @@ test('app-only MCP tools match HTTP API semantics across search, handoff, prompt
   assert.equal(mcpSkills.isError, false);
   assert.deepEqual(mcpSkills.structuredContent, httpSkills.body);
   assert.ok(mcpSkills.structuredContent.skills.length > 0);
+  assert.equal(mcpSkills.structuredContent.environment.provenance, 'explicit');
+  assert.equal(
+    path.resolve(mcpSkills.structuredContent.environment.skillsDirectory),
+    path.resolve(skillProbeDirectory),
+    'MCP 与 HTTP 返回同一个已解析的探测目录',
+  );
+  assert.equal(mcpSkills.structuredContent.environment.installed['to-tickets'], true);
+  assert.equal(mcpSkills.structuredContent.environment.installed.implement, false);
+  assert.equal(
+    'find-skills' in mcpSkills.structuredContent.environment.installed,
+    false,
+    '不把本机其他第三方技能写进结果',
+  );
+  for (const skill of mcpSkills.structuredContent.skills) {
+    assert.deepEqual(
+      Object.keys(skill).sort(),
+      ['command', 'invocation', 'name', 'summary'],
+      `${skill.name} 行内仍只有四个键`,
+    );
+  }
 
   const sampleSkillName = mcpSkills.structuredContent.skills[0].name;
   for (const lang of ['zh', 'en']) {
@@ -1107,4 +1186,3 @@ test('app-only clipboard, file URI resolution, and UI preferences tools enforce 
     cardLabelFontSize: 12,
   });
 });
-

@@ -9,6 +9,7 @@ import { deriveCardFilterView } from '../card-filter.mjs';
 import { parseMattMarkdown } from '../markdown.mjs';
 import { buildCopyPrompt } from '../prompts.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
+import { SKILLS_DIRECTORY_ENV_VAR } from '../skills.mjs';
 
 const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
 const defaultPromptConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
@@ -1293,19 +1294,94 @@ const MATT_SKILL_NAMES = [
 ];
 
 test('serves the bundled Matt skill catalog without a selected workspace', async (t) => {
-  const panel = await createPanel(t);
+  const panel = await createPanel(t, { env: {} });
   const response = await fetch(new URL('/api/skills', panel.url));
   assert.equal(response.status, 200);
   const body = await response.json();
 
+  assert.deepEqual(Object.keys(body).sort(), ['environment', 'skills'], '列表响应是 skills 加 environment 的信封');
   assert.deepEqual(body.skills.map((skill) => skill.name).sort(), [...MATT_SKILL_NAMES].sort());
   for (const skill of body.skills) {
-    assert.deepEqual(Object.keys(skill).sort(), ['command', 'name', 'summary'], skill.name);
+    assert.deepEqual(Object.keys(skill).sort(), ['command', 'invocation', 'name', 'summary'], skill.name);
     assert.equal(skill.command, `/${skill.name}`);
+    assert.ok(['manual', 'auto'].includes(skill.invocation), `${skill.name} declares a valid invocation`);
     assert.match(skill.summary, /[\u4e00-\u9fff]/, `${skill.name} carries a Chinese summary`);
     assert.ok(skill.summary.length <= 60, `${skill.name} has a short summary`);
   }
   assert.ok(!body.skills.some((skill) => skill.name === 'find-skills'), 'user-installed skills stay out');
+  assert.deepEqual(
+    body.environment,
+    { skillsDirectory: null, provenance: 'unknown', installed: null },
+    '未配置探测目录且宿主不是插件入口时，环境事实整体未知',
+  );
+});
+
+test('reports machine-installed skills from an injected probe directory on every request', async (t) => {
+  const probeDirectory = await createWorkspace(t);
+  await mkdir(path.join(probeDirectory, 'to-tickets'), { recursive: true });
+  await mkdir(path.join(probeDirectory, 'find-skills'), { recursive: true });
+  await writeFile(path.join(probeDirectory, 'ask-matt'), '同名普通文件不算已装');
+  const panel = await createPanel(t, { env: {}, skillProbeDirectory: probeDirectory });
+  const readCatalog = async () => {
+    const response = await fetch(new URL('/api/skills', panel.url));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+
+  const first = await readCatalog();
+  assert.equal(first.environment.provenance, 'explicit');
+  assert.equal(path.resolve(first.environment.skillsDirectory), path.resolve(probeDirectory));
+  assert.deepEqual(
+    Object.keys(first.environment.installed).sort(),
+    [...MATT_SKILL_NAMES].sort(),
+    'installed 恰好只列出这 27 个技能名',
+  );
+  assert.equal(first.environment.installed['to-tickets'], true, '目录名存在即已装，即使目录里没有 SKILL.md');
+  assert.equal(first.environment.installed['ask-matt'], false, '同名普通文件不算已装，只有技能目录算');
+  assert.equal(first.environment.installed.implement, false);
+  assert.equal('find-skills' in first.environment.installed, false, '不把本机其他第三方技能写进结果');
+  for (const skill of first.skills) {
+    assert.deepEqual(
+      Object.keys(skill).sort(),
+      ['command', 'invocation', 'name', 'summary'],
+      `${skill.name} 行内不加任何环境字段`,
+    );
+  }
+
+  await mkdir(path.join(probeDirectory, 'implement'), { recursive: true });
+  const second = await readCatalog();
+  assert.equal(second.environment.installed.implement, true, '下一次请求重新列举目录，不沿用上一次结果');
+
+  await rm(path.join(probeDirectory, 'to-tickets'), { recursive: true, force: true });
+  const third = await readCatalog();
+  assert.equal(third.environment.installed['to-tickets'], false, '目录移除后的下一次请求即报告未装');
+  assert.deepEqual(
+    (await readdir(probeDirectory)).sort(),
+    ['ask-matt', 'find-skills', 'implement'],
+    '探测只读取目录，不向探测目录写入任何内容',
+  );
+});
+
+test('reports an unreadable MATT_PANEL_SKILLS_DIR probe path as unknown while still serving the catalog', async (t) => {
+  const probeParent = await createWorkspace(t);
+  const missingDirectory = path.join(probeParent, 'missing-skills');
+  const panel = await createPanel(t, {
+    env: { [SKILLS_DIRECTORY_ENV_VAR]: missingDirectory },
+  });
+  const response = await fetch(new URL('/api/skills', panel.url));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.skills.length, 27);
+  assert.equal(body.environment.provenance, 'explicit');
+  assert.equal(path.resolve(body.environment.skillsDirectory), path.resolve(missingDirectory));
+  assert.equal(body.environment.installed, null, '读不到目录是未知，不是 27 条全未装');
+  for (const skill of body.skills) {
+    assert.deepEqual(
+      Object.keys(skill).sort(),
+      ['command', 'invocation', 'name', 'summary'],
+      `${skill.name} 的行对象不受环境读取失败影响`,
+    );
+  }
 });
 
 test('the skills entry sits at the end of the refresh toolbar row and copies only slash commands', async (t) => {
@@ -1381,7 +1457,7 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.ok(copyStart > 0, 'client 提供复制技能命令的实现');
   const copyBlock = client.slice(copyStart, client.indexOf('\nasync function', copyStart + 10));
   assert.match(copyBlock, /writeClipboard\(skill\.command\)/);
-  assert.doesNotMatch(copyBlock, /summary|detail|markdown/);
+  assert.doesNotMatch(copyBlock, /summary|detail|markdown|invocation/);
   const writeStart = client.indexOf('async function writeClipboard');
   const writeBlock = client.slice(writeStart, client.indexOf('\nasync function', writeStart + 10));
   assert.match(writeBlock, /host\.writeClipboard\(text\)/, '只允许写入传入文本');
@@ -1393,6 +1469,13 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
 
   assert.match(styles, /\.skill-view\s*\{/);
   assert.match(styles, /\.skill-command\s*\{/);
+  // 仓内没有浏览器布局引擎，只能对样式表做最小契约断言：
+  // 徽章与命令同在第一列的 flex 容器里，允许换行且可收缩到 0，
+  // 这样窄屏下徽章换行，不撑破三列网格、不挤占短说明列（票 03 的布局验收）。
+  const commandGroupStyle = /\.skill-command-group\s*\{([^}]*)\}/.exec(styles)?.[1] ?? '';
+  assert.match(commandGroupStyle, /display:\s*flex/, '徽章与命令同属第一列的同一行容器');
+  assert.match(commandGroupStyle, /flex-wrap:\s*wrap/, '窄屏下徽章可换行，不挤占短说明列');
+  assert.match(commandGroupStyle, /min-width:\s*0/, '命令列可收缩，不撑破三列网格');
   assert.match(styles, /\.skill-load\s*\{/);
 });
 

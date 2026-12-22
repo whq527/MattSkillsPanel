@@ -1,10 +1,10 @@
 # 07: 刷新 skill：一页流程文档与项目指令指针
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: done
+Label: enhancement
 Blocked by: 01, 03
-Updated: 2026-12-06 23:59:50
+Updated: 2026-12-22 12:10:22
 ## What to build
 
 新会话读一页文档、拿用户给的两个目录，就能把「覆盖英文 → 整篇重译 → 写基线 → 跑测试 → 出报告」跑完，不必先去读九张票的对话推规则。
@@ -20,3 +20,10 @@ Updated: 2026-12-06 23:59:50
 - [ ] 验收三硬（代码块逐字、标题层级序列、基线等于英文指纹）两软（术语、行文）与失败三档（停手=输入不可信 / 不提交=输出不合格 / 可继续=只进报告）写清
 - [ ] 目录路径不写默认值、不扫候选位置、不落盘、跨会话不记忆
 - [ ] 文档不能放进快照目录（构建见到工作流定义文件会抛错），并在文档里点名这个约束
+
+## Comments
+
+### agent — 2026-12-22T04:10:22.650Z
+
+已完成并提交 2b43c17。新增项目级人工刷新 skill（.github/skills/refresh-skill-catalog/SKILL.md），带 disable-model-invocation、两目录 argument-hint、七步流程、可写白名单、整篇重译、三硬两软与三档失败语义；AGENTS.md 加一行指令入口指针并说明仅人显式调用。已人工核对正文与 diff。
+

@@ -930,12 +930,37 @@ function updatePromptEditorButtons() {
   }
 }
 
-function renderSkillList(skills) {
+function skillInvocationBadge(invocation) {
+  const display = {
+    manual: { text: '主动', tone: 'tone-active' },
+    auto: { text: '被动', tone: 'tone-neutral' },
+  }[invocation];
+  return makeElement('span', `status-chip ${display.tone}`, display.text);
+}
+
+function skillInstalledBadge(installed) {
+  return makeElement(
+    'span',
+    `status-chip ${installed ? 'tone-complete' : 'tone-neutral'}`,
+    installed ? '已装' : '未装',
+  );
+}
+
+function renderSkillList(skills, environment) {
   skillList.replaceChildren();
+  const installed = environment && environment.installed !== null && environment.installed !== undefined
+    ? environment.installed
+    : null;
   for (const skill of skills) {
     const item = makeElement('li', 'skill-row');
-    item.append(
+    const commandGroup = makeElement('span', 'skill-command-group');
+    commandGroup.append(
       makeElement('span', 'skill-command', skill.command),
+      skillInvocationBadge(skill.invocation),
+    );
+    if (installed) commandGroup.append(skillInstalledBadge(Boolean(installed[skill.name])));
+    item.append(
+      commandGroup,
       makeElement('span', 'skill-summary', skill.summary),
     );
     const actions = makeElement('span', 'skill-actions');
@@ -2821,7 +2846,7 @@ async function openSkillView() {
   try {
     setNotice('正在读取随扩展提供的 Matt 技能目录…');
     const result = await host.transport.listSkills();
-    renderSkillList(result.skills);
+    renderSkillList(result.skills, result.environment);
     document.getElementById('skill-intro').textContent =
       `随扩展提供的 ${result.skills.length} 个 Matt Pocock 技能。点“详情”看完整说明（默认中文，可切英文原文），`
       + '点“加载”只复制斜杠命令，不会执行技能、不写入或发送会话。';

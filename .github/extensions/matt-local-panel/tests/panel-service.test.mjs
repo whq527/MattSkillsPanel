@@ -198,6 +198,11 @@ test('createPanelService exposes all core panel operations without HTTP transpor
   // Skills catalog & bilingual detail
   const skills = await service.listSkills();
   assert.ok(skills.skills.length > 0);
+  assert.deepEqual(
+    skills.environment,
+    { skillsDirectory: null, provenance: 'unknown', installed: null },
+    '未配置探测目录且宿主不是插件入口时，技能列表带未知环境信封',
+  );
   const detail = await service.getSkillDetail(skills.skills[0].name, 'zh');
   assert.ok(detail.body.length > 0);
 

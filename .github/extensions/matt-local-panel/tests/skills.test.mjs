@@ -1,22 +1,110 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { headingsFrom, isSkillLanguage, loadSkillBody, stripFrontmatter } from '../skills.mjs';
+import {
+  SKILLS_DIRECTORY_ENV_VAR,
+  headingsFrom,
+  isSkillLanguage,
+  loadSkillBody,
+  loadSkillCatalog,
+  probeSkillEnvironment,
+  resolveSkillProbeDirectory,
+  stripFrontmatter,
+} from '../skills.mjs';
 
-async function makeCatalog(t, skills) {
+async function makeCatalog(t, skills, invocation = 'auto') {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'matt-skill-body-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(path.join(directory, 'skills', 'en'), { recursive: true });
   await mkdir(path.join(directory, 'skills', 'zh'), { recursive: true });
   await writeFile(path.join(directory, 'skills', 'index.json'), JSON.stringify({
-    skills: skills.map((name) => ({ name, summary: '测试用短说明' })),
+    skills: skills.map((name) => ({ name, summary: '测试用短说明', invocation })),
   }));
   return directory;
 }
+
+test('passes each declared invocation through the skill catalog', async (t) => {
+  const manualDirectory = await makeCatalog(t, ['manual-demo'], 'manual');
+  const autoDirectory = await makeCatalog(t, ['auto-demo'], 'auto');
+
+  assert.deepEqual(await loadSkillCatalog(manualDirectory), [
+    {
+      name: 'manual-demo',
+      command: '/manual-demo',
+      summary: '测试用短说明',
+      invocation: 'manual',
+    },
+  ]);
+  assert.deepEqual(await loadSkillCatalog(autoDirectory), [
+    {
+      name: 'auto-demo',
+      command: '/auto-demo',
+      summary: '测试用短说明',
+      invocation: 'auto',
+    },
+  ]);
+});
+
+test('rejects a skill entry with no invocation instead of choosing a default', async (t) => {
+  const directory = await makeCatalog(t, ['missing-invocation']);
+  const catalogPath = path.join(directory, 'skills', 'index.json');
+  const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+  delete catalog.skills[0].invocation;
+  await writeFile(catalogPath, JSON.stringify(catalog));
+
+  await assert.rejects(loadSkillCatalog(directory), (error) => {
+    assert.match(error.message, /missing-invocation/, '错误信息指出是哪一项');
+    assert.match(error.message, /缺少 invocation/, '明确说明缺少 invocation');
+    assert.match(error.message, /manual/, '给出允许的取值');
+    assert.match(error.message, /auto/, '给出允许的取值');
+    return true;
+  });
+});
+
+test('rejects invocation values outside the manual and auto domain', async (t) => {
+  const directory = await makeCatalog(t, ['invalid-invocation']);
+  const catalogPath = path.join(directory, 'skills', 'index.json');
+  const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+
+  for (const invocation of ['active', 'passive', 'true', true, '']) {
+    const invalidCatalog = {
+      ...catalog,
+      skills: [{ ...catalog.skills[0], invocation }],
+    };
+    await writeFile(catalogPath, JSON.stringify(invalidCatalog));
+
+    await assert.rejects(loadSkillCatalog(directory), (error) => {
+      assert.match(error.message, /invalid-invocation/, `错误信息指出是哪一项：${JSON.stringify(invocation)}`);
+      assert.match(error.message, /invocation 无效/, `明确说明取值无效：${JSON.stringify(invocation)}`);
+      assert.match(error.message, /manual/, '给出允许的取值');
+      assert.match(error.message, /auto/, '给出允许的取值');
+      return true;
+    });
+  }
+});
+
+test('bundled skills derive invocation from their source frontmatter', async () => {
+  const directory = fileURLToPath(new URL('..', import.meta.url));
+  const catalog = JSON.parse(await readFile(path.join(directory, 'skills', 'index.json'), 'utf8'));
+  assert.equal(catalog.skills.length, 27);
+
+  for (const entry of catalog.skills) {
+    assert.deepEqual(Object.keys(entry), ['name', 'summary', 'invocation'], `${entry.name} 的目录键序固定`);
+    assert.ok(['manual', 'auto'].includes(entry.invocation), `${entry.name} 的 invocation 只有 manual 与 auto 两值`);
+    const source = await readFile(path.join(directory, 'skills', 'en', `${entry.name}.md`), 'utf8');
+    const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(source)?.[1] ?? '';
+    const modelInvocationDisabled = /^disable-model-invocation:[ \t]*true[ \t]*$/m.test(frontmatter.replace(/\r/g, ''));
+    assert.equal(
+      entry.invocation,
+      modelInvocationDisabled ? 'manual' : 'auto',
+      `${entry.name} 的 invocation 必须由源 frontmatter 的 disable-model-invocation 派生`,
+    );
+  }
+});
 
 test('strips only a leading frontmatter block', () => {
   const markdown = '---\nname: demo\n---\n\n# Title\n\n---\n\nBody\n';
@@ -218,4 +306,87 @@ test('heading level sequence is identical between the Chinese and English snapsh
     const levels = (text) => headingsFrom(text).map((item) => item.level);
     assert.deepEqual(levels(zh), levels(en), `${name} (zh vs en) 标题层级序列必须逐位一致`);
   }
+});
+
+test('resolves the skill probe directory explicitly, then only for the plugin host, otherwise unknown', () => {
+  const home = path.join(os.tmpdir(), 'matt-skill-probe-home');
+  const explicitDirectory = path.join(os.tmpdir(), 'matt-skill-probe-explicit');
+  const envDirectory = path.join(os.tmpdir(), 'matt-skill-probe-env');
+
+  assert.deepEqual(
+    resolveSkillProbeDirectory({ env: {}, pluginHost: false, homeDirectory: home }),
+    { directory: null, provenance: 'unknown' },
+    '没有显式目录且不是插件宿主时不猜目录',
+  );
+  assert.deepEqual(
+    resolveSkillProbeDirectory({ env: {}, pluginHost: true, homeDirectory: home }),
+    { directory: path.join(home, '.gemini', 'config', 'skills'), provenance: 'host-default' },
+    '只有插件宿主采用宿主默认目录',
+  );
+  assert.deepEqual(
+    resolveSkillProbeDirectory({
+      env: {}, explicitDirectory, pluginHost: true, homeDirectory: home,
+    }),
+    { directory: path.resolve(explicitDirectory), provenance: 'explicit' },
+    '调用方注入的探测目录压过宿主默认',
+  );
+  assert.deepEqual(
+    resolveSkillProbeDirectory({
+      env: { [SKILLS_DIRECTORY_ENV_VAR]: `  ${envDirectory}  ` },
+      explicitDirectory,
+      pluginHost: true,
+      homeDirectory: home,
+    }),
+    { directory: path.resolve(envDirectory), provenance: 'explicit' },
+    '环境变量是最高优先级的显式目录',
+  );
+  assert.deepEqual(
+    resolveSkillProbeDirectory({
+      env: { [SKILLS_DIRECTORY_ENV_VAR]: '   ' },
+      pluginHost: false,
+      homeDirectory: home,
+    }),
+    { directory: null, provenance: 'unknown' },
+    '空白环境变量视为未配置',
+  );
+});
+
+test('probes installed skills from directory names only and reports unreadable or unknown as null', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'matt-skill-probe-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(path.join(directory, 'to-tickets'));
+  await mkdir(path.join(directory, 'find-skills'));
+  await writeFile(path.join(directory, 'ask-matt'), '同名普通文件不算已装');
+
+  const names = ['to-tickets', 'ask-matt', 'implement'];
+  assert.deepEqual(
+    await probeSkillEnvironment({ env: {}, explicitDirectory: directory, names }),
+    {
+      skillsDirectory: path.resolve(directory),
+      provenance: 'explicit',
+      installed: { 'to-tickets': true, 'ask-matt': false, implement: false },
+    },
+    '只按目录名判定，且 installed 只包含传入的 27 个名字',
+  );
+
+  const unreadable = await probeSkillEnvironment({
+    env: {}, explicitDirectory: path.join(directory, 'missing'), names,
+  });
+  assert.equal(unreadable.provenance, 'explicit');
+  assert.equal(unreadable.skillsDirectory, path.resolve(directory, 'missing'));
+  assert.equal(unreadable.installed, null, '读不到的目录是未知，而不是全未装');
+
+  assert.deepEqual(
+    await probeSkillEnvironment({ env: {}, pluginHost: false, names }),
+    { skillsDirectory: null, provenance: 'unknown', installed: null },
+    '未配置且非插件宿主时整体未知',
+  );
+
+  const fromEnv = await probeSkillEnvironment({
+    env: { [SKILLS_DIRECTORY_ENV_VAR]: ` ${directory} ` },
+    pluginHost: true,
+    names,
+  });
+  assert.equal(fromEnv.provenance, 'explicit');
+  assert.equal(fromEnv.installed['to-tickets'], true);
 });

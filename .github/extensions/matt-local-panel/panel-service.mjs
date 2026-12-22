@@ -17,7 +17,7 @@ import {
   previewPromptTemplate as renderPromptPreview, savePromptTemplate as persistPromptTemplate,
   validatePromptTemplate,
 } from './prompt-templates.mjs';
-import { loadSkillCatalog, loadSkillBody } from './skills.mjs';
+import { loadSkillCatalog, loadSkillBody, probeSkillEnvironment } from './skills.mjs';
 import { countFeatureResearchDocs, discoverProjectDocs, readProjectDoc, resolveProjectDocFile } from './project-docs.mjs';
 import { countBodyHits, hasSearchTerms, searchableMarkdownText, splitSearchTerms } from './card-search.mjs';
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace as deleteRecentWorkspace } from './recent-workspaces.mjs';
@@ -599,6 +599,8 @@ export async function createPanelService({
   recentWorkspacesDirectory,
   uiPreferencesDirectory,
   skillDirectory = extensionDirectory,
+  skillProbeDirectory,
+  pluginUi = false,
   maxTabInstances = DEFAULT_MAX_TAB_INSTANCES,
   idleInstanceTtlMs = DEFAULT_IDLE_INSTANCE_TTL_MS,
   idleSweepIntervalMs,
@@ -632,6 +634,10 @@ export async function createPanelService({
   if (recentWorkspacesDirectory !== undefined) assertNonEmptyDirectory(recentWorkspacesDirectory, 'recentWorkspacesDirectory');
   if (uiPreferencesDirectory !== undefined) assertNonEmptyDirectory(uiPreferencesDirectory, 'uiPreferencesDirectory');
   assertNonEmptyDirectory(skillDirectory, 'skillDirectory');
+  if (skillProbeDirectory !== undefined && skillProbeDirectory !== null
+    && (typeof skillProbeDirectory !== 'string' || !skillProbeDirectory.trim())) {
+    throw new TypeError('skillProbeDirectory 必须是非空路径字符串。');
+  }
 
   // 兼容既有用法：若调用方直接传入 promptConfigDirectory 且未单独指定 defaults 目录，
   // 沿用原语义从该目录读取默认提示词 JSON；统一 dataDirectory 模式则始终从安装目录只读加载默认值。
@@ -1231,7 +1237,15 @@ export async function createPanelService({
     },
     listSkills: async () => {
       try {
-        return { skills: await loadSkillCatalog(skillDirectory) };
+        const skills = await loadSkillCatalog(skillDirectory);
+        // 环境事实每次请求现算：只列举目录名，不读正文、不落盘、不缓存。
+        const environment = await probeSkillEnvironment({
+          env,
+          explicitDirectory: skillProbeDirectory,
+          pluginHost: pluginUi,
+          names: skills.map((skill) => skill.name),
+        });
+        return { skills, environment };
       } catch (error) {
         throw new RequestError(500, error instanceof Error ? error.message : String(error));
       }
