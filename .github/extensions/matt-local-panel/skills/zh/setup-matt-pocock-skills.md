@@ -1,7 +1,7 @@
 ---
 name: setup-matt-pocock-skills
 description: "为这个仓库配置这几项工程技能所需的设置：搭好议题跟踪器、分诊标签词汇和领域文档布局。第一次使用其他工程技能之前运行一次。"
-aligned-en-sha: b01e05bfe8c323171275c6ceec78b12f1bd4c62dfd26c2cfe8be806d3883f1ed
+aligned-en-sha: f127d9014f637ee69c6544477c81835fa675da82490e06aff6d3e6028092cacd
 disable-model-invocation: true
 ---
 
@@ -23,18 +23,18 @@ disable-model-invocation: true
 
 - `git remote -v` 和 `.git/config`：这是不是一个 GitHub 仓库？是哪一个？
 - 仓库根目录的 `AGENTS.md` 和 `CLAUDE.md`：两者中是否至少有一个存在？其中是否已经有 `## Agent skills` 小节？
-- 仓库根目录的 `GLOSSARY.md` 和 `GLOSSARY-MAP.md`，以及旧的 `CONTEXT.md` / `CONTEXT-MAP.md`。如果存在旧文件，就提议用 `git mv` 把它改成对应的 `GLOSSARY` 文件名，并重写 `docs/agents/domain.md` 里引用旧名字的地方。
+- 仓库根目录的 `GLOSSARY.md` 和 `GLOSSARY-MAP.md`，以及旧的 `CONTEXT.md` / `CONTEXT-MAP.md`。如果存在旧文件，并且它确实是一份领域术语表（而不是比如 `CLAUDE.md` 所链接的那种代理上下文文件），就提议用 `git mv` 把它改成对应的 `GLOSSARY` 文件名，并重写 `docs/agents/domain.md` 里引用旧名字的地方。
 - `docs/adr/` 以及任何 `src/*/docs/adr/` 目录
 - `docs/agents/`：这个技能上一次的产物是不是已经在这里了？
 - `.scratch/`：如果看到这个目录，说明这个仓库已经在用本地 Markdown 议题跟踪器这套约定
 - `triage` 技能装了吗？（这个技能旁边有一个 `triage` 技能文件夹，或者你的可用技能列表里有 `triage`。）这决定要不要跑 B 部分。
-- 多包仓库（monorepo）的信号：有 `pnpm-workspace.yaml`，`package.json` 里有 `workspaces` 字段，或者 `packages/*` 下有内容并且自带 `src/`。这些只在真正的大型多包仓库里才会出现；没有它们就意味着单上下文布局，而几乎所有仓库都是这样。
+- [限界上下文](https://martinfowler.com/bliki/BoundedContext.html)（DDD 意义上的）。几乎所有仓库都只有一个。
 
 ### 2. 摆出发现并提问
 
 先总结哪些东西已经有了、哪些还缺。然后按顺序过各个部分：一次只过一部分、只取一个答复，再进下一个部分。
 
-每个部分都先把推荐答案放在最前面，这样用户一句话就能接受。只有在选择真的会分岔时才给一句说明；如果探查阶段已经定了，就整段跳过（没装 `triage` 时跳过 B 部分，没有多包仓库时跳过 C 部分）。
+每个部分都先把推荐答案放在最前面，这样用户一句话就能接受。只有在选择真的会分岔时才给一句说明；如果探查阶段已经定了，就整段跳过（没装 `triage` 时跳过 B 部分，只有一个限界上下文时跳过 C 部分）。
 
 **A 部分：议题跟踪器。**
 
@@ -47,7 +47,7 @@ disable-model-invocation: true
 - **本地 Markdown**：议题以文件形式放在这个仓库的 `.scratch/<feature>/` 下（适合个人项目或没有远端的仓库）
 - **其他**（Jira、Linear 等）：请用户用一段话描述工作流程；技能会把这段描述原样记成自由文本
 
-把选择记录到 `docs/agents/issue-tracker.md`。GitHub 和 GitLab 模板里带一个「PR 作为请求入口」开关，默认是**关**。保持关闭，也不要主动去提它：想把外部 PR 放进分诊队列的用户，之后可以自己在文件里把这个开关打开。
+把选择记录到 `docs/agents/issue-tracker.md`。GitHub 和 GitLab 模板里带一个「PR 作为请求入口」开关，默认是**关**。保持关闭：想把外部 PR 放进分诊队列的用户，之后可以自己在文件里把这个开关打开。
 
 GitHub 或 GitLab 跟踪器都需要一个能访问到的仓库。用户选了其中一种、却没有任何 `git remote` 指向那个主机时，先向用户要仓库 URL 并把它接好（需要的话先 `git init`，再 `git remote add origin <url>`），然后继续往下做。在这个目录里运行 `gh repo view` / `glab repo view` 能打印出这个项目，就算接好了；如果打印不出来，就停下来，告诉用户还缺什么。
 
@@ -61,7 +61,7 @@ GitHub 或 GitLab 跟踪器都需要一个能访问到的仓库。用户选了�
 
 **C 部分：领域文档。** 默认用**单上下文**（仓库根目录放一个 `GLOSSARY.md` 加 `docs/adr/`）。这适合几乎所有仓库；不用问，直接写。
 
-只有当探查阶段发现了多包仓库信号时，才提供**多上下文**选项（一个根 `GLOSSARY-MAP.md` 指向各上下文各自的 `GLOSSARY.md` 文件）。然后再确认他们想要哪种布局。
+只有当探查阶段发现了多个限界上下文时，才提供**多上下文**选项（一个根 `GLOSSARY-MAP.md` 指向各上下文各自的 `GLOSSARY.md` 文件）。然后再确认他们想要哪种布局。
 
 ### 3. 确认并编辑
 
@@ -102,6 +102,8 @@ GitHub 或 GitLab 跟踪器都需要一个能访问到的仓库。用户选了�
 [one-line summary of layout: "single-context" or "multi-context"]. See `docs/agents/domain.md`.
 ```
 
+在 GitLab 上，用这句话结束 `### Issue tracker` 的摘要：「Write merge request (MR) descriptions with the `pr` skill.」
+
 只有 `triage` 已安装且 B 部分跑过时，才包含 `### Triage labels` 子区块，并写出 `docs/agents/triage-labels.md`。没跑过时，两者都省略。
 
 B 部分在 GitHub 或 GitLab 上跑过时，给跟踪器补建每一个它还没有的已配置标签（`gh label create` / `glab label create`）。
@@ -118,4 +120,4 @@ B 部分在 GitHub 或 GitLab 上跑过时，给跟踪器补建每一个它还�
 
 ### 5. 收尾
 
-告诉用户配置已经完成，以及从现在起哪些工程技能会读这些文件。顺便提一句，他们之后可以直接编辑 `docs/agents/*.md`；只有想切换议题跟踪器或从头重来时，才需要重新运行这个技能。
+告诉用户配置已经完成。顺便提一句，他们之后可以直接编辑 `docs/agents/*.md`；只有想切换议题跟踪器或从头重来时，才需要重新运行这个技能。

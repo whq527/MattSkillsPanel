@@ -1,7 +1,7 @@
 ---
 name: retro
 description: "对一次编码会话做复盘。"
-aligned-en-sha: 33fbc28568e3146f20fd908b12998bc0ab30aa4f4c87288199a40793efa94696
+aligned-en-sha: 627dbb53d8d985bac9c0b13013e0f343ae975edd8ab0a213f6a18c649f2ff0e1
 disable-model-invocation: true
 ---
 
@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 ## 步骤
 
-1. 调用 Skill 工具并传入 `writing-for-agents`，拿到写作风格指南。
+1. 调用 Skill 工具并传入 `writing-for-agents`，拿到面向引导文件的风格指南。
 
 2. 阅读用户指定的那次会话的一手来源。这可能意味着要在这台机器上翻查会话日志。如果用户没有指定会话，就默认用当前这次。
 

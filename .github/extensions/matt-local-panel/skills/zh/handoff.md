@@ -1,12 +1,14 @@
 ---
 name: handoff
 description: 把当前这次对话压缩成一份交接文档，供另一个代理接手。
-aligned-en-sha: 4cbb043950dad2ffd3662ff1a5a0b51ae676004b5cae10e3787e8ee7a4ee69d3
+aligned-en-sha: b6976f8159ee2d55c4810f955bbf6e16183c80ffcaff6f9627c0d7b6fa96fb05
 argument-hint: "下一次会话要用来做什么？"
 disable-model-invocation: true
 ---
 
 写一份交接文档，总结当前这次对话，好让一个全新的代理能接着把活干下去。把它保存到用户操作系统的临时目录（`$TMPDIR`，没有就用 `/tmp`；Windows 上是 `%TEMP%`）——不要保存到当前工作区。
+
+文档开头写上你写下它的日期和时间，并告诉下一个代理：每一条说法在当时都是真的，但之后可能已经变了：在据此行动之前，先核对任何状态（分支、PR、议题）。
 
 在文档里加一节「建议调用的技能」，写明下一个代理应当为哪些技能调用 Skill 工具。
 

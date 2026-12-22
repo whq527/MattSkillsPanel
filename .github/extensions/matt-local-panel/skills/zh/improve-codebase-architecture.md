@@ -1,7 +1,7 @@
 ---
 name: improve-codebase-architecture
 description: 扫描代码库，找出加深机会，把它们做成一份可视化的 HTML 报告呈上，然后就你选中的那一个展开盘问。
-aligned-en-sha: 35b03a3db61e0f5aa333ea59b54963e45a3d2ace6649b2ef4f9576603e2582a6
+aligned-en-sha: 8617e4fe3fcbf5d5bcdd21999165cf72573c25b61e545779c84acdd76c8309f2
 disable-model-invocation: true
 ---
 
@@ -52,7 +52,7 @@ disable-model-invocation: true
 
 报告结尾放一节**首选推荐**：你会先动哪个候选方案，以及为什么。
 
-**领域部分用 GLOSSARY.md 的词汇，架构部分用 `/codebase-design` 的词汇。** 如果 `GLOSSARY.md` 定义了「Order」，就说「Order 录入模块」，而不是「FooBarHandler」，也不是「Order 服务」。
+**领域部分用 GLOSSARY.md 的词汇，架构部分用 `codebase-design` 技能的词汇。** 如果 `GLOSSARY.md` 定义了「Order」，就说「Order 录入模块」，而不是「FooBarHandler」，也不是「Order 服务」。
 
 **与 ADR 的冲突**：如果某个候选方案与既有的 ADR 相抵触，只有摩擦大到值得重新审视这条 ADR 时才把它摆出来。在卡片里把它标清楚（例如一个警告框：*「与 ADR-0007 相抵触，但值得重新打开，因为……」*）。不要把 ADR 禁止的每一种理论上的重构都列一遍。
 
@@ -62,9 +62,9 @@ disable-model-invocation: true
 
 ### 3. 盘问循环
 
-用户选定一个候选方案后，调用 Skill 工具并传入「grilling」，和用户一起走一遍决策树：约束、依赖、加深后的模块是什么形状、接缝后面放着什么、哪些测试能存活下来。
+用户选定一个候选方案后，调用 Skill 工具两次，分别传入「grilling」和「domain-modeling」。和用户一起走一遍决策树：约束、依赖、加深后的模块是什么形状、接缝后面放着什么、哪些测试能存活下来。
 
-决策一旦成形，副作用就就地发生；调用 Skill 工具并传入「domain-modeling」，让领域模型随时保持最新：
+决策一旦成形，副作用就就地发生：
 
 - **给加深后的模块起的名字用了 `GLOSSARY.md` 里没有的概念？** 把这个词加进 `GLOSSARY.md`。文件不存在就按需创建。
 - **在对话中打磨了一个含糊的词？** 就当场更新 `GLOSSARY.md`。

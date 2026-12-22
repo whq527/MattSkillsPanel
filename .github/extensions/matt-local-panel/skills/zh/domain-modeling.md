@@ -1,7 +1,7 @@
 ---
 name: domain-modeling
 description: 构建并打磨项目的领域模型。当讨论代码库术语、编写或修改 GLOSSARY.md、记录或修改 ADR 时使用。
-aligned-en-sha: 7b925d7b1e341a2eeae33ad68a8a8c0ab889a38ddd22a7598e4c240e5a7556a3
+aligned-en-sha: d0ad21ef16c6d77ef309b24916c4a0fa38f54fed61b9ec07d31e6f26ac967092
 ---
 
 # 领域建模
@@ -10,7 +10,7 @@ aligned-en-sha: 7b925d7b1e341a2eeae33ad68a8a8c0ab889a38ddd22a7598e4c240e5a7556a3
 
 ## 文件结构
 
-大多数仓库只有一个上下文：
+大多数仓库只有一个[限界上下文](https://martinfowler.com/bliki/BoundedContext.html)（DDD 意义上的）：
 
 ```
 /

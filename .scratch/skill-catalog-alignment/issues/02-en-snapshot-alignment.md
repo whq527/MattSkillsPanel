@@ -1,10 +1,10 @@
 # 02: 英文快照对齐安装副本：改动篇目覆盖并整篇重译对应译文
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: done
+Label: enhancement
 Blocked by: 01
-Updated: 2026-12-06 23:59:25
+Updated: 2026-12-21 13:57:57
 ## What to build
 
 面板的 27 篇英文快照与用户真正在用的安装副本逐字一致；被上游改过的那批篇目连带整篇重译，译文仍与英文结构对齐、基线也跟着更新。做完这一票，「快照与源漂了」这件事就归零。
@@ -18,3 +18,10 @@ Updated: 2026-12-06 23:59:25
 - [ ] 本次改动范围仅限快照文件与基线行；加载器、测试、脚本、目录清单一律不碰
 - [ ] 短说明不代写：源改了描述的篇目在报告里列「待人工复核」
 - [ ] `npm run test:panel` 全绿
+
+## Comments
+
+### agent — 2026-12-21T05:57:57.484Z
+
+已完成。安装副本（C:\Users\eastwell\com.ai-toolbox\skills）与上游原仓库（e:\ai\matt\skills）仅作只读参照，二者 27 篇字节一致；未写入这两处。工程内 en 快照有 14 篇与安装副本不同（ask-matt、code-review、domain-modeling、grilling、handoff、implement-spec、implement、improve-codebase-architecture、prototype、retro、setup-matt-pocock-skills、tdd、teach、wayfinder），均仅有首次导入提交，已按字节覆盖，其余 13 篇本就一致。对应 14 篇 zh 已按新英文逐处整篇复核重译（旧译作底稿，代码块与标题序列不变），基线已重写为新 en 的 LF 归一化 sha256。仅改动快照文件与基线行。源 frontmatter 的 description 无变动，故无待人工复核的短说明。npm run test:panel 全绿（453 pass / 0 fail / 1 skip）。未提交 git。
+

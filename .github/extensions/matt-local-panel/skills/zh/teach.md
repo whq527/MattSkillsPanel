@@ -1,7 +1,7 @@
 ---
 name: teach
 description: 在这个工作区里教用户一项新技能或新概念。
-aligned-en-sha: 550482c2d674b085c9043b87bfdc14a8f2ec453c736119e7fcbb1e9332bffeba
+aligned-en-sha: daddaa2b6bfad40135e2b422be1b9a6e8b240552d39177264c56ead9b3284add
 disable-model-invocation: true
 argument-hint: "你想学点什么？"
 ---
@@ -94,6 +94,8 @@ argument-hint: "你想学点什么？"
 课程应当围绕用户将要学的一项技能来设计。课程里的知识应当只包含掌握那项技能所必需的部分。你先教知识，然后通过一个互动反馈回路让用户练习技能。
 
 知识应当首先从可信资源里收集。用 `RESOURCES.md` 把它们记下来。课程里应当到处是引用——指向外部资源的链接，用来支撑提出的任何说法。这会提高课程的可信度。
+
+只引用你在本次会话里打开过的 URL。
 
 在获取知识这件事上，难度是敌人。它会吃掉你理解所需的工作记忆。
 
