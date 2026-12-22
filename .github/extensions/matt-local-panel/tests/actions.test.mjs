@@ -869,3 +869,11 @@ test('every object in a real scan resolves to an action or an explained reason',
     if (result.text) assertFullyExpanded(result.text);
   }
 });
+
+test('decision tickets stay on their decision action under needs-triage and needs-info', () => {
+  for (const status of ['needs-triage', 'needs-info']) {
+    assert.equal(buildActionPrompt(ticket({ status, ticketType: 'grilling' })).actionKind, 'grill');
+    assert.equal(buildActionPrompt(ticket({ status, ticketType: 'research' })).actionKind, 'research');
+    assert.equal(buildActionPrompt(ticket({ status, ticketType: 'prototype' })).actionKind, 'prototype');
+  }
+});

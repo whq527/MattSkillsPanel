@@ -61,8 +61,8 @@ function statusChoices(kind, ticketType) {
   if (kind === 'spec' || kind === 'map') return [...TRIAGE, 'open', 'closed'];
   // 决策票的状态与仓库 triage 约定同一套（docs/agents/triage-labels.md）。`claimed` / `resolved`
   // 只有决策票会用，保留给它们，免得旧票改写时被拒。
-  if (ticketType === 'task') return [...TRIAGE, 'done', 'in-progress', 'review'];
-  return [...TRIAGE, 'claimed', 'resolved'];
+  if (ticketType === 'task') return [...TRIAGE, 'open', 'done', 'in-progress', 'review'];
+  return [...TRIAGE, 'open', 'claimed', 'resolved'];
 }
 function checkedStatus(value, kind, ticketType, defaultValue = null) {
   if (value === undefined && defaultValue !== null) return defaultValue;
@@ -527,9 +527,13 @@ async function createIssue(root, args, now = () => new Date()) {
     if (!TICKET_TYPES.has(args.ticketType)) throw new Error('kind 为 ticket 时必须提供有效的 ticketType。');
     ticketType = args.ticketType;
   } else if (args.ticketType !== undefined) throw new Error('spec 和 map 不能提供 ticketType。');
-  const defaultStatus = kind === 'ticket' ? 'needs-triage' : 'open';
-  const status = checkedStatus(args.status, kind, ticketType, defaultStatus);
   const labels = checkedLabels(args.labels);
+  // wayfinder 决策票与 wayfinder:task 探索子票本身是待决策项，不该一出生就落入分诊。
+  const isWayfinderTicket = kind === 'ticket' && (
+    ['grilling', 'research', 'prototype'].includes(ticketType)
+    || (ticketType === 'task' && labels.some((label) => normalized(label) === 'wayfinder:task')));
+  const defaultStatus = kind === 'ticket' && !isWayfinderTicket ? 'needs-triage' : 'open';
+  const status = checkedStatus(args.status, kind, ticketType, defaultStatus);
   const blockedBy = checkedBlockedBy(args.blockedBy, kind, ticketType);
   const ownerKind = blockedByKind(kind, ticketType);
   const assignee = args.assignee === undefined ? '' : checkedFieldString(args.assignee, 'assignee');

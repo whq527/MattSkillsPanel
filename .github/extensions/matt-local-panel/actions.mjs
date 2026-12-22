@@ -68,8 +68,9 @@ function decisionActionKind(item) {
 function ticketActionKind(item) {
   const status = normalized(item.status);
   const decision = decisionActionKind(item);
-  if (status === 'needs-triage') return 'diagnose';
-  if (status === 'needs-info') return 'supplement';
+  // wayfinder 决策票（grilling / research / prototype）本身就是待决策，不进入 bug 式分诊与补充流程。
+  if (status === 'needs-triage') return decision || 'diagnose';
+  if (status === 'needs-info') return decision || 'supplement';
   // review 是实施票「代码已落地、等待人工复验与评审」的生命周期信号，优先于标签推断：
   // 过去它和 open / in-progress 一起落进末尾兜底，误发了 wayfinder 推进模板。
   // 决策票没有 diff 可评，遇 review 仍走它自己的决策动作，不给 /code-review。

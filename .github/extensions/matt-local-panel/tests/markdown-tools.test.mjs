@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -81,7 +81,7 @@ test('create writes spec, map, task, and exploration tickets with minimal number
   assert.equal(taskDoc.data.ownershipConfirmed, true);
   assert.equal(researchDoc.data.ownershipConfirmed, true);
   assert.equal(taskDoc.data.status, 'needs-triage');
-  assert.equal(researchDoc.data.status, 'needs-triage');
+  assert.equal(researchDoc.data.status, 'open');
   for (const file of [spec.data.relativePath, map.data.relativePath, task.data.relativePath, research.data.relativePath]) {
     const bytes = await readFile(path.join(root, ...file.split('/')));
     assert.equal(bytes.toString('utf8').includes('DSH-'), false);
@@ -1481,4 +1481,19 @@ test('issue_create defaults spec/map to open, keeps ticket at needs-triage, adds
   const mapTaskDoc = await call(tools, 'get', { feature: 'map-only-tools', kind: 'ticket', number: 1 }, root);
   assert.equal(mapTaskDoc.data.ownershipConfirmed, true);
   assert.equal(mapTaskDoc.data.recognition, '已识别');
+});
+
+test('issue_create defaults wayfinder decision tickets to open but keeps plain tasks at needs-triage', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const make = (ticketType, labels) => call(tools, 'create', {
+    feature: 'wf', kind: 'ticket', ticketType, title: `T ${ticketType} ${(labels || []).join('')}`, labels, body: 'Q\n',
+  }, root);
+  const results = [await make('grilling'), await make('research'), await make('prototype'), await make('task', ['wayfinder:task']), await make('task')];
+  results.forEach((result) => assert.equal(result.status, 'saved'));
+  const statuses = [];
+  for (let number = 1; number <= 5; number += 1) {
+    statuses.push((await call(tools, 'get', { feature: 'wf', kind: 'ticket', number }, root)).data.status);
+  }
+  assert.deepEqual(statuses, ['open', 'open', 'open', 'open', 'needs-triage']);
 });
