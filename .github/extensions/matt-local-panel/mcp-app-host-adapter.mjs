@@ -1,4 +1,4 @@
-import { DEFAULT_UI_PREFERENCES } from './panel-host.mjs';
+import { DEFAULT_UI_PREFERENCES, MANUAL_CLIPBOARD_COPY_REQUIRED } from './panel-host.mjs';
 import {
   createTabInstanceId,
   isInstanceExpiredResponse,
@@ -9,7 +9,7 @@ export const TOGGLE_AUX_PANE_METHOD = 'com.google.antigravity/toggle-aux-pane';
 const DEFAULT_INITIAL_TOOL_RESULT_TIMEOUT_MS = 1500;
 
 // 零依赖结果校验器：与 @modelcontextprotocol/sdk Protocol.request 的 safeParse(schema, data) 契约兼容。
-const TOGGLE_AUX_PANE_RESULT_SCHEMA = Object.freeze({
+const FILE_OPEN_RESULT_SCHEMA = Object.freeze({
   safeParse(data) {
     if (data === undefined || data === null) {
       return { success: true, data: {} };
@@ -17,7 +17,7 @@ const TOGGLE_AUX_PANE_RESULT_SCHEMA = Object.freeze({
     if (isRecord(data)) {
       return { success: true, data };
     }
-    return { success: false, error: new TypeError('toggle-aux-pane 返回了无效响应结构。') };
+    return { success: false, error: new TypeError('宿主打开文件时返回了无效响应。') };
   },
 });
 
@@ -125,7 +125,7 @@ function extractHostTheme(context) {
   return { theme, styles };
 }
 
-function mergeHostTheme(previous, patch) {
+function mergeHostTheme(previous, patch, clearStylesOnThemeChange = false) {
   if (!isRecord(patch)) return previous;
   const hasThemePatch = patch.theme === 'light' || patch.theme === 'dark';
   const { present: hasStylesPatch, variables } = extractRawStyleVariables(patch);
@@ -133,7 +133,7 @@ function mergeHostTheme(previous, patch) {
 
   const nextTheme = hasThemePatch ? patch.theme : (previous?.theme ?? null);
   const themeChanged = Boolean(hasThemePatch && previous?.theme && patch.theme !== previous.theme);
-  const nextStyles = themeChanged && hasStylesPatch ? {} : { ...(previous?.styles || {}) };
+  const nextStyles = themeChanged && (hasStylesPatch || clearStylesOnThemeChange) ? {} : { ...(previous?.styles || {}) };
   if (hasStylesPatch && variables) {
     for (const [key, value] of Object.entries(variables)) {
       if (typeof value === 'string' && value.trim()) {
@@ -311,7 +311,7 @@ export function createMcpAppHostAdapter(options = {}) {
   });
 
   const unbindHostContext = subscribeAppEvent(app, 'hostcontextchanged', (patch) => {
-    const nextTheme = mergeHostTheme(currentHostTheme, patch);
+    const nextTheme = mergeHostTheme(currentHostTheme, patch, codexPluginMode);
     currentHostTheme = nextTheme;
     if (nextTheme) {
       hostThemeHub.emit(nextTheme);
@@ -447,6 +447,16 @@ export function createMcpAppHostAdapter(options = {}) {
     if (typeof text !== 'string') {
       throw new TypeError('剪贴板写入内容必须是字符串。');
     }
+    if (codexPluginMode) {
+      try {
+        await callTool('panel_write_clipboard', { text }, { allowRecovery: false });
+        return;
+      } catch (error) {
+        const failure = new Error(`复制失败，请在对话框内手动复制：${errorMessage(error)}`, { cause: error });
+        failure.code = MANUAL_CLIPBOARD_COPY_REQUIRED;
+        throw failure;
+      }
+    }
     const clipboard = hasExplicitClipboard ? options.clipboard : navigatorObj?.clipboard;
     let browserError = null;
     if (clipboard && typeof clipboard.writeText === 'function') {
@@ -488,6 +498,25 @@ export function createMcpAppHostAdapter(options = {}) {
 
   async function openResolvedFile(resolved) {
     const { relativePath, filePath, uri } = resolved;
+    if (codexPluginMode) {
+      if (typeof filePath !== 'string' || !/^(?:[a-z]:[\\/]|\/[^/])/i.test(filePath)) {
+        throw new Error('无法解析本地绝对路径。请继续使用 Markdown 预览。');
+      }
+      const fallback = (reason, requested = false, message = '当前宿主无法打开文件；可继续使用面板预览或复制路径。') => ({
+        relativePath, filePath, uri, openedIn: 'preview-fallback', fallback: 'preview', reason, requested, message,
+      });
+      if (!app.getHostCapabilities?.()?.experimental?.['openai/files'] || typeof app.request !== 'function') {
+        return fallback('method-not-supported', false);
+      }
+      try {
+        const result = await app.request({ method: 'openai/files/open', params: { path: filePath } }, FILE_OPEN_RESULT_SCHEMA);
+        if (result?.isError) return fallback('open-failed', true);
+        return { relativePath, filePath, uri, openedIn: 'file', requested: true, message: '已向 Codex 请求打开 Markdown。' };
+      } catch (error) {
+        return fallback(isMethodNotFoundError(error) ? 'method-not-supported' : 'open-failed', true);
+      }
+    }
+
     if (typeof uri !== 'string' || !uri.startsWith('file://')) {
       throw new Error('未能解析有效的本地文件 file:// URI，请使用面板内置 Markdown 预览或复制文件路径。');
     }
@@ -514,7 +543,7 @@ export function createMcpAppHostAdapter(options = {}) {
             uri,
           },
         },
-        TOGGLE_AUX_PANE_RESULT_SCHEMA,
+        FILE_OPEN_RESULT_SCHEMA,
       );
       if (response?.isError) {
         return {

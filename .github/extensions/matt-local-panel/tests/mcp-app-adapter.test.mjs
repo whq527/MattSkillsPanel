@@ -937,6 +937,85 @@ test('MCP App adapter enforces 3-tier clipboard fallback without falsely claimin
   assert.equal(systemClipboardWrites.length, 2);
 });
 
+test('Codex clipboard and file actions use host protocols and retain preview fallback paths', async (t) => {
+  const root = await createSampleWorkspace(t, 'codex-file-actions');
+  const dataDir = await createTempDir(t, 'matt-codex-file-actions-');
+  let clipboardWrites = 0;
+  let denyClipboard = false;
+  const session = createMcpSession({
+    root, dataDirectory: dataDir, codexPlugin: true, enableUi: true, env: {},
+    panelServiceOptions: { writeClipboard: async () => {
+      if (denyClipboard) throw new Error('clipboard refused');
+      clipboardWrites += 1;
+    } },
+  });
+  t.after(() => session.dispose());
+  const path = 'C:\\workspace\\.scratch\\ticket.md';
+  const makeClient = (capabilities, onRequest) => {
+    const client = createMockMcpAppClient(session, { onRequest });
+    client.app.getHostCapabilities = () => capabilities ? { experimental: { 'openai/files': true } } : { experimental: {} };
+    return client;
+  };
+
+  const client = makeClient(true, async () => ({}));
+  const adapter = createMcpAppHostAdapter({ app: client.app, clipboard: { writeText: async () => assert.fail('Codex must bypass iframe clipboard') } });
+  t.after(() => adapter.dispose());
+  await createHostSession(adapter).transport.getSession();
+  await adapter.clipboard.writeText('prompt text');
+  assert.equal(clipboardWrites, 1);
+  denyClipboard = true;
+  await assert.rejects(adapter.clipboard.writeText('select this complete prompt'), { code: 'MANUAL_CLIPBOARD_COPY_REQUIRED' });
+  const result = await adapter.files.openMarkdown({ id: 'fixture-object' }).catch((error) => error);
+  // File resolution is covered by a stubbed public MCP response in the protocol cases below.
+  assert.equal(result instanceof Error, true);
+
+  const resolvedCall = async (capability, reject) => {
+    const c = createMockMcpAppClient(session, {
+      onCall: async ({ name }) => ['panel_resolve_file', 'panel_resolve_doc'].includes(name)
+        ? { content: [{ type: 'text', text: JSON.stringify({ relativePath: '.scratch/x.md', filePath: path, uri: 'file:///C:/workspace/.scratch/ticket.md' }) }] }
+        : undefined,
+      onRequest: reject ? async () => { throw Object.assign(new Error('denied'), { code: -32603 }); } : async () => ({}),
+    });
+    c.app.getHostCapabilities = () => capability ? { experimental: { 'openai/files': true } } : { experimental: {} };
+    const a = createMcpAppHostAdapter({ app: c.app });
+    await createHostSession(a).transport.getSession();
+    return { c, a, result: await a.files.openMarkdown({ id: 'fixture-object' }) };
+  };
+  const success = await resolvedCall(true, false);
+  assert.deepEqual(success.c.requestLog[0].request, { method: 'openai/files/open', params: { path } });
+  assert.equal(success.result.openedIn, 'file');
+  assert.equal((await success.a.files.openDoc({ path: 'notes.md' })).openedIn, 'file');
+  assert.ok(success.c.callLog.some((call) => call.name === 'panel_resolve_doc' && call.arguments.path === 'notes.md'));
+  assert.deepEqual(success.c.requestLog[1].request, { method: 'openai/files/open', params: { path } });
+  success.a.dispose();
+  const rejected = await resolvedCall(true, true);
+  assert.equal(rejected.result.fallback, 'preview');
+  assert.equal(rejected.result.filePath, path);
+  rejected.a.dispose();
+  const missing = await resolvedCall(false, false);
+  assert.equal(missing.c.requestLog.length, 0);
+  assert.equal(missing.result.fallback, 'preview');
+  assert.equal(missing.result.filePath, path);
+  missing.a.dispose();
+});
+
+test('Codex follows host theme changes without retaining colors from the earlier scheme', async (t) => {
+  const dataDirectory = await createTempDir(t, 'matt-codex-theme-');
+  const session = createMcpSession({ dataDirectory, codexPlugin: true, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  const client = createMockMcpAppClient(session, { hostContext: { theme: 'light', styles: { variables: { '--color-text-primary': '#112233' } } } });
+  const adapter = createMcpAppHostAdapter({ app: client.app });
+  t.after(() => adapter.dispose());
+  await adapter.transport.getSession();
+  assert.equal(adapter.preferences.getHostTheme().styles['--color-text-primary'], '#112233');
+  const changes = [];
+  t.after(adapter.preferences.subscribeHostTheme((theme) => changes.push(theme)));
+  client.emitHostContextChanged({ theme: 'dark' });
+  assert.deepEqual(changes.at(-1), { theme: 'dark', styles: {} });
+  client.emitHostContextChanged({ styles: { variables: { '--color-text-primary': '#eeeeee' } } });
+  assert.deepEqual(changes.at(-1), { theme: 'dark', styles: { '--color-text-primary': '#eeeeee' } });
+});
+
 test('MCP App adapter saves project order via app-only panel_save_project_order carrying instanceId and surfaces tool errors for rollback', async (t) => {
   const wsA = await createSampleWorkspace(t, 'save-alpha');
   const wsB = await createSampleWorkspace(t, 'save-beta');

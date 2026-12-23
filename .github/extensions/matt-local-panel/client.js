@@ -28,6 +28,7 @@ import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
   FONT_SIZE_SPECS,
+  MANUAL_CLIPBOARD_COPY_REQUIRED,
   createHostSession,
   createPreferenceCoordinator,
 } from './panel-host.mjs';
@@ -775,15 +776,14 @@ function applyThemeDom(selectedTheme, effectiveTheme) {
 }
 
 function createPanelPreferenceCoordinator() {
+  const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)');
   return createPreferenceCoordinator(host, {
     applyFontSizeValue: applyFontSizeDom,
     applyThemeSelection: applyThemeDom,
-    getSystemTheme: () => window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+    getSystemTheme: () => systemTheme ? (systemTheme.matches ? 'dark' : 'light') : null,
     subscribeSystemTheme: (listener) => {
-      const query = window.matchMedia?.('(prefers-color-scheme: dark)');
-      if (!query) return () => {};
-      query.addEventListener?.('change', listener);
-      return () => query.removeEventListener?.('change', listener);
+      systemTheme?.addEventListener?.('change', listener);
+      return () => systemTheme?.removeEventListener?.('change', listener);
     },
     setHostCssVariable: (name, value) => document.documentElement.style.setProperty(name, value),
     removeHostCssVariable: (name) => document.documentElement.style.removeProperty(name),
@@ -3706,7 +3706,19 @@ function closeSkillDetail(restoreFocus = true) {
 
 // 所有复制路径共用一处剪贴板能力检查；失败原因由调用方决定如何报告。
 async function writeClipboard(text) {
-  await host.writeClipboard(text);
+  try {
+    await host.writeClipboard(text);
+  } catch (error) {
+    if (error?.code === MANUAL_CLIPBOARD_COPY_REQUIRED) {
+      const dialog = document.getElementById('manual-copy-dialog');
+      const field = document.getElementById('manual-copy-text');
+      field.value = text;
+      if (!dialog.open) dialog.showModal();
+      field.focus();
+      field.select();
+    }
+    throw error;
+  }
 }
 
 async function copySkillCommand(skill) {

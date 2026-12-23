@@ -404,6 +404,35 @@ test('preference coordinator tracks host theme and safe CSS variables only in sy
   unbind();
 });
 
+test('system theme follows OS when the host has no theme and manual choices take precedence', async () => {
+  const mock = createMockAdapter();
+  const dom = createFakeDomHooks();
+  let systemTheme = 'light';
+  let systemListener;
+  dom.hooks.getSystemTheme = () => systemTheme;
+  dom.hooks.subscribeSystemTheme = (listener) => {
+    systemListener = listener;
+    return () => { systemListener = null; };
+  };
+  const coordinator = createPreferenceCoordinator(createHostSession(mock.adapter), dom.hooks);
+  await coordinator.restore();
+  const unbind = coordinator.bindHostTheme();
+  assert.equal(dom.getEffectiveTheme(), 'light');
+  systemTheme = 'dark';
+  systemListener();
+  assert.equal(dom.getEffectiveTheme(), 'dark');
+  await coordinator.saveTheme('light');
+  systemListener();
+  assert.equal(dom.getEffectiveTheme(), 'light');
+  await coordinator.saveTheme('system');
+  assert.equal(dom.getEffectiveTheme(), 'dark');
+  systemTheme = null;
+  systemListener();
+  assert.equal(dom.getEffectiveTheme(), null);
+  unbind();
+  assert.equal(systemListener, null);
+});
+
 test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance headers, preferences endpoints, URL sync, clipboard and unload', async (t) => {
   const root = await createSampleWorkspace(t);
   const openedDirs = [];

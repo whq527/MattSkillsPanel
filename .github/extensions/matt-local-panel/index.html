@@ -420,6 +420,15 @@
       </div>
     </section>
 
+    <dialog id="manual-copy-dialog" class="path-dialog" aria-labelledby="manual-copy-heading">
+      <form method="dialog">
+        <h2 id="manual-copy-heading">手动复制</h2>
+        <p class="dialog-copy">按 Ctrl+C 复制选中的全文。</p>
+        <textarea id="manual-copy-text" aria-label="待复制全文" rows="12" readonly></textarea>
+        <div class="dialog-actions"><button type="submit">关闭</button></div>
+      </form>
+    </dialog>
+
     <dialog id="panel-settings-dialog" class="path-dialog settings-dialog" aria-labelledby="panel-settings-heading">
       <div class="dialog-heading">
         <h2 id="panel-settings-heading">面板设置</h2>
