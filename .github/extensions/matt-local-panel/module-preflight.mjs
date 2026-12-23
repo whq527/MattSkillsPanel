@@ -28,6 +28,7 @@ const MODULES = [
   'back-to-parent.mjs',
   'docs-view-state.mjs',
   'directory-control.mjs',
+  'project-tabs.mjs',
 ];
 
 const IMPORT_RE = /import\s*\{([^}]+)\}\s*from\s*['"]\.\/([\w.-]+)['"]/g;
@@ -81,4 +82,5 @@ export async function preflight() {
   console.info(`[mlp-diag] 自检完成：${sources.size}/${MODULES.length} 个模块可加载`);
 }
 
-void preflight();
+// 浏览器里加载即自检；Node 测试直接调用导出的 preflight()，避免相对 URL 的 fetch 噪音。
+if (typeof window !== 'undefined') void preflight();
