@@ -91,6 +91,15 @@ export function parseMcpServerArgs(argv = []) {
       throw new Error(`未知参数：${arg}`);
     }
 
+    const absentCodexData = flag === '--data-dir' && argv.includes('--codex-plugin')
+      && (eqIndex === -1
+        ? !argv[index + 1]?.trim() || argv[index + 1].startsWith('-')
+        : !arg.slice(eqIndex + 1).trim());
+    if (absentCodexData) {
+      if (eqIndex === -1 && argv[index + 1] !== undefined && !argv[index + 1].startsWith('-')) index += 1;
+      continue;
+    }
+
     let value;
     if (eqIndex === -1) {
       const next = argv[index + 1];

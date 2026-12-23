@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { openWorkspaceDirectory, scanWorkspace } from '../panel-service.mjs';
+import { createPanelService, openWorkspaceDirectory, scanWorkspace } from '../panel-service.mjs';
 import {
   DATA_DIRECTORY_ENV_VAR,
   resolvePanelDataDirectory,
@@ -62,6 +62,42 @@ test('resolvePanelDataDirectory follows env override > explicit option > fallbac
   );
 });
 
+test('Codex data validation rejects a not-yet-created path through a junction into its install cache', async (t) => {
+  if (process.platform !== 'win32') return t.skip('junction containment is Windows-specific');
+  const base = await createTempDir(t, 'matt-codex-junction-');
+  const cache = path.join(base, 'cache');
+  const junction = path.join(base, 'outside-link');
+  await mkdir(cache);
+  try { await symlink(cache, junction, 'junction'); }
+  catch (error) {
+    if (error?.code === 'EPERM' || error?.code === 'EACCES') return t.skip('junction creation is not permitted in this environment');
+    throw error;
+  }
+  const requestedData = path.join(junction, 'new-data');
+  await assert.rejects(createPanelService({ dataDirectory: requestedData, codexInstallDirectory: cache, env: {} }), /independent|安装目录/);
+  await assert.rejects(stat(path.join(cache, 'new-data')), { code: 'ENOENT' });
+});
+
+test('Codex stores panel state outside other cache versions and the selected project', async (t) => {
+  const base = await createTempDir(t, 'matt-codex-data-boundary-');
+  const plugin = path.join(base, 'plugins', 'cache', 'market', 'matt-panel');
+  const install = path.join(plugin, '0.7.1');
+  const sibling = path.join(plugin, '0.7.0', 'panel-data');
+  const workspace = path.join(base, 'project');
+  await Promise.all([mkdir(install, { recursive: true }), mkdir(workspace, { recursive: true })]);
+  await assert.rejects(createPanelService({ dataDirectory: sibling, codexInstallDirectory: install, env: {} }), /安装目录/);
+  await assert.rejects(stat(sibling), { code: 'ENOENT' });
+
+  const service = await createPanelService({
+    dataDirectory: path.join(workspace, 'state'),
+    codexInstallDirectory: install,
+    env: {},
+  });
+  t.after(() => service.dispose());
+  await assert.rejects(service.selectRoot(workspace, 'view'), /独立于当前项目/);
+  await assert.rejects(stat(path.join(workspace, 'state', 'recent-workspaces.json')), { code: 'ENOENT' });
+});
+
 test('ui-preferences loads defaults, persists partial and concurrent updates, rejects invalid input, and recovers from corrupt JSON', async (t) => {
   const baseDir = await createTempDir(t, 'matt-ui-prefs-');
   const nestedDir = path.join(baseDir, 'nested', 'plugin-data');
@@ -103,7 +139,6 @@ test('ui-preferences loads defaults, persists partial and concurrent updates, re
 
 import { access } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { createPanelService } from '../panel-service.mjs';
 import { PROMPT_CONFIGURATION_FILENAME, PROMPT_DEFAULTS_FILENAME } from '../prompt-templates.mjs';
 
 // 测试数据目录固定在系统临时目录（os.tmpdir() 读取 TEMP）下，

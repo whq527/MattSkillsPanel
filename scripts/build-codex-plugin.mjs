@@ -3,7 +3,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { buildSingleFileHtml, EXTENSION_SOURCE_DIR, REPO_ROOT } from './build-mcp-app.mjs';
-import { collectRuntimeModules } from './build-antigravity-plugin.mjs';
+import { collectRuntimeModules, replaceDirectorySafely } from './build-antigravity-plugin.mjs';
 
 const SOURCE = path.join(REPO_ROOT, 'codex-plugin');
 export const DEFAULT_CODEX_PLUGIN_OUTPUT_DIR = path.join(REPO_ROOT, 'dist', 'codex-plugin');
@@ -23,7 +23,7 @@ export async function verifyCodexPluginDirectory(pluginDir) {
   if (args.includes('--plugin-ui') || !args.includes('--codex-plugin') || !args.includes('--data-dir') || !args.includes('${PLUGIN_DATA}') || !args.includes('${PLUGIN_ROOT}/dist/mcp-server.mjs') || args.some((arg) => arg.includes('\\'))) throw new Error('matt launch arguments do not match the portable Codex contract.');
   const skillDirs = await fs.readdir(path.join(root, 'skills'));
   if (skillDirs.length !== 1 || skillDirs[0] !== 'issue-operations') throw new Error('Only issue-operations may be packaged as a callable skill.');
-  for (const required of ['dist/mcp-server.mjs', 'app.html', 'assets/icon.svg', 'skills/issue-operations/SKILL.md', 'dist/skills/index.json']) {
+  for (const required of ['dist/mcp-server.mjs', 'dist/prompt-templates.defaults.json', 'app.html', 'assets/icon.svg', 'skills/issue-operations/SKILL.md', 'dist/skills/index.json']) {
     const stat = await fs.stat(path.join(root, required));
     if (!stat.isFile() || stat.size === 0) throw new Error(`Missing required package file: ${required}`);
   }
@@ -57,14 +57,15 @@ export async function buildCodexPlugin({ outputDir = DEFAULT_CODEX_PLUGIN_OUTPUT
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.copyFile(path.join(EXTENSION_SOURCE_DIR, ...relative.split('/')), target);
     }
+    await fs.copyFile(path.join(EXTENSION_SOURCE_DIR, 'prompt-templates.defaults.json'), path.join(stage, 'dist', 'prompt-templates.defaults.json'));
     await buildSingleFileHtml({ sourceDir: EXTENSION_SOURCE_DIR, outFile: path.join(stage, 'app.html') });
     const readOnly = path.join(stage, 'dist', 'skills');
     await fs.mkdir(readOnly, { recursive: true });
     for (const name of ['index.json', 'en', 'zh']) await fs.cp(path.join(EXTENSION_SOURCE_DIR, 'skills', name), path.join(readOnly, name), { recursive: true });
     await verifyCodexPluginDirectory(stage);
     await fs.mkdir(path.dirname(output), { recursive: true });
-    if (isDefaultOutput) await fs.rm(output, { recursive: true, force: true });
-    await fs.rename(stage, output);
+    if (isDefaultOutput) await replaceDirectorySafely(stage, output);
+    else await fs.rename(stage, output);
     return output;
   } catch (error) {
     await fs.rm(stage, { recursive: true, force: true });
