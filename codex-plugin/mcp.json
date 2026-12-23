@@ -6,6 +6,7 @@
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/dist/mcp-server.mjs",
+        "--codex-plugin",
         "--data-dir",
         "${PLUGIN_DATA}",
         "--app-html",

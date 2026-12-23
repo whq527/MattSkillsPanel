@@ -967,9 +967,25 @@ const schemas = {
   },
 };
 
-export function createIssueTools({ now = () => new Date() } = {}) {
+function isAbsoluteWorkspaceRoot(root) {
+  if (typeof root !== 'string' || !path.isAbsolute(root)) return false;
+  return process.platform !== 'win32' || /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(root);
+}
+
+export function createIssueTools({ now = () => new Date(), requireRoot = false } = {}) {
+  const schema = (base) => requireRoot ? {
+    ...base,
+    properties: {
+      ...base.properties,
+      root: { type: 'string', description: '用户确认的本地绝对工作区根路径。' },
+    },
+    required: ['root', ...(base.required ?? [])],
+  } : base;
   const wrap = (operation) => async (args = {}) => {
     const { root: requestedRoot, ...rest } = args && typeof args === 'object' ? args : {};
+    if (requireRoot && !isAbsoluteWorkspaceRoot(requestedRoot)) {
+      return receipt('rejected', '每次调用都必须提供用户确认的本地绝对工作区路径 root。', { reason: 'root_required' });
+    }
     let root;
     try {
       const candidate = typeof requestedRoot === 'string' && requestedRoot.trim() ? requestedRoot : process.cwd();
@@ -981,9 +997,9 @@ export function createIssueTools({ now = () => new Date() } = {}) {
     catch (error) { return receipt('rejected', `请求未执行：${errorMessage(error)}`, {}); }
   };
   return [
-    { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schemas.create, handler: wrap((root, args, clock) => createIssue(root, args, clock)) },
-    { name: 'issue_get', title: '读取本地 Markdown 事项', description: '读取事项字段、正文和内容指纹。', parameters: schemas.get, handler: wrap((root, args) => getIssue(root, args)) },
-    { name: 'issue_list', title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。', parameters: schemas.list, handler: wrap((root, args) => listIssues(root, args)) },
-    { name: 'issue_patch', title: '更新本地 Markdown 事项', description: '根据内容指纹安全更新已有字段、正文或追加评论；写入后把 Updated 刷新为工具时钟的当前时间。', parameters: schemas.patch, handler: wrap((root, args, clock) => patchIssue(root, args, clock)) },
+    { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: wrap((root, args, clock) => createIssue(root, args, clock)) },
+    { name: 'issue_get', title: '读取本地 Markdown 事项', description: '读取事项字段、正文和内容指纹。', parameters: schema(schemas.get), handler: wrap((root, args) => getIssue(root, args)) },
+    { name: 'issue_list', title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。', parameters: schema(schemas.list), handler: wrap((root, args) => listIssues(root, args)) },
+    { name: 'issue_patch', title: '更新本地 Markdown 事项', description: '根据内容指纹安全更新已有字段、正文或追加评论；写入后把 Updated 刷新为工具时钟的当前时间。', parameters: schema(schemas.patch), handler: wrap((root, args, clock) => patchIssue(root, args, clock)) },
   ];
 }

@@ -15,6 +15,7 @@ import {
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = { name: 'matt-local-markdown', version: '1.0.0' };
+const CODEX_ISSUE_INSTRUCTIONS = 'Use only the four Matt issue tools for local Markdown tickets. Include the user\'s confirmed, absolute workspace root on every call. Ask when the root is unclear. Do not infer it from the server cwd, MCP roots, or panel history. Before changing a ticket, call issue_get and pass its latest digest as expectedDigest. When replacing the body, pass the same digest as bodyDigest. On conflict, reread and compare before retrying. The tools maintain Updated. Read back every saved change and report rejected or partially saved writes.';
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function rpcError(id, code, message) {
@@ -72,6 +73,10 @@ export function parseMcpServerArgs(argv = []) {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === '--codex-plugin') {
+      options.codexPlugin = true;
+      continue;
+    }
     if (arg === '--ui' || arg === '--plugin-ui') {
       options.enableUi = true;
       if (arg === '--plugin-ui') options.pluginUi = true;
@@ -132,6 +137,7 @@ export function handleMessage(message, tools, options = {}) {
           ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION,
         capabilities,
         serverInfo: SERVER_INFO,
+        ...(options.instructions ? { instructions: options.instructions } : {}),
       },
     });
   }
@@ -211,6 +217,7 @@ export function createMcpSession({
   root = process.cwd(),
   enableUi = false,
   pluginUi = false,
+  codexPlugin = false,
   dataDirectory,
   appHtmlPath,
   defaultHtmlPath,
@@ -219,7 +226,7 @@ export function createMcpSession({
   panelService: providedPanelService,
   panelServiceOptions = {},
 } = {}) {
-  const issueTools = createIssueTools(now ? { now } : undefined);
+  const issueTools = createIssueTools({ now, requireRoot: codexPlugin });
   let uiEnabled = Boolean(enableUi);
   let ownedPanelServicePromise = null;
   let ownedPanelService = null;
@@ -272,6 +279,7 @@ export function createMcpSession({
       }
     }
     return dispatchMessage(message, activeTools(), {
+      instructions: codexPlugin ? CODEX_ISSUE_INSTRUCTIONS : undefined,
       resourcesEnabled: uiEnabled,
       listResources: () => (uiEnabled ? [getPanelUiResourceDescriptor()] : []),
       readResource,
@@ -302,6 +310,7 @@ export async function startStdioServer({
   root = process.cwd(),
   enableUi = false,
   pluginUi = false,
+  codexPlugin = false,
   dataDirectory,
   appHtmlPath,
   defaultHtmlPath,
@@ -314,6 +323,7 @@ export async function startStdioServer({
     root,
     enableUi,
     pluginUi,
+    codexPlugin,
     dataDirectory,
     appHtmlPath,
     defaultHtmlPath,

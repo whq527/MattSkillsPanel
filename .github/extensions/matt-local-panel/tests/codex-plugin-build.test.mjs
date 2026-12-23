@@ -14,11 +14,12 @@ test('Codex package builds portably and its actual stdio server round-trips tick
   await buildCodexPlugin({ outputDir: plugin });
   await verifyCodexPluginDirectory(plugin);
   const config = JSON.parse(await readFile(path.join(plugin, 'mcp.json'), 'utf8'));
-  assert.deepEqual(config.mcpServers.matt.args, ['${PLUGIN_ROOT}/dist/mcp-server.mjs', '--data-dir', '${PLUGIN_DATA}', '--app-html', '${PLUGIN_ROOT}/app.html']);
+  assert.deepEqual(config.mcpServers.matt.args, ['${PLUGIN_ROOT}/dist/mcp-server.mjs', '--codex-plugin', '--data-dir', '${PLUGIN_DATA}', '--app-html', '${PLUGIN_ROOT}/app.html']);
   const root = path.join(base, 'workspace with spaces');
   const data = path.join(base, 'plugin data with spaces');
   await mkdir(root, { recursive: true });
-  const server = spawn(process.execPath, [path.join(plugin, 'dist', 'mcp-server.mjs'), '--data-dir', data, '--app-html', path.join(plugin, 'app.html')], { cwd: plugin, stdio: ['pipe', 'pipe', 'pipe'] });
+  const args = config.mcpServers.matt.args.map((arg) => arg.replace('${PLUGIN_ROOT}', plugin).replace('${PLUGIN_DATA}', data));
+  const server = spawn(process.execPath, args, { cwd: plugin, stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = [];
   let pending = '';
   server.stdout.setEncoding('utf8');
@@ -39,6 +40,14 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     assert.deepEqual(listed.result.tools.map((tool) => tool.name).sort(), ['issue_create', 'issue_get', 'issue_list', 'issue_patch']);
     const initialized = await request('initialize');
     assert.deepEqual(initialized.result.capabilities, { tools: {} });
+    assert.match(initialized.result.instructions, /expectedDigest/);
+    assert.match(initialized.result.instructions, /bodyDigest/);
+    for (const tool of listed.result.tools) assert.ok(tool.inputSchema.required.includes('root'));
+    for (const args of [{}, { root: '.' }, { root: '\\workspace' }]) {
+      const denied = await request('tools/call', { name: 'issue_list', arguments: args });
+      assert.equal(denied.result.isError, true);
+      assert.match(denied.result.content[0].text, /root/);
+    }
     const create = await request('tools/call', { name: 'issue_create', arguments: { root, feature: 'smoke', kind: 'ticket', ticketType: 'task', title: 'Codex package smoke', body: 'Initial body' } });
     const receipt = JSON.parse(create.result.content[0].text);
     assert.equal(receipt.status, 'saved');
@@ -47,6 +56,8 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     assert.equal(issue.status, 'saved');
     const patch = await request('tools/call', { name: 'issue_patch', arguments: { root, feature: 'smoke', kind: 'ticket', number: 1, expectedDigest: issue.data.digest, bodyDigest: issue.data.digest, body: 'Verified body' } });
     assert.equal(JSON.parse(patch.result.content[0].text).status, 'saved', patch.result.content[0].text);
+    const stale = await request('tools/call', { name: 'issue_patch', arguments: { root, feature: 'smoke', kind: 'ticket', number: 1, expectedDigest: issue.data.digest, bodyDigest: issue.data.digest, body: 'Overwritten body' } });
+    assert.equal(stale.result.isError, true);
     const readback = await request('tools/call', { name: 'issue_get', arguments: { root, feature: 'smoke', kind: 'ticket', number: 1 } });
     assert.match(JSON.stringify(JSON.parse(readback.result.content[0].text)), /Verified body/);
     const enumeration = await request('tools/call', { name: 'issue_list', arguments: { root, feature: 'smoke' } });

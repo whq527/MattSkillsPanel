@@ -20,7 +20,7 @@ export async function verifyCodexPluginDirectory(pluginDir) {
   if (manifest.name !== 'matt-panel' || manifest.extensions?.['com.openai']?.interface?.displayName !== 'Matt Panel') throw new Error('Codex plugin identity is invalid.');
   if (!config.mcpServers?.matt || config.mcpServers.matt.command !== 'node') throw new Error('mcp.json must declare the matt Node server.');
   const args = config.mcpServers.matt.args;
-  if (args.includes('--plugin-ui') || !args.includes('--data-dir') || !args.includes('${PLUGIN_DATA}') || !args.includes('${PLUGIN_ROOT}/dist/mcp-server.mjs') || args.some((arg) => arg.includes('\\'))) throw new Error('matt launch arguments do not match the portable Codex contract.');
+  if (args.includes('--plugin-ui') || !args.includes('--codex-plugin') || !args.includes('--data-dir') || !args.includes('${PLUGIN_DATA}') || !args.includes('${PLUGIN_ROOT}/dist/mcp-server.mjs') || args.some((arg) => arg.includes('\\'))) throw new Error('matt launch arguments do not match the portable Codex contract.');
   const skillDirs = await fs.readdir(path.join(root, 'skills'));
   if (skillDirs.length !== 1 || skillDirs[0] !== 'issue-operations') throw new Error('Only issue-operations may be packaged as a callable skill.');
   for (const required of ['dist/mcp-server.mjs', 'app.html', 'assets/icon.svg', 'skills/issue-operations/SKILL.md', 'dist/skills/index.json']) {

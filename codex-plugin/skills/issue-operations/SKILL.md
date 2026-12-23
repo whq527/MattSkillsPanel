@@ -1,10 +1,23 @@
 ---
 name: issue-operations
-description: Use the Matt MCP tools to list, read, create, and safely update local Markdown issues.
+description: Use when listing, reading, creating, or updating local Markdown specs, maps, or tickets through Matt Panel.
 ---
 
 # Matt issue operations
 
-Use `mcp__matt` and its `issue_list`, `issue_get`, `issue_create`, and `issue_patch` tools (some clients expose these as `mcp__matt__issue_*`). These correspond to the `matt-issue_*` names used by shared templates.
+In Codex, use `$matt-panel:issue-operations` to invoke this skill explicitly. Use the tool names exposed by the host.
 
-Pass an explicitly confirmed absolute workspace path as `root` on every call. For updates, read with `issue_get` first and pass its latest `digest` as `expectedDigest`; when replacing a body, also pass the same value as `bodyDigest`. On conflict, reread and inspect the difference. After a write, read the issue back and report any failure or partial success.
+| Host | Names |
+| --- | --- |
+| VS Code / Copilot | `matt-issue_list`, `matt-issue_get`, `matt-issue_create`, `matt-issue_patch` |
+| Antigravity | `issue_list`, `issue_get`, `issue_create`, `issue_patch` under `matt-panel_matt` |
+| Codex | The same four tools under `mcp__matt`, sometimes exposed as `mcp__matt__issue_*` |
+
+Pass the user's confirmed absolute workspace `root` every time. Ask if the root is unclear. Verify it independently of the server cwd, MCP roots, and panel history. Make all ticket writes through the tools. They maintain `Updated`.
+
+- `issue_list` with `{"root":"C:/work/project","feature":"example"}`.
+- `issue_create` with `{"root":"C:/work/project","feature":"example","kind":"ticket","ticketType":"task","title":"Example","body":"Acceptance criteria"}`.
+- `issue_get` with `{"root":"C:/work/project","feature":"example","kind":"ticket","number":1}`.
+- `issue_patch` with `{"root":"C:/work/project","feature":"example","kind":"ticket","number":1,"expectedDigest":"<latest digest>","bodyDigest":"<latest digest>","body":"New acceptance criteria"}`.
+
+Read the latest issue before patching. Pass its `digest` as `expectedDigest` and pass the same value as `bodyDigest` when supplying a replacement body. On conflict, reread, compare the changes, and resolve the difference before retrying. Read back the result of every write. Report a rejected write or a partial success and identify what still needs confirmation.
