@@ -27,6 +27,8 @@ export const FONT_SIZE_SPECS = Object.freeze([
   }),
 ]);
 
+export const MANUAL_CLIPBOARD_COPY_REQUIRED = 'MANUAL_CLIPBOARD_COPY_REQUIRED';
+
 export const DEFAULT_UI_PREFERENCES = Object.freeze({
   theme: 'system',
   baseFontSize: 14,
@@ -316,7 +318,7 @@ export function createPreferenceCoordinator(host, domHooks) {
 
   function renderTheme() {
     if (selectedTheme === 'system') {
-      const effectiveTheme = currentHostTheme?.theme ?? null;
+      const effectiveTheme = currentHostTheme?.theme ?? domHooks.getSystemTheme?.() ?? null;
       domHooks.applyThemeSelection('system', effectiveTheme);
       syncHostCssVariables(currentHostTheme?.styles || null);
       return;
@@ -536,9 +538,14 @@ export function createPreferenceCoordinator(host, domHooks) {
     if (initial) {
       applyHostTheme(initial);
     }
-    return host.preferences.subscribeHostTheme((nextHostTheme) => {
+    const unbindHost = host.preferences.subscribeHostTheme((nextHostTheme) => {
       applyHostTheme(nextHostTheme);
     });
+    const unbindSystem = domHooks.subscribeSystemTheme?.(() => renderTheme());
+    return () => {
+      unbindHost?.();
+      unbindSystem?.();
+    };
   }
 
   return Object.freeze({

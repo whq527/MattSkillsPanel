@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "matt": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/dist/mcp-server.mjs",
+        "--codex-plugin",
+        "--data-dir",
+        "${PLUGIN_DATA}",
+        "--app-html",
+        "${PLUGIN_ROOT}/app.html"
+      ]
+    }
+  }
+}

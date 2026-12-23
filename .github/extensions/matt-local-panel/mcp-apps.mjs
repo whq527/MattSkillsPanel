@@ -98,6 +98,12 @@ export function clientSupportsMcpApps(initializeParams) {
   return false;
 }
 
+export function clientSupportsCodexMcpApps(initializeParams) {
+  const extensions = initializeParams?.capabilities?.extensions;
+  const extension = isRecord(extensions) ? extensions['io.modelcontextprotocol/ui'] : undefined;
+  return supportsMcpAppMimeType(extension);
+}
+
 export function getPanelUiResourceDescriptor() {
   return {
     uri: APP_RESOURCE_URI,
@@ -201,6 +207,12 @@ function requireInstanceId(args) {
   return raw.trim();
 }
 
+function assertCodexAbsoluteRoot(root, codexPlugin) {
+  if (codexPlugin && process.platform === 'win32' && typeof root === 'string' && !/^[a-z]:[\\/]/i.test(root.trim())) {
+    throw new RequestError(400, 'Codex 工作区路径必须是带盘符根的绝对路径。');
+  }
+}
+
 function appSuccess(data) {
   return {
     content: [{ type: 'text', text: JSON.stringify(data) }],
@@ -250,7 +262,7 @@ const APP_ONLY_META = Object.freeze({
   }),
 });
 
-export function createPanelMcpTools({ getPanelService }) {
+export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
   if (typeof getPanelService !== 'function') {
     throw new TypeError('getPanelService 必须是函数。');
   }
@@ -273,7 +285,17 @@ export function createPanelMcpTools({ getPanelService }) {
       _meta: {
         ui: {
           resourceUri: APP_RESOURCE_URI,
+          ...(codexPlugin ? { visibility: ['app'] } : {}),
         },
+        ...(codexPlugin ? {
+          'openai/ui': {
+            resourceUri: APP_RESOURCE_URI,
+            entrypoints: [
+              { type: 'thread', title: PANEL_ENTRY_TITLE },
+              { type: 'global', title: PANEL_ENTRY_TITLE },
+            ],
+          },
+        } : {}),
         'com.google.antigravity/ui': {
           entrypoints: [
             { type: 'aux_pane', title: PANEL_ENTRY_TITLE },
@@ -286,6 +308,7 @@ export function createPanelMcpTools({ getPanelService }) {
         const args = isRecord(rawArgs) ? rawArgs : {};
         const hasExplicitRoot = Object.hasOwn(args, 'root') && args.root !== undefined;
         try {
+          assertCodexAbsoluteRoot(args.root, codexPlugin);
           const service = await getPanelService();
           const resolved = await service.resolveStartupWorkspace({
             root: args.root,
@@ -302,6 +325,7 @@ export function createPanelMcpTools({ getPanelService }) {
                 status: 'empty',
                 root: null,
                 workspaceSource: 'empty',
+                ...(codexPlugin ? { hostMode: 'codex-plugin' } : {}),
                 workspaceMessage: resolved.workspaceMessage,
                 scratchPresent: false,
                 counts: { parents: 0, tickets: 0, unowned: 0, errors: 0 },
@@ -328,6 +352,7 @@ export function createPanelMcpTools({ getPanelService }) {
               status: 'ready',
               root: resolved.root,
               workspaceSource: resolved.workspaceSource,
+              ...(codexPlugin ? { hostMode: 'codex-plugin' } : {}),
               workspaceMessage: null,
               scratchPresent: result.scratchPresent,
               counts,
@@ -347,6 +372,7 @@ export function createPanelMcpTools({ getPanelService }) {
               error: message,
               root: null,
               workspaceSource: hasExplicitRoot ? 'invalid-explicit-root' : 'error',
+              ...(codexPlugin ? { hostMode: 'codex-plugin' } : {}),
               workspaceMessage: message,
               scratchPresent: false,
               counts: { parents: 0, tickets: 0, unowned: 0, errors: 0 },
@@ -375,12 +401,14 @@ export function createPanelMcpTools({ getPanelService }) {
       handler: wrapAppTool(async (args) => {
         const instanceId = requireInstanceId(args);
         const hasExplicitRoot = Object.hasOwn(args, 'root') && args.root !== undefined;
+        assertCodexAbsoluteRoot(args.root, codexPlugin);
         const service = await getPanelService();
-        return service.openViewSession({
+        const snapshot = await service.openViewSession({
           instanceId,
           root: args.root,
           hasExplicitRoot,
         });
+        return codexPlugin ? { ...snapshot, hostMode: 'codex-plugin' } : snapshot;
       }),
     },
     {
@@ -400,6 +428,7 @@ export function createPanelMcpTools({ getPanelService }) {
       rawResult: true,
       handler: wrapAppTool(async (args) => {
         const instanceId = requireInstanceId(args);
+        assertCodexAbsoluteRoot(args.root, codexPlugin);
         const service = await getPanelService();
         const snapshot = await service.selectRoot(args.root, instanceId);
         return withViewMeta(snapshot, instanceId);

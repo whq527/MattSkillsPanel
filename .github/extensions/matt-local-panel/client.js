@@ -28,6 +28,7 @@ import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
   FONT_SIZE_SPECS,
+  MANUAL_CLIPBOARD_COPY_REQUIRED,
   createHostSession,
   createPreferenceCoordinator,
 } from './panel-host.mjs';
@@ -116,6 +117,7 @@ const cancelRootButton = document.getElementById('cancel-root');
 const notice = document.getElementById('notice');
 const reorderAnnouncer = document.getElementById('reorder-announcer');
 const workspaceView = document.getElementById('workspace-view');
+const sessionBoundary = document.getElementById('session-boundary');
 const snapshotStale = document.getElementById('snapshot-stale');
 const objectList = document.getElementById('object-list');
 // 宽版面把药丸与卡片收进同一个滚动容器；窄版面它不滚动，整页滚动照旧。
@@ -774,9 +776,15 @@ function applyThemeDom(selectedTheme, effectiveTheme) {
 }
 
 function createPanelPreferenceCoordinator() {
+  const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)');
   return createPreferenceCoordinator(host, {
     applyFontSizeValue: applyFontSizeDom,
     applyThemeSelection: applyThemeDom,
+    getSystemTheme: () => systemTheme ? (systemTheme.matches ? 'dark' : 'light') : null,
+    subscribeSystemTheme: (listener) => {
+      systemTheme?.addEventListener?.('change', listener);
+      return () => systemTheme?.removeEventListener?.('change', listener);
+    },
     setHostCssVariable: (name, value) => document.documentElement.style.setProperty(name, value),
     removeHostCssVariable: (name) => document.documentElement.style.removeProperty(name),
     setError: (message) => {
@@ -3698,7 +3706,19 @@ function closeSkillDetail(restoreFocus = true) {
 
 // 所有复制路径共用一处剪贴板能力检查；失败原因由调用方决定如何报告。
 async function writeClipboard(text) {
-  await host.writeClipboard(text);
+  try {
+    await host.writeClipboard(text);
+  } catch (error) {
+    if (error?.code === MANUAL_CLIPBOARD_COPY_REQUIRED) {
+      const dialog = document.getElementById('manual-copy-dialog');
+      const field = document.getElementById('manual-copy-text');
+      field.value = text;
+      if (!dialog.open) dialog.showModal();
+      field.focus();
+      field.select();
+    }
+    throw error;
+  }
 }
 
 async function copySkillCommand(skill) {
@@ -4701,6 +4721,9 @@ async function restoreSessionState() {
   try {
     const restored = await host.transport.getSession();
     if (loadSeq !== workspaceLoadSeq) return;
+    if (restored.hostMode === 'codex-plugin' && sessionBoundary) {
+      sessionBoundary.textContent = '只读扫描当前项目的任务和文档。';
+    }
     promptConfiguration = restored.promptTemplates || null;
     adoptProjectOrderFields(restored);
     if (restored.root) {

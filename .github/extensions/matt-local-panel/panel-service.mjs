@@ -600,6 +600,7 @@ export async function createPanelService({
   openFile = openMarkdownInVSCode,
   writeClipboard = writeSystemClipboard,
   dataDirectory,
+  codexInstallDirectory,
   env = process.env,
   promptConfigDirectory,
   promptDefaultsDirectory,
@@ -631,10 +632,45 @@ export async function createPanelService({
     }
   }
 
-  const resolvedDataDirectory = resolvePanelDataDirectory({
+  let resolvedDataDirectory = resolvePanelDataDirectory({
     dataDirectory,
     env,
+    requireExplicit: Boolean(codexInstallDirectory),
   });
+
+  if (codexInstallDirectory) {
+    const install = await fs.realpath(codexInstallDirectory);
+    const managedCache = path.resolve(install, '..', '..', '..');
+    const cache = path.basename(managedCache).toLowerCase() === 'cache'
+      && path.basename(path.dirname(managedCache)).toLowerCase() === 'plugins' ? managedCache : install;
+    let ancestor = resolvedDataDirectory;
+    const suffix = [];
+    while (true) {
+      try { ancestor = await fs.realpath(ancestor); break; }
+      catch (error) {
+        if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) throw error;
+        suffix.unshift(path.basename(ancestor));
+        ancestor = parent;
+      }
+    }
+    const canonicalCandidate = path.resolve(ancestor, ...suffix);
+    if (isWithin(cache, canonicalCandidate)) throw new Error('Codex 面板数据目录必须独立于安装目录。');
+    await fs.mkdir(resolvedDataDirectory, { recursive: true });
+    const actualDirectory = await fs.realpath(resolvedDataDirectory);
+    if (isWithin(cache, actualDirectory)) throw new Error('Codex 面板数据目录不能指向安装目录。');
+    await fs.access(actualDirectory, fsConstants.R_OK | fsConstants.W_OK);
+    resolvedDataDirectory = actualDirectory;
+  }
+
+  const validatePanelWorkspaceRoot = async (candidate) => {
+    const workspace = await validateWorkspaceRoot(candidate);
+    if (codexInstallDirectory && isWithin(workspace, resolvedDataDirectory)) {
+      throw new RequestError(400, 'Codex 面板数据目录必须独立于当前项目。');
+    }
+    return workspace;
+  };
 
   if (promptConfigDirectory !== undefined) assertNonEmptyDirectory(promptConfigDirectory, 'promptConfigDirectory');
   if (promptDefaultsDirectory !== undefined) assertNonEmptyDirectory(promptDefaultsDirectory, 'promptDefaultsDirectory');
@@ -793,7 +829,7 @@ export async function createPanelService({
 
     let root;
     try {
-      root = await validateWorkspaceRoot(workingDirectory);
+      root = await validatePanelWorkspaceRoot(workingDirectory);
     } catch (error) {
       instance.workspaceMessage = `当前会话工作目录不可用：${error.message} 可手动选择并确认目录，包括空项目。`;
       return finish();
@@ -945,7 +981,7 @@ export async function createPanelService({
   } = {}) => {
     const priorCandidateKeySet = priorKeys ?? await priorCandidateKeys(priorCurrentRoot);
     if (hasExplicitRoot) {
-      const root = await validateWorkspaceRoot(requestedRoot);
+      const root = await validatePanelWorkspaceRoot(requestedRoot);
       const scanned = await scanWorkspace(root);
       if (recordExplicit) await recordRecentWorkspaceSafely(root);
       const orderFields = await orderFieldsForRoot(root, priorCandidateKeySet);
@@ -960,7 +996,7 @@ export async function createPanelService({
 
     if (typeof defaultWorkingDirectory === 'string' && defaultWorkingDirectory.trim()) {
       try {
-        const cwdRoot = await validateWorkspaceRoot(defaultWorkingDirectory);
+        const cwdRoot = await validatePanelWorkspaceRoot(defaultWorkingDirectory);
         const scanned = await scanWorkspace(cwdRoot);
         if (scanned.result.scratchPresent) {
           await recordAutoDiscoveredRootSafely(cwdRoot);
@@ -980,7 +1016,7 @@ export async function createPanelService({
     const recentList = await loadRecentWorkspaces(effectiveRecentWorkspacesDir);
     for (const candidate of recentList) {
       try {
-        const recentRoot = await validateWorkspaceRoot(candidate);
+        const recentRoot = await validatePanelWorkspaceRoot(candidate);
         const scanned = await scanWorkspace(recentRoot);
         return {
           root: recentRoot,
@@ -1011,7 +1047,7 @@ export async function createPanelService({
     pruneIdleInstances();
     if (hasExplicitRoot && !tabInstances.has(instanceId)) {
       // 新视图传入非法目录时先校验，避免在满额时挤掉健康视图的 LRU 槽位。
-      await validateWorkspaceRoot(requestedRoot);
+      await validatePanelWorkspaceRoot(requestedRoot);
     }
 
     const { instance, created } = getOrCreateTabInstance(instanceId);
@@ -1052,7 +1088,7 @@ export async function createPanelService({
   const resolveConfirmedRoot = async (instance, mismatchMessage) => {
     if (!instance.root) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
     const recordedRoot = instance.root;
-    const root = await validateWorkspaceRoot(recordedRoot);
+    const root = await validatePanelWorkspaceRoot(recordedRoot);
     if (root !== recordedRoot) throw new RequestError(409, mismatchMessage);
     return root;
   };
@@ -1089,7 +1125,7 @@ export async function createPanelService({
     getDefaultRoot: async () => {
       if (!defaultInstance.root) return null;
       try {
-        const root = await validateWorkspaceRoot(defaultInstance.root);
+        const root = await validatePanelWorkspaceRoot(defaultInstance.root);
         return root === defaultInstance.root ? root : null;
       } catch {
         return null;
@@ -1118,13 +1154,13 @@ export async function createPanelService({
       pruneIdleInstances();
       if (instanceId && !tabInstances.has(instanceId)) {
         // 新标签页传入非法目录时先校验，避免在满额时挤掉健康标签页的 LRU 槽位。
-        await validateWorkspaceRoot(requestedRoot);
+        await validatePanelWorkspaceRoot(requestedRoot);
       }
       const instance = instanceId ? getOrCreateTabInstance(instanceId).instance : defaultInstance;
       return enqueueOn(instance, async () => {
         const priorKeys = await priorCandidateKeys(instance.root);
         resetWorkspaceState(instance);
-        const root = await validateWorkspaceRoot(requestedRoot);
+        const root = await validatePanelWorkspaceRoot(requestedRoot);
         instance.refreshRoot = root;
         const scanned = await scanWorkspace(root);
         applyScannedWorkspace(instance, root, scanned, 'manual');
@@ -1138,7 +1174,7 @@ export async function createPanelService({
         const recordedRoot = instance.root || instance.refreshRoot;
         if (!recordedRoot) throw new RequestError(409, '请先选择或自动识别当前工作区目录。');
         try {
-          const root = await validateWorkspaceRoot(recordedRoot);
+          const root = await validatePanelWorkspaceRoot(recordedRoot);
           if (root !== recordedRoot) throw new Error('目录真实路径已变化；为避免刷新其他目录，已拒绝本次扫描。');
           const { result, internals, bodies } = await scanWorkspace(root);
           instance.refreshRoot = root;

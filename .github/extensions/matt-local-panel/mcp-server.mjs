@@ -1,12 +1,13 @@
 import { createInterface } from 'node:readline';
-import { realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
 import { createIssueTools } from './tools.mjs';
 import { createPanelService } from './panel-service.mjs';
 import {
   McpRpcError,
+  clientSupportsCodexMcpApps,
   clientSupportsMcpApps,
   createPanelMcpTools,
   getPanelUiResourceDescriptor,
@@ -15,6 +16,7 @@ import {
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = { name: 'matt-local-markdown', version: '1.0.0' };
+const CODEX_ISSUE_INSTRUCTIONS = 'Use only the four Matt issue tools for local Markdown tickets. Include the user\'s confirmed, absolute workspace root on every call. Ask when the root is unclear. Do not infer it from the server cwd, MCP roots, or panel history. Before changing a ticket, call issue_get and pass its latest digest as expectedDigest. When replacing the body, pass the same digest as bodyDigest. On conflict, reread and compare before retrying. The tools maintain Updated. Read back every saved change and report rejected or partially saved writes.';
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function rpcError(id, code, message) {
@@ -72,6 +74,10 @@ export function parseMcpServerArgs(argv = []) {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === '--codex-plugin') {
+      options.codexPlugin = true;
+      continue;
+    }
     if (arg === '--ui' || arg === '--plugin-ui') {
       options.enableUi = true;
       if (arg === '--plugin-ui') options.pluginUi = true;
@@ -83,6 +89,15 @@ export function parseMcpServerArgs(argv = []) {
     const spec = VALUE_FLAG_SPECS.get(flag);
     if (!spec) {
       throw new Error(`未知参数：${arg}`);
+    }
+
+    const absentCodexData = flag === '--data-dir' && argv.includes('--codex-plugin')
+      && (eqIndex === -1
+        ? !argv[index + 1]?.trim() || argv[index + 1].startsWith('-')
+        : !arg.slice(eqIndex + 1).trim());
+    if (absentCodexData) {
+      if (eqIndex === -1 && argv[index + 1] !== undefined && !argv[index + 1].startsWith('-')) index += 1;
+      continue;
     }
 
     let value;
@@ -120,10 +135,11 @@ export function handleMessage(message, tools, options = {}) {
   const respond = (response) => hasId ? response : null;
   const params = isRecord(message.params) ? message.params : {};
   const resourcesEnabled = Boolean(options.resourcesEnabled);
+  const resourceDiscoveryEnabled = Boolean(options.resourceDiscoveryEnabled ?? resourcesEnabled);
 
   if (message.method === 'notifications/initialized') return null;
   if (message.method === 'initialize') {
-    const capabilities = resourcesEnabled ? { tools: {}, resources: {} } : { tools: {} };
+    const capabilities = resourceDiscoveryEnabled ? { tools: {}, resources: {} } : { tools: {} };
     return respond({
       jsonrpc: '2.0',
       id,
@@ -131,7 +147,8 @@ export function handleMessage(message, tools, options = {}) {
         protocolVersion: typeof params.protocolVersion === 'string' && params.protocolVersion
           ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION,
         capabilities,
-        serverInfo: SERVER_INFO,
+        serverInfo: options.serverInfo ?? SERVER_INFO,
+        ...(options.instructions ? { instructions: options.instructions } : {}),
       },
     });
   }
@@ -153,7 +170,7 @@ export function handleMessage(message, tools, options = {}) {
     const args = isRecord(params.arguments) ? params.arguments : {};
     return { type: 'tool-call', hasId, id, tool, args };
   }
-  if (resourcesEnabled && message.method === 'resources/list') {
+  if (resourceDiscoveryEnabled && message.method === 'resources/list') {
     const resources = typeof options.listResources === 'function' ? options.listResources() : [];
     return respond({
       jsonrpc: '2.0',
@@ -207,10 +224,21 @@ export async function dispatchMessage(message, tools, options = {}) {
   return action;
 }
 
+function readCodexPluginVersion() {
+  try {
+    const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
+    return manifest.name === 'matt-panel' && /^\d+\.\d+\.\d+$/.test(manifest.version)
+      ? manifest.version : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createMcpSession({
   root = process.cwd(),
   enableUi = false,
   pluginUi = false,
+  codexPlugin = false,
   dataDirectory,
   appHtmlPath,
   defaultHtmlPath,
@@ -219,7 +247,9 @@ export function createMcpSession({
   panelService: providedPanelService,
   panelServiceOptions = {},
 } = {}) {
-  const issueTools = createIssueTools(now ? { now } : undefined);
+  const pluginVersion = codexPlugin ? readCodexPluginVersion() : null;
+  const serverInfo = pluginVersion ? { ...SERVER_INFO, version: pluginVersion } : SERVER_INFO;
+  const issueTools = createIssueTools({ now, requireRoot: codexPlugin, pluginVersion });
   let uiEnabled = Boolean(enableUi);
   let ownedPanelServicePromise = null;
   let ownedPanelService = null;
@@ -229,9 +259,10 @@ export function createMcpSession({
     if (providedPanelService) return providedPanelService;
     if (!ownedPanelServicePromise) {
       ownedPanelServicePromise = createPanelService({
-        sessionWorkingDirectory: root,
+        ...(codexPlugin ? {} : { sessionWorkingDirectory: root }),
         pluginUi,
         ...(dataDirectory !== undefined ? { dataDirectory } : {}),
+        ...(codexPlugin ? { codexInstallDirectory: path.dirname(path.dirname(fileURLToPath(import.meta.url))) } : {}),
         env,
         ...panelServiceOptions,
       }).then((service) => {
@@ -251,11 +282,11 @@ export function createMcpSession({
 
   let panelTools = null;
   const activeTools = () => {
-    if (!uiEnabled) return issueTools;
+    if (!uiEnabled && !codexPlugin) return issueTools;
     if (!panelTools) {
-      panelTools = createPanelMcpTools({ getPanelService });
+      panelTools = createPanelMcpTools({ getPanelService, codexPlugin });
     }
-    return [...issueTools, ...panelTools];
+    return uiEnabled ? [...issueTools, ...panelTools] : [...issueTools, panelTools[0]];
   };
 
   const readResource = (uri) => readPanelUiResource({
@@ -267,13 +298,18 @@ export function createMcpSession({
 
   const dispatch = async (message) => {
     if (isRecord(message) && message.jsonrpc === '2.0' && message.method === 'initialize') {
-      if (!uiEnabled && clientSupportsMcpApps(message.params)) {
+      if (!uiEnabled && (codexPlugin
+        ? clientSupportsCodexMcpApps(message.params)
+        : clientSupportsMcpApps(message.params))) {
         uiEnabled = true;
       }
     }
     return dispatchMessage(message, activeTools(), {
+      instructions: codexPlugin ? CODEX_ISSUE_INSTRUCTIONS : undefined,
+      serverInfo,
       resourcesEnabled: uiEnabled,
-      listResources: () => (uiEnabled ? [getPanelUiResourceDescriptor()] : []),
+      resourceDiscoveryEnabled: uiEnabled || codexPlugin,
+      listResources: () => (uiEnabled || codexPlugin ? [getPanelUiResourceDescriptor()] : []),
       readResource,
     });
   };
@@ -302,6 +338,7 @@ export async function startStdioServer({
   root = process.cwd(),
   enableUi = false,
   pluginUi = false,
+  codexPlugin = false,
   dataDirectory,
   appHtmlPath,
   defaultHtmlPath,
@@ -314,6 +351,7 @@ export async function startStdioServer({
     root,
     enableUi,
     pluginUi,
+    codexPlugin,
     dataDirectory,
     appHtmlPath,
     defaultHtmlPath,

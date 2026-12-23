@@ -32,6 +32,7 @@ export function resolvePanelDataDirectory({
   dataDirectory,
   env = process.env,
   fallbackDirectory = defaultDataDirectory,
+  requireExplicit = false,
 } = {}) {
   const fallback = normalizeOptionalDirectory(fallbackDirectory, 'fallbackDirectory');
   if (!fallback) throw new TypeError('fallbackDirectory 必须是非空路径字符串。');
@@ -39,6 +40,14 @@ export function resolvePanelDataDirectory({
   const explicit = normalizeOptionalDirectory(dataDirectory, 'dataDirectory');
   const rawEnv = env && typeof env === 'object' ? env[DATA_DIRECTORY_ENV_VAR] : undefined;
   const fromEnv = typeof rawEnv === 'string' && rawEnv.trim() ? rawEnv.trim() : null;
+
+  if (requireExplicit) {
+    const selected = fromEnv ?? explicit;
+    if (!selected) throw new TypeError('Codex 插件必须通过 MATT_PANEL_DATA_DIR 或 --data-dir 指定面板数据目录。');
+    const volumeRooted = process.platform !== 'win32' || /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(selected);
+    if (!path.isAbsolute(selected) || !volumeRooted) throw new TypeError('Codex 面板数据目录必须是绝对路径。');
+    return path.resolve(selected);
+  }
 
   return path.resolve(fromEnv ?? explicit ?? fallback);
 }

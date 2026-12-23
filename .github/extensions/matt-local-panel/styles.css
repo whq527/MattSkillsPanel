@@ -975,6 +975,14 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   font-size: .78rem;
   overflow-wrap: anywhere;
 }
+.path-dialog #manual-copy-text {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  color: inherit;
+  background: var(--surface);
+}
+
 .session-boundary {
   margin: 0 0 8px;
   color: var(--muted);
