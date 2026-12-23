@@ -17,7 +17,7 @@
       <div class="toolbar-row toolbar-primary-row">
         <div class="directory-control">
           <button type="button" id="directory-actions-toggle" class="directory-actions-toggle"
-            aria-label="项目目录操作与初始化" title="手动输入项目目录或复制初始化提示词"
+            aria-label="项目目录操作与初始化" title="手动输入项目目录、复制初始化提示词或打开当前项目目录"
             aria-haspopup="menu" aria-expanded="false" aria-controls="directory-menu">
             <svg class="directory-actions-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
               <path d="M6.8 2.2h2.4l.4 1.6c.4.15.78.36 1.12.63l1.55-.52 1.2 2.08-1.18 1.08c.05.3.08.61.08.93s-.03.63-.08.93l1.18 1.08-1.2 2.08-1.55-.52c-.34.27-.72.48-1.12.63l-.4 1.6H6.8l-.4-1.6c-.4-.15-.78-.36-1.12-.63l-1.55.52-1.2-2.08 1.18-1.08a5.4 5.4 0 0 1 0-1.86L2.53 5.99l1.2-2.08 1.55.52c.34-.27.72-.48 1.12-.63z"
@@ -25,63 +25,59 @@
               <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.25"/>
             </svg>
           </button>
-          <button type="button" id="directory-switch" class="directory-button" aria-haspopup="menu"
-            aria-expanded="false" aria-controls="recent-workspaces-menu"
-            aria-label="切换历史项目" title="切换历史项目">
-            <span class="toolbar-icon" aria-hidden="true">▰</span>
-            <span id="directory-name">未选择项目</span>
-            <span class="directory-caret" aria-hidden="true">▾</span>
-          </button>
-          <button type="button" id="directory-open" class="directory-open-button" aria-disabled="true"
-            aria-label="尚未选择项目目录" title="尚未选择项目目录">
-            <svg class="directory-open-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
-              <path d="M1.8 4.4h4.1l1.3 1.6h7v6.1a.9.9 0 0 1-.9.9H2.7a.9.9 0 0 1-.9-.9z"
-                fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.25"/>
-            </svg>
-          </button>
           <div id="directory-menu" class="toolbar-menu" role="menu" hidden aria-label="项目目录操作与初始化">
             <button type="button" id="manual-root" class="menu-action" role="menuitem">手动输入项目目录…</button>
             <button type="button" id="initialize-project" class="menu-action" role="menuitem">复制初始化提示词</button>
-          </div>
-          <div id="recent-workspaces-menu" class="toolbar-menu recent-workspaces-menu" role="menu" hidden aria-label="历史项目列表">
-            <p class="menu-empty">暂无历史项目</p>
+            <button type="button" id="open-project-directory" class="menu-action" role="menuitem"
+              aria-disabled="true" title="尚未选择项目目录，暂不可打开"
+              aria-label="打开当前项目目录（不可用：尚未选择项目目录）">打开当前项目目录</button>
           </div>
         </div>
 
+        <div id="project-strip" class="project-strip">
+          <div id="project-tabs-viewport" class="project-tabs-viewport">
+            <div id="project-tabs-track" class="project-tabs-track" role="list" aria-label="项目标签">
+              <span class="project-strip-empty" title="尚未选择项目；请从首个菜单选择项目目录">未选择项目</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="toolbar-end">
+          <button type="button" id="prompt-templates" class="toolbar-button"
+            aria-label="提示词模板" title="提示词模板">
+            <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+              <path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8h4M6 10.5h4"
+                fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+            </svg>
+            <span class="toolbar-button-label">提示词模板</span>
+          </button>
+          <button type="button" id="panel-settings" class="toolbar-button"
+            aria-label="设置" title="设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="panel-settings-dialog">
+            <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+              <path d="M3 4h10M3 8h10M3 12h10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.3"/>
+              <circle cx="6" cy="4" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
+              <circle cx="10" cy="8" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
+              <circle cx="7" cy="12" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
+            </svg>
+            <span class="toolbar-button-label">设置</span>
+          </button>
+          <button type="button" id="skills" class="toolbar-button"
+            aria-label="技能" title="浏览随扩展提供的 Matt 技能目录，复制斜杠命令">
+            <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+              <path d="M2.5 12.5 6 3.5h1.2l3.5 9M4 9.5h4.2M12 3.5v9" fill="none"
+                stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
+            </svg>
+            <span class="toolbar-button-label">技能</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="toolbar-row toolbar-shortcuts-row" role="group" aria-label="快捷操作">
         <button type="button" id="refresh-workspace" class="toolbar-button"
           aria-label="重新检查当前项目初始化状态并刷新预览" title="重新检查当前项目是否已初始化">
           <span class="toolbar-icon refresh-icon" aria-hidden="true">↻</span>
           <span class="toolbar-button-label">刷新</span>
         </button>
-        <button type="button" id="prompt-templates" class="toolbar-button"
-          aria-label="提示词模板" title="提示词模板">
-          <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
-            <path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8h4M6 10.5h4"
-              fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
-          </svg>
-          <span class="toolbar-button-label">提示词模板</span>
-        </button>
-        <button type="button" id="panel-settings" class="toolbar-button"
-          aria-label="设置" title="设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="panel-settings-dialog">
-          <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
-            <path d="M3 4h10M3 8h10M3 12h10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.3"/>
-            <circle cx="6" cy="4" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
-            <circle cx="10" cy="8" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
-            <circle cx="7" cy="12" r="1.5" fill="var(--surface)" stroke="currentColor" stroke-width="1.3"/>
-          </svg>
-          <span class="toolbar-button-label">设置</span>
-        </button>
-        <button type="button" id="skills" class="toolbar-button"
-          aria-label="技能" title="浏览随扩展提供的 Matt 技能目录，复制斜杠命令">
-          <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
-            <path d="M2.5 12.5 6 3.5h1.2l3.5 9M4 9.5h4.2M12 3.5v9" fill="none"
-              stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
-          </svg>
-          <span class="toolbar-button-label">技能</span>
-        </button>
-      </div>
-
-      <div class="toolbar-row toolbar-shortcuts-row" role="group" aria-label="快捷操作">
         <button type="button" id="new-requirement" class="toolbar-button requirement-button"
           aria-haspopup="dialog" aria-expanded="false" aria-controls="entry-chooser">
           <span class="toolbar-button-label">新增需求</span><span aria-hidden="true">▾</span>
@@ -231,6 +227,7 @@
     </dialog>
 
     <p id="notice" class="notice" role="status" aria-live="polite"></p>
+    <p id="reorder-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></p>
 
     <nav id="primary-tabs" class="primary-tabs" role="tablist" aria-label="一级视图" hidden>
       <button type="button" id="tab-tasks" class="primary-tab" role="tab" data-primary-view="tasks"

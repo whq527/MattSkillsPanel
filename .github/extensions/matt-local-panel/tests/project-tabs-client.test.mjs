@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+
+const source = (name) => readFile(new URL(`../${name}`, import.meta.url), 'utf8');
+const indexHtml = await source('index.html');
+const clientSource = await source('client.js');
+const stylesSource = await source('styles.css');
+
+function functionBody(text, name) {
+  const start = text.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `${name} exists`);
+  // 测试里的函数都写在模块顶层：下一个顶层 `function`/`async function` 或 `let` 声明之前就是它的函数体。
+  const rest = text.slice(start + 1);
+  const next = rest.search(/\n(?:async )?function [A-Za-z_$][\w$]*\(|\nlet [A-Za-z_$][\w$]* =/);
+  return next < 0 ? text.slice(start) : text.slice(start, start + 1 + next);
+}
+
+test('client keeps projectOrder in its own state, imports the shared tab model, and does not keep the old dropdown state', () => {
+  assert.match(clientSource, /\nlet projectOrder = \[\];/);
+  assert.match(clientSource, /import \{ NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
+  assert.match(clientSource, /import \{ directoryControlState, workspaceLabel \} from '\.\/directory-control\.mjs';/);
+  assert.doesNotMatch(clientSource, /recentWorkspacesMenuOpen|recentWorkspacesMenu\b|directorySwitchButton|directoryOpenButton|directoryName\b/);
+  assert.doesNotMatch(clientSource, /renderRecentWorkspacesMenu|toggleRecentWorkspacesMenu|closeRecentWorkspacesMenu/);
+  for (const oldId of ['directory-switch', 'directory-name', 'directory-open', 'recent-workspaces-menu']) {
+    assert.equal(indexHtml.includes(`id="${oldId}"`), false, `index.html must not keep a hidden/secondary ${oldId}`);
+  }
+});
+
+test('renderProjectTabs trusts projectOrder/candidates only, labels the current tab with aria-current, and emits no later-ticket controls', () => {
+  const body = functionBody(clientSource, 'renderProjectTabs');
+  assert.match(body, /visibleProjectTabs\(\{\s*order: projectOrder,\s*recentWorkspaces,\s*currentRoot: snapshot\?\.root,\s*\}\)/);
+  assert.match(body, /tab\.current \? 'project-tab is-current' : 'project-tab'/);
+  assert.match(body, /nameButton\.title = tab\.root;/);
+  assert.match(body, /if \(tab\.current\) nameButton\.setAttribute\('aria-current', 'true'\);/);
+  assert.match(body, /nameButton\.setAttribute\('aria-keyshortcuts', 'Shift\+ArrowLeft Shift\+ArrowRight'\);/);
+  assert.match(body, /nameButton\.type = 'button';/);
+  assert.match(body, /project-strip-empty/);
+  assert.match(body, /NO_PROJECT_LABEL/);
+  // 04 的标签条刻意不带移除按钮、溢出箭头、滚动转换、拖拽/键盘重排或父目录短名提示（后续票各自补齐）。
+  for (const forbidden of ['project-tab-remove', 'strip-arrow', 'project-tab-parent', 'draggable', 'pointerdown', 'wheel', 'scrollIntoView']) {
+    assert.equal(body.includes(forbidden), false, `renderProjectTabs must not grow ${forbidden} in ticket 04`);
+  }
+  // 任何重绘都只从已确认的 projectOrder 读取顺序，绝不按最近历史重排后写回。
+  assert.doesNotMatch(body, /recentWorkspaces\.map|sort\(|reverse\(/);
+});
+
+test('clicking the current tab is an early no-op; another tab reuses switchWorkspaceRoot with the tab source', () => {
+  const body = functionBody(clientSource, 'selectProjectTab');
+  const equality = body.indexOf('if (projectRootKey(root) === projectRootKey(snapshot?.root)) return;');
+  const switching = body.indexOf("switchWorkspaceRoot(root, { source: 'tab' });");
+  assert.ok(equality > 0 && switching > equality, 'current-root equality check runs before any switch call');
+  assert.match(body, /^\s*function selectProjectTab\(root\) \{\s*if \(busy\) return;/);
+  const beforeSwitch = body.slice(0, switching);
+  assert.doesNotMatch(beforeSwitch, /host\.transport|selectRoot\(|fetch\(|setNotice\(/, 'same-tab click must not request, scan, or write notice/state');
+});
+
+test('successful select-root, URL/external root, restore-session and remove histories all adopt projectOrder or a non-blocking projectOrderError', () => {
+  const switchBody = functionBody(clientSource, 'switchWorkspaceRoot');
+  assert.match(switchBody, /if \(Array\.isArray\(result\.recentWorkspaces\)\) setRecentWorkspaces\(result\.recentWorkspaces\);/);
+  assert.match(switchBody, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
+  assert.ok(switchBody.indexOf('setProjectOrder(result.projectOrder)') < switchBody.indexOf('renderSnapshot(result)'), 'order is adopted before tabs render the new snapshot');
+  assert.match(switchBody, /appendProjectOrderError\(result\);/, 'select-root success path surfaces write failures after the notice');
+
+  const externalBody = functionBody(clientSource, 'applyExternalRoot');
+  assert.match(externalBody, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
+  assert.match(externalBody, /appendProjectOrderError\(result\);/);
+
+  const restoreBody = functionBody(clientSource, 'restoreSessionState');
+  assert.equal((restoreBody.match(/if \(Array\.isArray\(restored\.projectOrder\)\) setProjectOrder\(restored\.projectOrder\);/g) || []).length, 2, 'URL path + getSession path both adopt projectOrder');
+  assert.equal((restoreBody.match(/appendProjectOrderError\(restored\);/g) || []).length, 2);
+
+  const removeBody = functionBody(clientSource, 'removeRecentRoot');
+  assert.match(removeBody, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
+  assert.match(removeBody, /if \(result\.projectOrderError\) appendProjectOrderError\(result\);/);
+
+  const helper = functionBody(clientSource, 'appendProjectOrderError');
+  assert.match(helper, /result\?\.projectOrderError/);
+  assert.match(helper, /setNotice\(previous \? `\$\{previous\} \$\{message\}` : message, true\);/);
+});
+
+test('first-menu open item is the only folder-open entry, stays disabled-aware, and dialog 最近： pills remain on the shared recent state', () => {
+  const menu = /<div id="directory-menu"[\s\S]*?<\/div>/.exec(indexHtml)?.[0] ?? '';
+  const openItems = [...indexHtml.matchAll(/id="open-project-directory"/g)];
+  assert.equal(openItems.length, 1, 'exactly one open-project-directory in the document');
+  assert.ok(menu.includes('id="open-project-directory"'));
+  assert.match(menu, /id="open-project-directory"[^>]*role="menuitem"/);
+  assert.match(menu, /id="open-project-directory"[^>]*aria-disabled="true"/);
+  assert.match(indexHtml, /class="browser-recent"/);
+  assert.match(clientSource, /function renderRecentRoots\(\)/);
+  assert.match(clientSource, /function refreshRecentWorkspaces\(\)/);
+  assert.match(clientSource, /browseRootButton\?\.addEventListener\('click',[\s\S]{0,400}renderRecentRoots\(\);\s*void refreshRecentWorkspaces\(\);/);
+  assert.match(clientSource, /makeElement\('span', 'browser-recent-label', '最近：'\)/);
+
+  const updateBody = functionBody(clientSource, 'updateDirectoryButton');
+  assert.match(updateBody, /openProjectDirectoryButton\?\.toggleAttribute\('aria-disabled', !state\.openAvailable\);/);
+  assert.match(updateBody, /openProjectDirectoryButton\.title = state\.openTitle;/);
+  assert.match(updateBody, /openProjectDirectoryButton\.setAttribute\('aria-label', state\.openAriaLabel\);/);
+  assert.match(updateBody, /renderProjectTabs\(\);/);
+  assert.doesNotMatch(updateBody, /aria-expanded|renderRecent/);
+
+  assert.match(clientSource, /openProjectDirectoryButton\?\.addEventListener\('click', \(\) => void openSelectedDirectory\(\)\);/);
+  const openBody = functionBody(clientSource, 'openSelectedDirectory');
+  assert.match(openBody, /closeDirectoryMenu\(false\);\s*setNotice\('尚未选择项目目录；请先从首个菜单选择项目目录，再打开当前项目目录。', true\);/);
+});
+
+test('B stamp CSS: hard-edged tabs, current solid accent, hover lift, focus ring, forced colors outline and reduced motion are present', () => {
+  assert.match(stylesSource, /--tab-max-wide: 164px;/);
+  assert.match(stylesSource, /--tab-max-narrow: 124px;/);
+  assert.match(stylesSource, /--tab-height: 32px;/);
+  assert.match(stylesSource, /\.project-tab \{[^}]*border: 2px solid var\(--frame\);[^}]*background: var\(--surface\);/s);
+  assert.match(stylesSource, /\.project-tab\.is-current \{[^}]*color: var\(--on-accent\);[^}]*background: var\(--accent\);[^}]*transform: translateY\(1px\);/s);
+  assert.match(stylesSource, /\.project-tab:not\(\.is-current\):has\(\.project-tab-name:hover\) \{[^}]*color: var\(--hover-ink\);[^}]*background: var\(--hover-bg\);[^}]*box-shadow: 3px 3px 0 var\(--shadow\);[^}]*transform: translate\(-1px, -1px\);/s);
+  assert.match(stylesSource, /\.project-tab-name:focus-visible \{ outline: 2px solid var\(--focus-ring\); outline-offset: -3px; \}/);
+  assert.match(stylesSource, /\.project-tab\.is-current \.project-tab-name:focus-visible \{ outline-color: var\(--on-accent\); \}/);
+  const forced = stylesSource.slice(stylesSource.indexOf('@media (forced-colors: active)'));
+  assert.match(forced, /\.project-tab\.is-current \{ outline: 1px solid Highlight; outline-offset: -3px; \}/);
+  const motion = stylesSource.slice(stylesSource.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(motion, /\.project-tab, \.project-tab-name \{ transition: none; \}/);
+  assert.match(motion, /\.project-tabs-viewport \{ scroll-behavior: auto; \}/);
+  // 没有 04 之外的交互样式：拖拽浮层、占位回滚与移除按钮。
+  assert.doesNotMatch(stylesSource, /drag-ghost|project-tab-placeholder|is-drag-source|project-tab-remove/);
+});

@@ -445,6 +445,8 @@ test('MCP App adapter runs directory browsing, workspace switch, refresh, markdo
   // Start empty -> browse directories -> select wsA.
   const initial = await host.transport.getSession();
   assert.equal(initial.root, null);
+  assert.deepEqual(initial.projectOrder, []);
+  assert.deepEqual(initial.recentWorkspaces, [], 'MCP App 空会话也带顺序字段');
 
   const listing = await host.transport.listDirectories(wsA);
   assert.equal(listing.path.toLowerCase(), wsA.toLowerCase());
@@ -453,6 +455,8 @@ test('MCP App adapter runs directory browsing, workspace switch, refresh, markdo
   const selectedA = await host.transport.selectRoot(wsA);
   assert.equal(selectedA.root.toLowerCase(), wsA.toLowerCase());
   assert.equal(selectedA.tickets.length, 1);
+  assert.deepEqual(selectedA.projectOrder.map((root) => root.toLowerCase()), [selectedA.root.toLowerCase()]);
+  assert.deepEqual(selectedA.recentWorkspaces.map((root) => root.toLowerCase()), [selectedA.root.toLowerCase()]);
 
   // Add a second ticket on disk and refresh.
   await writeFile(
@@ -471,6 +475,11 @@ test('MCP App adapter runs directory browsing, workspace switch, refresh, markdo
   const selectedB = await host.transport.selectRoot(wsB);
   assert.equal(selectedB.root.toLowerCase(), wsB.toLowerCase());
   assert.equal(selectedB.tickets.length, 1);
+  assert.deepEqual(
+    selectedB.projectOrder.map((root) => root.toLowerCase()),
+    [selectedB.root.toLowerCase(), selectedA.root.toLowerCase()],
+    'MCP App 适配层不丢 projectOrder，新项目第一',
+  );
 
   // Concurrency cap: 8 simultaneous tool calls must never exceed default cap (4).
   peakInFlight = 0;

@@ -490,10 +490,14 @@ test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance
   // Core HTTP transport endpoints
   const session = await host.transport.getSession();
   assert.equal(session.root, root);
+  assert.deepEqual(session.projectOrder, [root], 'HTTP 会话读取不丢 projectOrder');
+  assert.deepEqual(session.recentWorkspaces, [root], 'HTTP 会话读取不丢 recentWorkspaces');
 
   const selected = await host.transport.selectRoot(root);
   assert.equal(selected.root, root);
   assert.equal(selected.tickets.length, 1);
+  assert.deepEqual(selected.projectOrder, [root], 'HTTP 选择根目录响应不丢 projectOrder');
+  assert.deepEqual(selected.recentWorkspaces, [root]);
 
   const refreshed = await host.transport.refresh();
   assert.equal(refreshed.root, root);

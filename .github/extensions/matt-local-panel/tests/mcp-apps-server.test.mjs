@@ -1186,3 +1186,51 @@ test('app-only clipboard, file URI resolution, and UI preferences tools enforce 
     cardLabelFontSize: 12,
   });
 });
+
+test('MCP App session, selection and open_panel responses carry projectOrder and recentWorkspaces without changing the model-visible tool list', async (t) => {
+  const wsA = await createScratchWorkspace(t, 'order-mcp-a');
+  const wsB = await createScratchWorkspace(t, 'order-mcp-b');
+  const dataDir = await createTempDir(t, 'matt-order-mcp-data-');
+  const session = createMcpSession({ root: wsA, dataDirectory: dataDir, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {} },
+  });
+  const call = async (name, args = {}) => (await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: Math.floor(Math.random() * 1e9),
+    method: 'tools/call',
+    params: { name, arguments: args },
+  })).result;
+  const lowered = (list) => list.map((root) => root.toLowerCase());
+
+  const initial = await call('panel_get_session', { instanceId: 'view-order' });
+  assert.equal(initial.isError, false);
+  assert.deepEqual(lowered(initial.structuredContent.projectOrder), [wsA.toLowerCase()]);
+  assert.deepEqual(lowered(initial.structuredContent.recentWorkspaces), [wsA.toLowerCase()], '自动发现的当前项目已落盘进最近历史');
+
+  const selectedB = await call('panel_select_root', { instanceId: 'view-order', root: wsB });
+  assert.equal(selectedB.isError, false);
+  assert.deepEqual(lowered(selectedB.structuredContent.projectOrder), [wsB.toLowerCase(), wsA.toLowerCase()], '新项目排第一、旧项保持相对顺序');
+  assert.deepEqual(lowered(selectedB.structuredContent.recentWorkspaces), [wsB.toLowerCase(), wsA.toLowerCase()]);
+
+  const clickExisting = await call('panel_select_root', { instanceId: 'view-order', root: wsA });
+  assert.equal(clickExisting.isError, false);
+  assert.deepEqual(lowered(clickExisting.structuredContent.recentWorkspaces), [wsA.toLowerCase(), wsB.toLowerCase()]);
+  assert.deepEqual(lowered(clickExisting.structuredContent.projectOrder), [wsB.toLowerCase(), wsA.toLowerCase()], '点击已有项目不改顺序');
+
+  const opened = await call('open_panel', { root: wsB });
+  assert.equal(opened.isError, false);
+  assert.ok(lowered(opened.structuredContent.projectOrder).includes(wsB.toLowerCase()));
+  assert.ok(lowered(opened.structuredContent.recentWorkspaces).includes(wsA.toLowerCase()));
+
+  const list = await session.dispatchMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  const modelVisible = list.result.tools.filter((tool) => {
+    const visibility = tool._meta?.ui?.visibility;
+    return !Array.isArray(visibility) || visibility.includes('model');
+  }).map((tool) => tool.name);
+  assert.deepEqual(modelVisible, ['issue_create', 'issue_get', 'issue_list', 'issue_patch', 'open_panel']);
+});

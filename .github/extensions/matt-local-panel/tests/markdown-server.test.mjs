@@ -1184,10 +1184,11 @@ test('the prompt-template editor exposes explicit save, cancel and preview contr
   assert.match(client, /放弃草稿并切换条目/);
 });
 
-test('toolbar keeps shortcuts on row two and uses labelled icons in narrow view', async (t) => {
+test('two-row toolbar: row one holds the menu toggle, project tabs and right-end trio; row two holds refresh first then shortcuts; narrow view uses labelled icons', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
   const primaryStart = html.indexOf('<div class="toolbar-row toolbar-primary-row">');
   const shortcutsStart = html.indexOf('<div class="toolbar-row toolbar-shortcuts-row"');
   const toolbarEnd = html.indexOf('</header>', shortcutsStart);
@@ -1195,25 +1196,43 @@ test('toolbar keeps shortcuts on row two and uses labelled icons in narrow view'
 
   const primaryRow = html.slice(primaryStart, shortcutsStart);
   const shortcutsRow = html.slice(shortcutsStart, toolbarEnd);
-  for (const id of ['refresh-workspace', 'prompt-templates', 'panel-settings']) {
+  for (const id of ['directory-actions-toggle', 'project-strip', 'prompt-templates', 'panel-settings', 'skills']) {
     assert.ok(primaryRow.includes(`id="${id}"`), `${id} belongs to the primary row`);
   }
-  const shortcutIds = ['new-requirement', 'new-bug', 'handoff', 'fixate', 'checkup'];
+  assert.ok(primaryRow.indexOf('id="directory-actions-toggle"') < primaryRow.indexOf('id="project-strip"'), '菜单开关在项目标签条之前');
+  assert.ok(primaryRow.indexOf('id="project-strip"') < primaryRow.indexOf('class="toolbar-end"'), '项目标签条在右侧三枚按钮之前');
+  assert.ok(primaryRow.indexOf('id="prompt-templates"') < primaryRow.indexOf('id="panel-settings"'));
+  assert.ok(primaryRow.indexOf('id="panel-settings"') < primaryRow.indexOf('id="skills"'), '技能入口是第一行最后一枚按钮');
+  assert.ok(!primaryRow.slice(primaryRow.indexOf('id="skills"') + 'id="skills"'.length).includes('<button'), '技能入口之后没有其他第一行按钮');
+  for (const oldId of ['directory-switch', 'directory-name', 'directory-open', 'recent-workspaces-menu']) {
+    assert.doesNotMatch(html, new RegExp(`id="${oldId}"`), `旧顶栏控件 ${oldId} 已移除`);
+  }
+  assert.doesNotMatch(primaryRow, /id="refresh-workspace"/, '刷新已移入第二行');
+
+  // 第二行：刷新在首位，其余快捷操作保持既有顺序与文案。
+  const shortcutIds = ['refresh-workspace', 'new-requirement', 'new-bug', 'handoff', 'fixate', 'checkup'];
   let previous = -1;
   for (const id of shortcutIds) {
     const position = shortcutsRow.indexOf(`id="${id}"`);
     assert.ok(position > previous, `${id} follows the requested shortcut order`);
     previous = position;
   }
+  assert.ok(!shortcutsRow.includes('id="prompt-templates"'));
+  assert.ok(!shortcutsRow.includes('id="project-strip"'));
   assert.match(primaryRow, /id="prompt-templates"[^>]*aria-label="提示词模板"/);
   assert.match(primaryRow, /id="panel-settings"[^>]*aria-label="设置"/);
-  assert.match(styles, /@media \(max-width: 800px\)[\s\S]*?\.toolbar-primary-row \.toolbar-button-label \{\s*display: none;/);
-  assert.match(styles, /@media \(max-width: 800px\)[\s\S]*?\.toolbar-primary-row \.toolbar-button-icon \{\s*display: inline-block;/);
-  const narrowStyles = styles.slice(styles.indexOf('@media (max-width: 520px)'));
   const narrowResponsiveStyles = styles.slice(styles.indexOf('@media (max-width: 800px)'), styles.indexOf('@media (max-width: 520px)'));
-  assert.match(narrowResponsiveStyles, /\.toolbar-primary-row \{\s*flex-wrap:\s*nowrap;[^}]*\}/);
-  assert.match(narrowStyles, /\.toolbar-primary-row \.directory-control \{\s*flex:\s*1 1 150px;/);
-  assert.match(narrowStyles, /\.toolbar-primary-row \.toolbar-button \{\s*flex:\s*none;/);
+  assert.match(narrowResponsiveStyles, /\.toolbar-end \.toolbar-button-label \{\s*display: none;/);
+  assert.match(narrowResponsiveStyles, /\.toolbar-end \.toolbar-button-icon \{\s*display: inline-block;/);
+  assert.match(narrowResponsiveStyles, /\.toolbar-end \.toolbar-button \{\s*width: 36px;\s*min-width: 36px;\s*min-height: 34px;\s*padding: 7px;\s*gap: 0;\s*\}/, '窄屏右侧三枚为 36×34 纯图标按钮');
+  assert.match(narrowResponsiveStyles, /\.project-tab \{ max-width: var\(--tab-max-narrow\); \}/, '窄屏标签上限 124px');
+  assert.match(styles, /\.toolbar-primary-row \{ flex-wrap: nowrap; gap: 8px; min-width: 0; \}/, '第一行不换行');
+  assert.match(styles, /@media \(max-width: 440px\)[\s\S]*?\.toolbar-shortcuts-row \{\s*flex-wrap: nowrap;\s*gap: 4px;\s*\}/, '360–440px 第二行保持一行');
+  assert.match(styles, /@media \(max-width: 440px\)[\s\S]*?\.toolbar-shortcuts-row \.toolbar-button \{[^}]*padding: 5px;[^}]*font-size: \.72rem;/);
+  assert.match(styles, /button:where\(:not\(\.project-tab-name\)\) \{/, '标签名按钮不继承全局绿色按钮外观');
+  assert.match(client, /function renderProjectTabs\(/);
+  assert.match(client, /function selectProjectTab\(/);
+  assert.doesNotMatch(client, /renderRecentWorkspacesMenu|toggleRecentWorkspacesMenu|directorySwitchButton|directoryOpenButton/);
 });
 
 test('settings expose persistent overall, card-title and card-label font sizes', async (t) => {
@@ -1384,7 +1403,7 @@ test('reports an unreadable MATT_PANEL_SKILLS_DIR probe path as unknown while st
   }
 });
 
-test('the skills entry sits at the end of the refresh toolbar row and copies only slash commands', async (t) => {
+test('the skills entry ends the first-row right group; project tabs replace the old history dropdown; skills still copy only slash commands', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
@@ -1392,11 +1411,11 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
 
   const primaryStart = html.indexOf('<div class="toolbar-row toolbar-primary-row">');
-  // 刷新行的范围到紧随其后的快捷操作行为止。
+  // 第一行的范围到紧随其后的快捷操作行为止。
   const shortcutsStart = html.indexOf('<div class="toolbar-row toolbar-shortcuts-row"');
   const primaryRow = html.slice(primaryStart, shortcutsStart);
   const skillsPosition = primaryRow.indexOf('id="skills"');
-  assert.ok(skillsPosition > primaryRow.indexOf('id="refresh-workspace"'), '技能入口在刷新之后');
+  assert.ok(skillsPosition > primaryRow.indexOf('id="prompt-templates"'), '技能入口在提示词模板之后');
   assert.ok(skillsPosition > primaryRow.indexOf('id="panel-settings"'), '技能入口是刷新行末尾');
   assert.ok(!primaryRow.slice(skillsPosition + 'id="skills"'.length).includes('<button'), '技能入口之后没有其他工具栏按钮');
   assert.match(primaryRow, /id="skills"[^>]*aria-label="技能"/);
@@ -1412,45 +1431,41 @@ test('the skills entry sits at the end of the refresh toolbar row and copies onl
   assert.match(html, /id="close-skill-view"/);
   assert.match(html, /id="manual-root"/);
   assert.match(html, /id="directory-actions-toggle"[\s\S]*?aria-controls="directory-menu"/);
-  // 项目名按钮负责历史项目下拉；右侧文件夹图标按钮负责在资源管理器中打开当前目录。
-  assert.match(html, /id="directory-switch"[\s\S]*?aria-controls="recent-workspaces-menu"/);
-  assert.match(html, /id="recent-workspaces-menu"/);
-  const openButtonMarkup = /<button\b[^>]*id="directory-open"[\s\S]*?<\/button>/.exec(html)?.[0] ?? '';
-  assert.ok(openButtonMarkup, '项目名按钮右侧有打开目录的按钮');
-  assert.match(openButtonMarkup, /class="directory-open-icon"/, '打开目录按钮使用文件夹图标');
-  assert.doesNotMatch(openButtonMarkup, /▾/, '打开目录按钮不再使用下拉箭头');
-  assert.match(openButtonMarkup, /aria-disabled="true"/, '未选目录时打开目录按钮标记为不可用');
-  assert.match(
-    /<button\b[^>]*id="directory-switch"[\s\S]*?<\/button>/.exec(html)?.[0] ?? '',
-    /class="directory-caret"[\s\S]*?▾/,
-    '项目名按钮自带下拉箭头提示',
-  );
-  assert.ok(
-    html.indexOf('id="directory-actions-toggle"') < html.indexOf('id="directory-switch"'),
-    '初始化/目录操作图标按钮位于项目名按钮前方',
-  );
-  assert.ok(
-    html.indexOf('id="directory-switch"') < html.indexOf('id="directory-open"'),
-    '打开目录的文件夹按钮位于项目名按钮后方',
-  );
-  assert.match(client, /function renderRecentWorkspacesMenu\(/);
-  assert.match(client, /function toggleRecentWorkspacesMenu\(/);
+  // 项目标签条取代旧的「项目名 + 历史下拉 + 独立打开文件夹按钮」三件套。
+  for (const oldId of ['directory-switch', 'directory-name', 'directory-open', 'recent-workspaces-menu']) {
+    assert.doesNotMatch(html, new RegExp(`id="${oldId}"`), `旧顶栏控件 ${oldId} 已移除`);
+  }
+  assert.match(html, /id="project-strip" class="project-strip"/);
+  assert.match(html, /id="project-tabs-viewport" class="project-tabs-viewport"/);
+  const trackMarkup = /<div id="project-tabs-track"[^>]*>[\s\S]*?<\/div>/.exec(html)?.[0] ?? '';
+  assert.ok(trackMarkup, '项目标签轨道存在');
+  assert.match(trackMarkup, /role="list"/);
+  assert.match(trackMarkup, /class="project-strip-empty"/);
+  assert.match(trackMarkup, /未选择项目/);
+  // 「打开当前项目目录」只作为首个菜单的第三项出现；未选目录时用 aria-disabled 并提供说明。
+  const menuMarkup = /<div id="directory-menu"[\s\S]*?<\/div>/.exec(html)?.[0] ?? '';
+  assert.ok(menuMarkup, '目录菜单存在');
+  assert.match(menuMarkup, /id="open-project-directory"[^>]*role="menuitem"/);
+  assert.match(menuMarkup, /id="open-project-directory"[^>]*aria-disabled="true"/);
+  assert.match(menuMarkup, /id="open-project-directory"[^>]*title="尚未选择项目目录，暂不可打开"/);
+  assert.ok(menuMarkup.indexOf('id="manual-root"') < menuMarkup.indexOf('id="open-project-directory"'));
+  assert.ok(menuMarkup.indexOf('id="initialize-project"') < menuMarkup.indexOf('id="open-project-directory"'));
+  // 交互接线：第一个菜单的打开项调用 openSelectedDirectory；标签渲染只读公开的纯模型与 projectOrder 状态。
+  assert.match(client, /function renderProjectTabs\(/);
+  assert.match(client, /visibleProjectTabs\(\{/);
+  assert.match(client, /projectOrder/);
+  assert.match(client, /function setProjectOrder\(/);
   assert.match(client, /function switchWorkspaceRoot\(/);
-  assert.match(
-    client,
-    /directorySwitchButton\.addEventListener\('click', \(\) => toggleRecentWorkspacesMenu\(\)\)/,
-    '点击项目名展开历史项目下拉',
-  );
-  assert.match(
-    client,
-    /directoryOpenButton\.addEventListener\('click', \(\) => void openSelectedDirectory\(\)\)/,
-    '点击文件夹图标打开项目目录',
-  );
+  assert.match(client, /openProjectDirectoryButton\?\.addEventListener\('click', \(\) => void openSelectedDirectory\(\)\)/);
+  assert.doesNotMatch(client, /renderRecentWorkspacesMenu|toggleRecentWorkspacesMenu|directorySwitchButton|directoryOpenButton/);
+  assert.match(client, /selectProjectTab\(tab\.root\)/);
   // 按钮可用性由 directoryControlState 决定（见 tests/directory-control.test.mjs）；
   // 这里只核对 client.js 确实把这份状态写到了 DOM，且不再用原生 disabled。
   assert.match(client, /directoryControlState\(/);
-  assert.match(client, /directoryOpenButton\.toggleAttribute\('aria-disabled', !state\.openAvailable\)/);
-  assert.doesNotMatch(client, /directoryOpenButton\.disabled/, '不用原生 disabled，保证仍可聚焦并给出提示');
+  assert.match(client, /openProjectDirectoryButton\?\.toggleAttribute\('aria-disabled', !state\.openAvailable\)/);
+  assert.doesNotMatch(client, /openProjectDirectoryButton\.disabled/, '不用原生 disabled，保证仍可聚焦并给出提示');
+  // 标签名按钮自带纸面外观，全局绿色按钮样式必须排除它。
+  assert.match(styles, /button:where\(:not\(\.project-tab-name\)/);
   assert.ok(html.indexOf('id="skill-view"') > html.indexOf('id="prompt-template-view"'), '技能视图与任务视图分离');
 
   const copyStart = client.indexOf('async function copySkillCommand');
