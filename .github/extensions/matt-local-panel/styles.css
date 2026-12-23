@@ -2134,6 +2134,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .project-tab { box-shadow: none; }
   .project-tab.is-current { outline: 1px solid Highlight; outline-offset: -3px; }
   .project-tab-name:focus-visible { outline: 2px solid Highlight; }
+  .project-tab.is-current .project-tab-name:focus-visible { outline: 2px solid Highlight; outline-offset: -3px; }
   .project-tab-remove,
   .project-tab.is-current .project-tab-remove { color: CanvasText; background: Canvas; }
   .project-tab-remove:focus-visible { outline: 2px solid Highlight; }

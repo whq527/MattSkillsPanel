@@ -47,6 +47,7 @@ export const REQUIRED_TRANSPORT_METHODS = Object.freeze([
   'readDoc',
   'listRecentWorkspaces',
   'removeRecentWorkspace',
+  'saveProjectOrder',
   'getPromptTemplateConfig',
   'getPromptTemplates',
   'previewPromptTemplate',

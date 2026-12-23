@@ -21,7 +21,11 @@ import { loadSkillCatalog, loadSkillBody, probeSkillEnvironment } from './skills
 import { countFeatureResearchDocs, discoverProjectDocs, readProjectDoc, resolveProjectDocFile } from './project-docs.mjs';
 import { countBodyHits, hasSearchTerms, searchableMarkdownText, splitSearchTerms } from './card-search.mjs';
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace as deleteRecentWorkspace } from './recent-workspaces.mjs';
-import { resolveProjectOrder } from './project-order.mjs';
+import {
+  resolveProjectOrder,
+  saveProjectOrder as persistProjectOrder,
+  validateProjectOrderSubmission,
+} from './project-order.mjs';
 import { projectRootKey } from './project-tabs.mjs';
 import { resolvePanelDataDirectory } from './data-directory.mjs';
 import { loadUiPreferences, saveUiPreferences as persistUiPreferences } from './ui-preferences.mjs';
@@ -1386,6 +1390,30 @@ export async function createPanelService({
           projectOrder: order,
           ...(projectOrderError ? { projectOrderError } : {}),
         };
+      });
+    },
+    saveProjectOrder: async (projectOrder, rawInstanceId) => {
+      try {
+        validateProjectOrderSubmission(projectOrder);
+      } catch (error) {
+        if (error instanceof TypeError) throw new RequestError(400, error.message);
+        throw error;
+      }
+      const instance = resolveExistingInstance(rawInstanceId);
+      return enqueueOn(instance, async () => {
+        const recent = await loadRecentWorkspaces(effectiveRecentWorkspacesDir);
+        try {
+          // 显式保存以磁盘最新最近历史 + 发起视图的当前项目确定候选集，
+          // 规范化完整提交列表后整体覆盖写回；写盘失败必须是请求失败，不改当前/历史/扫描快照。
+          const normalized = await persistProjectOrder(effectiveProjectOrderDir, projectOrder, {
+            recent,
+            currentRoot: instance.root,
+          });
+          return { projectOrder: normalized };
+        } catch (error) {
+          if (error instanceof TypeError) throw new RequestError(400, error.message);
+          throw new RequestError(500, error instanceof Error ? error.message : String(error));
+        }
       });
     },
     getUiPreferences: async () => loadUiPreferences(effectiveUiPreferencesDir),

@@ -10,6 +10,8 @@ import {
   normalizeProjectOrder,
   resolveProjectOrder,
   sanitizeProjectOrder,
+  saveProjectOrder,
+  validateProjectOrderSubmission,
   writeProjectOrder,
 } from '../project-order.mjs';
 
@@ -253,4 +255,106 @@ test('a read-only valid order file rejects the candidate-change write but keeps 
   });
   assert.deepEqual(recovered, { order: ['D:\\C', 'D:\\B', 'D:\\A'], projectOrderError: null });
   assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['D:\\C', 'D:\\B', 'D:\\A']);
+});
+
+test('explicit save rejects non-arrays and non-string or blank entries without touching the confirmed file', async (t) => {
+  const dir = await makeTempDir(t, 'matt-order-save-invalid-');
+  await writeProjectOrder(dir, ['/srv/confirmed-b', '/srv/confirmed-a'], 'linux');
+  const before = await readFile(orderFile(dir), 'utf8');
+  for (const invalid of [undefined, null, 42, 'not-an-array', { order: ['/srv/a'] }, new Set(['/srv/a'])]) {
+    assert.throws(() => validateProjectOrderSubmission(invalid, 'linux'), TypeError);
+    await assert.rejects(
+      () => saveProjectOrder(dir, invalid, { recent: ['/srv/a', '/srv/b'], currentRoot: '/srv/a', platform: 'linux' }),
+      TypeError,
+    );
+  }
+  for (const invalidEntry of [
+    ['/srv/a', 42],
+    ['/srv/a', null],
+    ['/srv/a', undefined],
+    ['/srv/a', {}],
+    ['/srv/a', ''],
+    ['/srv/a', '   '],
+    ['  '],
+  ]) {
+    assert.throws(() => validateProjectOrderSubmission(invalidEntry, 'linux'), TypeError);
+    await assert.rejects(
+      () => saveProjectOrder(dir, invalidEntry, { recent: ['/srv/a', '/srv/b'], currentRoot: '/srv/a', platform: 'linux' }),
+      TypeError,
+    );
+  }
+  assert.equal(await readFile(orderFile(dir), 'utf8'), before, '被拒绝的载荷不改动磁盘');
+  assert.deepEqual(await leftoverTemps(dir), []);
+});
+
+test('explicit save cleans, dedupes, normalizes against candidates and overwrites the complete order', async (t) => {
+  const dir = await makeTempDir(t, 'matt-order-save-ok-');
+  const saved = await saveProjectOrder(dir, [
+    '  D:\\B  ', 'd:\\b', 'D:\\A', 'D:\\Gone', 'D:\\C',
+  ], {
+    recent: ['D:\\A', 'D:\\B', 'D:\\C'],
+    currentRoot: 'D:\\A',
+    platform: 'win32',
+  });
+  // 已有项目按提交顺序保留；不在候选里的 Gone 被剔除；无缺失项。
+  assert.deepEqual(saved, ['D:\\B', 'D:\\A', 'D:\\C']);
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['D:\\B', 'D:\\A', 'D:\\C']);
+  assert.deepEqual(await leftoverTemps(dir), []);
+
+  // 缺少的候选按最近历史排在最前；当前项目不在历史里时当前项目排最前。
+  const withMissing = await saveProjectOrder(dir, ['D:\\A'], {
+    recent: ['D:\\E', 'D:\\D', 'D:\\A'],
+    currentRoot: 'D:\\F',
+    platform: 'win32',
+  });
+  assert.deepEqual(withMissing, ['D:\\F', 'D:\\E', 'D:\\D', 'D:\\A']);
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['D:\\F', 'D:\\E', 'D:\\D', 'D:\\A']);
+
+  // 超过 20 个项目也能显式保存（无 20 条硬上限），且覆盖写入而不是追加。
+  const many = Array.from({ length: 24 }, (_, index) => `D:\\Many\\Repo-${index + 1}`);
+  const savedMany = await saveProjectOrder(dir, many, { recent: [...many].reverse(), currentRoot: many[0], platform: 'win32' });
+  assert.deepEqual(savedMany, many);
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), many);
+
+  // 空候选 + 空数组覆盖为空数组。
+  assert.deepEqual(await saveProjectOrder(dir, [], { recent: [], currentRoot: null, platform: 'win32' }), []);
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), []);
+});
+
+test('explicit save propagates real filesystem write failures, leaves prior confirmed content intact and cleans temp files', async (t) => {
+  const dir = await makeTempDir(t, 'matt-order-save-fail-');
+  await writeProjectOrder(dir, ['/srv/b', '/srv/a'], 'linux');
+  const before = await readFile(orderFile(dir), 'utf8');
+  await rm(orderFile(dir));
+  await mkdir(orderFile(dir));
+  await assert.rejects(
+    () => saveProjectOrder(dir, ['/srv/a', '/srv/b'], { recent: ['/srv/a', '/srv/b'], currentRoot: '/srv/a', platform: 'linux' }),
+    /保存项目标签顺序失败/,
+  );
+  assert.deepEqual(await leftoverTemps(dir), []);
+
+  await rm(orderFile(dir), { recursive: true, force: true });
+  await writeFile(orderFile(dir), before, 'utf8');
+  assert.deepEqual(
+    await saveProjectOrder(dir, ['/srv/a', '/srv/b'], { recent: ['/srv/a', '/srv/b'], currentRoot: '/srv/a', platform: 'linux' }),
+    ['/srv/a', '/srv/b'],
+  );
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['/srv/a', '/srv/b']);
+  assert.deepEqual(await leftoverTemps(dir), []);
+});
+
+test('concurrent explicit saves are serialized as complete atomic replacements', async (t) => {
+  const dir = await makeTempDir(t, 'matt-order-save-concurrent-');
+  const candidates = ['/srv/a', '/srv/b', '/srv/c', '/srv/d'];
+  const results = [];
+  for (let index = 0; index < 12; index += 1) {
+    const rotated = [...candidates.slice(index % candidates.length), ...candidates.slice(0, index % candidates.length)];
+    results.push(saveProjectOrder(dir, rotated, { recent: candidates, currentRoot: '/srv/a', platform: 'linux' }));
+  }
+  await Promise.all(results);
+  // 队列按调用顺序执行：最后提交的写入成为磁盘最终内容，且始终是完整合法 JSON。
+  const last = [...candidates.slice(11 % candidates.length), ...candidates.slice(0, 11 % candidates.length)];
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), last);
+  assert.deepEqual(await loadProjectOrder(dir, 'linux'), last);
+  assert.deepEqual(await leftoverTemps(dir), []);
 });

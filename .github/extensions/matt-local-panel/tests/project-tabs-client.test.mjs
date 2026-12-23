@@ -18,7 +18,7 @@ function functionBody(text, name) {
 
 test('client keeps projectOrder in its own state, imports the shared tab model, and does not keep the old dropdown state', () => {
   assert.match(clientSource, /\nlet projectOrder = \[\];/);
-  assert.match(clientSource, /import \{ NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
+  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
   assert.match(clientSource, /import \{ directoryControlState, workspaceLabel \} from '\.\/directory-control\.mjs';/);
   assert.doesNotMatch(clientSource, /recentWorkspacesMenuOpen|recentWorkspacesMenu\b|directorySwitchButton|directoryOpenButton|directoryName\b/);
   assert.doesNotMatch(clientSource, /renderRecentWorkspacesMenu|toggleRecentWorkspacesMenu|closeRecentWorkspacesMenu/);
@@ -185,4 +185,101 @@ test('ticket 05: B × CSS: always-visible 28px native button, low emphasis → d
   assert.match(motion, /\.project-tab-remove \{ transition: none; \}/);
   const forced = stylesSource.slice(stylesSource.indexOf('@media (forced-colors: active)'));
   assert.match(forced, /\.project-tab-remove/);
+});
+
+test('ticket 07: keyboard reorder listener fires only for Shift+ArrowLeft/Right on a focused project name button and never for Space/other modifiers/IME', () => {
+  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
+  assert.match(clientSource, /const reorderAnnouncer = document\.getElementById\('reorder-announcer'\);/);
+  assert.match(clientSource, /projectTabsTrack\?\.addEventListener\('keydown', handleProjectTabKeyDown\);/);
+
+  const body = functionBody(clientSource, 'handleProjectTabKeyDown');
+  assert.match(body, /if \(event\.key !== 'ArrowLeft' && event\.key !== 'ArrowRight'\) return;/);
+  assert.match(body, /if \(!event\.shiftKey \|\| event\.altKey \|\| event\.ctrlKey \|\| event\.metaKey \|\| event\.isComposing\) return;/);
+  assert.match(body, /const target = event\.target instanceof Element \? event\.target\.closest\('\.project-tab-name'\) : null;/);
+  assert.match(body, /if \(!target \|\| !projectTabsTrack\?\.contains\(target\) \|\| target\.disabled\) return;/);
+  assert.match(body, /event\.preventDefault\(\);/);
+  assert.match(body, /void moveProjectTabWithKeyboard\(target\.dataset\.projectRoot, event\.key === 'ArrowLeft' \? -1 : 1\);/);
+  assert.doesNotMatch(body, /Space|' '|keydown.*Space|drag|pointer|click\(/);
+});
+
+test('ticket 07: keyboard move is save-first, boundary no-op without request, never switches/rescans/rewrites history/URL, and updates confirmed order only from the response', () => {
+  const body = functionBody(clientSource, 'moveProjectTabWithKeyboard');
+  assert.match(body, /if \(busy \|\| projectOrderSavePending\) return;/);
+  assert.match(
+    body,
+    /const tabs = visibleProjectTabs\(\{\s*order: projectOrder,\s*recentWorkspaces,\s*currentRoot: snapshot\?\.root,\s*\}\);/,
+  );
+  assert.match(body, /const step = moveProjectTabStep\(tabs\.map\(\(tab\) => tab\.root\), root, delta\);/);
+  assert.ok(
+    body.indexOf('if (!step) return;') > body.indexOf('moveProjectTabStep('),
+    'boundary/unknown tabs return before any pending flag or save request',
+  );
+  const boundaryReturn = body.indexOf('if (!step) return;');
+  const saveCall = body.indexOf('await host.transport.saveProjectOrder(step.order)');
+  const confirmedApply = body.indexOf('setProjectOrder(result.projectOrder)');
+  assert.ok(saveCall > boundaryReturn, 'only non-boundary moves send the complete next order');
+  assert.ok(confirmedApply > saveCall, 'confirmed order is replaced only after save resolves');
+  assert.match(body, /if \(!Array\.isArray\(result\?\.projectOrder\)\) \{/);
+  const beforeSave = body.slice(0, saveCall);
+  assert.doesNotMatch(beforeSave, /setProjectOrder\(|renderProjectTabs\(|setRecentWorkspaces\(|syncUrlRoot\(|switchWorkspaceRoot\(|selectRoot\(|refresh\(/, 'no optimistic reorder or unrelated state mutation before confirmation');
+  const afterSave = body.slice(saveCall);
+  for (const forbidden of ['switchWorkspaceRoot', 'selectRoot', 'transport.refresh', 'setRecentWorkspaces', 'syncUrlRoot', 'resetWorkspaceSelectionState', 'renderSnapshot', 'openWorkspace']) {
+    assert.equal(body.includes(forbidden), false, `keyboard reorder must not call ${forbidden}`);
+  }
+  assert.match(body.slice(boundaryReturn, saveCall), /projectOrderSavePending = true;/);
+  assert.match(afterSave, /finally \{\s*projectOrderSavePending = false;\s*\}/);
+});
+
+test('ticket 07: success and failure restore focus and visibility on the moved tab and announce the exact polite/repeatable copy', () => {
+  const moveBody = functionBody(clientSource, 'moveProjectTabWithKeyboard');
+  assert.match(moveBody, /const movedRoot = step\.order\[step\.index\];/);
+  assert.match(moveBody, /const label = projectTabLabelText\(movedRoot\);/);
+  assert.match(moveBody, /const message = `已将「\$\{label\}」向\$\{direction\}移动一位，现在第 \$\{position \+ 1\} 位，共 \$\{confirmedTabs\.length\} 个项目`;/);
+  assert.match(moveBody, /announceProjectOrder\(message\);/);
+  assert.match(moveBody, /catch \(error\) \{/);
+  assert.match(moveBody, /renderProjectTabs\(\);\s*focusProjectTabName\(movedRoot\);\s*ensureProjectTabVisible\(movedRoot\);/);
+  assert.match(moveBody, /setNotice\(detail \? `保存顺序失败，已恢复原顺序：\$\{detail\}` : '保存顺序失败，已恢复原顺序', true\);/);
+  assert.match(moveBody, /announceProjectOrder\('保存顺序失败，已恢复原顺序'\);/);
+  const successPart = moveBody.slice(moveBody.indexOf('setProjectOrder(result.projectOrder)'), moveBody.indexOf('} catch (error) {'));
+  assert.match(successPart, /focusProjectTabName\(movedRoot\);\s*ensureProjectTabVisible\(movedRoot\);/);
+
+  const announceBody = functionBody(clientSource, 'announceProjectOrder');
+  assert.match(announceBody, /if \(announcerFrame\) cancelAnimationFrame\(announcerFrame\);/);
+  assert.match(announceBody, /reorderAnnouncer\.textContent = '';/);
+  assert.match(announceBody, /announcerFrame = requestAnimationFrame\(\(\) => \{\s*announcerFrame = 0;\s*reorderAnnouncer\.textContent = message;\s*\}\);/);
+
+  const html = indexHtml;
+  assert.match(html, /<p id="reorder-announcer" class="sr-only" aria-live="polite" aria-atomic="true"><\/p>/);
+  const srOnly = stylesSource.slice(stylesSource.indexOf('.sr-only {'), stylesSource.indexOf('}', stylesSource.indexOf('.sr-only {')) + 1);
+  assert.match(srOnly, /position: absolute;/);
+  assert.match(srOnly, /width: 1px;/);
+  assert.match(srOnly, /height: 1px;/);
+  assert.match(srOnly, /overflow: hidden;/);
+
+  const labelBody = functionBody(clientSource, 'projectTabLabelText');
+  assert.match(labelBody, /button\.querySelector\('\.project-tab-name-text'\)/);
+  assert.match(labelBody, /button\.querySelector\('\.project-tab-parent'\)/);
+  assert.match(labelBody, /return nameText \? `\$\{nameText\} · \$\{suffix\}` : suffix;/);
+  assert.match(labelBody, /return nameText \|\| workspaceLabel\(root\);/);
+
+  const focusBody = functionBody(clientSource, 'focusProjectTabName');
+  assert.match(focusBody, /findProjectTabName\(root\)\?\.focus\(\{ preventScroll: true \}\);/);
+  const visibleBody = functionBody(clientSource, 'ensureProjectTabVisible');
+  assert.match(visibleBody, /viewport\.getBoundingClientRect\(\)/);
+  assert.match(visibleBody, /tab\.getBoundingClientRect\(\)/);
+  assert.match(visibleBody, /viewport\.scrollBy\(\{ left: delta, behavior: projectReorderScrollBehavior\(\) \}\);/);
+  assert.doesNotMatch(visibleBody, /scrollIntoView|window\.scroll|scrollTo\(/);
+  const behaviorBody = functionBody(clientSource, 'projectReorderScrollBehavior');
+  assert.match(behaviorBody, /prefers-reduced-motion: reduce/);
+  assert.match(behaviorBody, /\? 'auto' : 'smooth'/);
+});
+
+test('ticket 07: keyboard focus rings stay explicit for current and normal tabs, including forced colors', () => {
+  const forced = stylesSource.slice(stylesSource.indexOf('@media (forced-colors: active)'));
+  assert.match(forced, /\.project-tab\.is-current \{ outline: 1px solid Highlight; outline-offset: -3px; \}/);
+  assert.match(forced, /\.project-tab-name:focus-visible \{ outline: 2px solid Highlight; \}/);
+  assert.match(forced, /\.project-tab\.is-current \.project-tab-name:focus-visible \{ outline: 2px solid Highlight; outline-offset: -3px; \}/);
+  assert.match(stylesSource, /\.project-tab-name:focus-visible \{ outline: 2px solid var\(--focus-ring\); outline-offset: -3px; \}/);
+  assert.match(stylesSource, /\.project-tab\.is-current \.project-tab-name:focus-visible \{ outline-color: var\(--on-accent\); \}/);
+  assert.match(stylesSource, /\.project-strip:not\(\.is-dragging\) \.project-tab:has\(\.project-tab-name:focus-visible\) \{ outline: 1px solid var\(--focus-ring\); outline-offset: -1px; \}/);
 });

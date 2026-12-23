@@ -174,6 +174,7 @@ test('UI mode enabled via flag or MCP Apps capability exposes resources, 5 model
         'panel_remove_recent_workspace',
         'panel_resolve_doc',
         'panel_resolve_file',
+        'panel_save_project_order',
         'panel_save_prompt_template',
         'panel_save_ui_preferences',
         'panel_search',
@@ -1293,6 +1294,98 @@ test('MCP App session, selection and open_panel responses carry projectOrder and
   assert.ok(lowered(opened.structuredContent.recentWorkspaces).includes(wsA.toLowerCase()));
 
   const list = await session.dispatchMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  const modelVisible = list.result.tools.filter((tool) => {
+    const visibility = tool._meta?.ui?.visibility;
+    return !Array.isArray(visibility) || visibility.includes('model');
+  }).map((tool) => tool.name);
+  assert.deepEqual(modelVisible, ['issue_create', 'issue_get', 'issue_list', 'issue_patch', 'open_panel']);
+});
+
+test('panel_save_project_order is an app-only tool that validates string arrays, persists normalized order for its instance and leaves model-visible tools unchanged', async (t) => {
+  const wsA = await createScratchWorkspace(t, 'save-order-a');
+  const wsB = await createScratchWorkspace(t, 'save-order-b');
+  const dataDir = await createTempDir(t, 'matt-save-order-mcp-data-');
+  const session = createMcpSession({ root: wsA, dataDirectory: dataDir, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {} },
+  });
+  const call = async (name, args = {}) => (await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: Math.floor(Math.random() * 1e9),
+    method: 'tools/call',
+    params: { name, arguments: args },
+  })).result;
+  const lowered = (list) => list.map((root) => root.toLowerCase());
+
+  const initial = await call('panel_get_session', { instanceId: 'view-save' });
+  assert.equal(initial.isError, false);
+  assert.deepEqual(lowered(initial.structuredContent.projectOrder), [wsA.toLowerCase()]);
+  const selectedB = await call('panel_select_root', { instanceId: 'view-save', root: wsB });
+  assert.equal(selectedB.isError, false);
+  assert.deepEqual(lowered(selectedB.structuredContent.projectOrder), [wsB.toLowerCase(), wsA.toLowerCase()]);
+
+  const saved = await call('panel_save_project_order', {
+    instanceId: 'view-save',
+    projectOrder: [wsA, wsB, wsA],
+  });
+  assert.equal(saved.isError, false);
+  assert.deepEqual(lowered(saved.structuredContent.projectOrder), [wsA.toLowerCase(), wsB.toLowerCase()]);
+  const diskOrder = JSON.parse(await readFile(path.join(dataDir, 'project-order.json'), 'utf8'));
+  assert.deepEqual(lowered(diskOrder), [wsA.toLowerCase(), wsB.toLowerCase()]);
+  const after = await call('panel_get_session', { instanceId: 'view-save' });
+  assert.equal(after.isError, false);
+  assert.equal(after.structuredContent.root.toLowerCase(), wsB.toLowerCase(), '保存顺序不改变当前项目');
+  assert.deepEqual(lowered(after.structuredContent.recentWorkspaces), [wsB.toLowerCase(), wsA.toLowerCase()], '保存顺序不改最近历史');
+  assert.deepEqual(lowered(after.structuredContent.projectOrder), [wsA.toLowerCase(), wsB.toLowerCase()]);
+
+  // 非法结构全部返回工具错误（400），磁盘顺序与最近历史保持不变，也不切换当前项目。
+  const beforeOrder = await readFile(path.join(dataDir, 'project-order.json'), 'utf8');
+  const beforeRecent = await readFile(path.join(dataDir, 'recent-workspaces.json'), 'utf8');
+  const invalidArguments = [
+    { instanceId: 'view-save' },
+    { instanceId: 'view-save', order: [wsA, wsB] },
+    { instanceId: 'view-save', projectOrder: null },
+    { instanceId: 'view-save', projectOrder: 42 },
+    { instanceId: 'view-save', projectOrder: 'not-an-array' },
+    { instanceId: 'view-save', projectOrder: { 0: wsA } },
+    { instanceId: 'view-save', projectOrder: [wsA, 42] },
+    { instanceId: 'view-save', projectOrder: [wsA, null] },
+    { instanceId: 'view-save', projectOrder: [wsA, ''] },
+    { instanceId: 'view-save', projectOrder: [wsA, '   '] },
+    { projectOrder: [wsA, wsB] },
+    { instanceId: '   ', projectOrder: [wsA, wsB] },
+  ];
+  for (const args of invalidArguments) {
+    const rejected = await call('panel_save_project_order', args);
+    assert.equal(rejected.isError, true, `arguments: ${JSON.stringify(args)}`);
+    assert.equal(rejected.structuredContent.status, 400);
+    assert.equal(typeof rejected.structuredContent.error, 'string');
+  }
+  assert.equal(await readFile(path.join(dataDir, 'project-order.json'), 'utf8'), beforeOrder);
+  assert.equal(await readFile(path.join(dataDir, 'recent-workspaces.json'), 'utf8'), beforeRecent);
+  const stillB = await call('panel_get_session', { instanceId: 'view-save' });
+  assert.equal(stillB.structuredContent.root.toLowerCase(), wsB.toLowerCase());
+  assert.deepEqual(lowered(stillB.structuredContent.projectOrder), [wsA.toLowerCase(), wsB.toLowerCase()]);
+
+  // 真实磁盘写盘失败作为工具错误回传（非伪成功）。
+  await rm(path.join(dataDir, 'project-order.json'));
+  await mkdir(path.join(dataDir, 'project-order.json'));
+  const failedWrite = await call('panel_save_project_order', {
+    instanceId: 'view-save',
+    projectOrder: [wsB, wsA],
+  });
+  assert.equal(failedWrite.isError, true);
+  assert.match(failedWrite.structuredContent.error, /保存项目标签顺序失败/);
+  assert.equal('projectOrder' in failedWrite.structuredContent, false);
+
+  const list = await session.dispatchMessage({ jsonrpc: '2.0', id: 99, method: 'tools/list' });
+  const saveTool = list.result.tools.find((tool) => tool.name === 'panel_save_project_order');
+  assert.ok(saveTool, 'panel_save_project_order 出现在工具清单中');
+  assert.deepEqual(saveTool._meta?.ui?.visibility, ['app'], '保存顺序工具对模型不可见');
   const modelVisible = list.result.tools.filter((tool) => {
     const visibility = tool._meta?.ui?.visibility;
     return !Array.isArray(visibility) || visibility.includes('model');
