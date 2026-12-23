@@ -906,3 +906,52 @@ test('http-host-adapter.mjs routes theme and font-size preferences through /api/
   assert.doesNotMatch(hostSource, /\bstorageKey\b/, 'FONT_SIZE_SPECS 不应再有无人读取的 storageKey 字段');
   assert.doesNotMatch(hostSource, /matt-local-panel\.(?:theme|font-size|card-)/, 'panel-host.mjs 不得残留旧存储键字面量');
 });
+
+test('HTTP host adapter resets project order through /api/project-order/reset with the instance header, adopts the server default and propagates failures', async (t) => {
+  assert.ok(REQUIRED_TRANSPORT_METHODS.includes('resetProjectOrder'), '宿主传输契约要求 resetProjectOrder');
+  const rootA = await createSampleWorkspace(t);
+  const rootB = await createSampleWorkspace(t);
+  const dataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-http-reset-data-'));
+  t.after(() => rm(dataDirectory, { recursive: true, force: true }));
+  const panel = await createPanelServer({ dataDirectory, env: {} });
+  t.after(() => panel.close());
+  const origin = new URL(panel.url).origin;
+  const recordedRequests = [];
+  const adapter = createHttpHostAdapter({
+    instanceId: 'http-reset-tab',
+    fetch: (endpoint, init) => {
+      recordedRequests.push({ endpoint, method: init.method, headers: init.headers, body: init.body });
+      return fetch(new URL(endpoint, origin), {
+        ...init,
+        headers: { ...init.headers, Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
+      });
+    },
+    location: { href: `${origin}/`, pathname: '/', search: '' },
+    history: { replaceState() {} },
+    navigator: {},
+    window: {},
+  });
+  const host = createHostSession(adapter);
+
+  await host.transport.selectRoot(rootA);
+  await host.transport.selectRoot(rootB);
+  const saved = await host.transport.saveProjectOrder([rootA, rootB]);
+  assert.deepEqual(saved.projectOrder, [rootA, rootB]);
+
+  const reset = await host.transport.resetProjectOrder();
+  assert.deepEqual(reset.projectOrder, [rootB, rootA], 'the adapter returns the default derived from latest recent history');
+  const resetRequest = [...recordedRequests].reverse().find((req) => req.endpoint === '/api/project-order/reset');
+  assert.ok(resetRequest, 'HTTP 适配器经 /api/project-order/reset 恢复默认顺序');
+  assert.equal(resetRequest.method, 'POST');
+  assert.equal(resetRequest.headers[INSTANCE_HEADER_NAME], 'http-reset-tab');
+  assert.deepEqual(JSON.parse(resetRequest.body), {});
+  assert.deepEqual(JSON.parse(await readFile(path.join(dataDirectory, 'project-order.json'), 'utf8')), [rootB, rootA]);
+
+  // 写盘失败必须作为适配器错误向上抛出，供客户端保持原顺序并报错。
+  await rm(path.join(dataDirectory, 'project-order.json'));
+  await mkdir(path.join(dataDirectory, 'project-order.json'));
+  await assert.rejects(
+    () => host.transport.resetProjectOrder(),
+    /保存项目标签顺序失败/,
+  );
+});

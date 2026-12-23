@@ -178,6 +178,38 @@ export function visibleProjectTabs({ order, recentWorkspaces = [], currentRoot =
 }
 
 /**
+ * 默认顺序（仅用于「恢复默认顺序」项可见性；服务端恢复时自己按当时历史重算）：
+ * 最近历史最新在前；当前项目不在历史里时补在最前。
+ */
+export function projectDefaultOrder(recentWorkspaces = [], currentRoot = null, platform = detectPlatform()) {
+  const recent = sanitizeProjectOrder(recentWorkspaces, platform);
+  const current = normalizeProjectRoot(currentRoot);
+  if (!current) return recent;
+  const currentKey = projectRootKey(current, platform);
+  if (recent.some((root) => projectRootKey(root, platform) === currentKey)) return recent;
+  return sanitizeProjectOrder([current, ...recent], platform);
+}
+
+/**
+ * 恢复默认项可见性：至少有一个候选，且按当前确认顺序渲染出来的标签顺序
+ * 与按最近历史/当前项目派生的默认列表按路径身份逐位不同。空态或相等时隐藏。
+ */
+export function shouldShowResetProjectOrder({
+  order = [],
+  recentWorkspaces = [],
+  currentRoot = null,
+  platform = detectPlatform(),
+} = {}) {
+  const defaultOrder = projectDefaultOrder(recentWorkspaces, currentRoot, platform);
+  if (!defaultOrder.length) return false;
+  const visible = visibleProjectTabs({ order, recentWorkspaces, currentRoot, platform });
+  if (visible.length !== defaultOrder.length) return true;
+  return visible.some(
+    (tab, index) => projectRootKey(tab.root, platform) !== projectRootKey(defaultOrder[index], platform),
+  );
+}
+
+/**
  * 键盘逐位重排的纯步骤：把 root 沿给定可见顺序移动 delta（仅 ±1）一位。
  * 返回新数组与前后索引（不修改输入）；未知根、非法步长或端点越界返回 null（无操作）。
  */

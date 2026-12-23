@@ -95,6 +95,25 @@ export async function saveProjectOrder(directory, entries, {
   });
 }
 
+/**
+ * 显式恢复默认顺序：按调用时给定的最近历史（与当前项目）重算默认列表并整表覆盖写入。
+ * 不删除文件；空候选且文件不存在时不写盘；当前文件已逐项等于默认时幂等不写。
+ * 写盘失败抛出，磁盘保持操作前内容（原子替换），由服务层转为请求错误。
+ */
+export async function resetProjectOrder(directory, {
+  recent = [],
+  currentRoot = null,
+  platform = process.platform,
+} = {}) {
+  const order = defaultProjectOrder(recent, currentRoot, platform);
+  return enqueueWrite(directory, async () => {
+    const stored = await readStoredProjectOrder(directory, platform);
+    if (sameOrder(stored, order)) return order;
+    await writeOrderFile(directory, order);
+    return order;
+  });
+}
+
 async function writeOrderFile(directory, entries) {
   await mkdir(directory, { recursive: true });
   const target = projectOrderPath(directory);

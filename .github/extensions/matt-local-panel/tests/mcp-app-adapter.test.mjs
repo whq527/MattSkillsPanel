@@ -162,6 +162,7 @@ test('single-file HTML build produces CSP-safe artifact under 10 MiB without ext
     'panel_list_recent_workspaces',
     'panel_remove_recent_workspace',
     'panel_save_project_order',
+    'panel_reset_project_order',
     'panel_get_prompt_template_config',
     'panel_get_prompt_templates',
     'panel_preview_prompt_template',
@@ -1247,4 +1248,43 @@ test('MCP App adapter openDoc 经 panel_resolve_doc 在辅助栏打开项目文�
   await assert.rejects(() => host.openDocFile({ path: '.scratch/doc-open/spec.md' }));
   await assert.rejects(() => host.openDocFile({ name: 'no-path' }), /项目文档路径/);
   assert.equal(client.requestLog.length, 1, '被拒绝的路径不得请求宿主打开');
+});
+
+test('MCP App adapter resets project order via app-only panel_reset_project_order carrying instanceId and surfaces tool errors', async (t) => {
+  const wsA = await createSampleWorkspace(t, 'reset-alpha');
+  const wsB = await createSampleWorkspace(t, 'reset-beta');
+  const dataDir = await createTempDir(t, 'matt-reset-adapter-data-');
+  const session = createMcpSession({ root: wsA, dataDirectory: dataDir, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  const client = createMockMcpAppClient(session);
+  const adapter = createMcpAppHostAdapter({ app: client.app });
+  t.after(() => adapter.dispose());
+  const host = createHostSession(adapter);
+  const lowered = (list) => list.map((root) => root.toLowerCase());
+
+  const initial = await host.transport.getSession();
+  assert.deepEqual(lowered(initial.projectOrder), [wsA.toLowerCase()]);
+  const selectedB = await host.transport.selectRoot(wsB);
+  assert.deepEqual(lowered(selectedB.projectOrder), [wsB.toLowerCase(), wsA.toLowerCase()]);
+  const saved = await host.transport.saveProjectOrder([wsA, wsB]);
+  assert.deepEqual(lowered(saved.projectOrder), [wsA.toLowerCase(), wsB.toLowerCase()]);
+
+  const reset = await host.transport.resetProjectOrder();
+  assert.deepEqual(lowered(reset.projectOrder), [wsB.toLowerCase(), wsA.toLowerCase()]);
+  const resetCall = [...client.callLog].reverse().find((entry) => entry.name === 'panel_reset_project_order');
+  assert.ok(resetCall, 'MCP App 适配器调用 panel_reset_project_order');
+  assert.deepEqual(resetCall.arguments, { instanceId: adapter.instanceId });
+  const diskOrder = JSON.parse(await readFile(path.join(dataDir, 'project-order.json'), 'utf8'));
+  assert.deepEqual(lowered(diskOrder), [wsB.toLowerCase(), wsA.toLowerCase()]);
+  const sessionAfter = await host.transport.getSession();
+  assert.equal(sessionAfter.root.toLowerCase(), wsB.toLowerCase(), '恢复默认顺序不切换当前项目');
+  assert.deepEqual(lowered(sessionAfter.projectOrder), [wsB.toLowerCase(), wsA.toLowerCase()]);
+
+  // 真实写盘失败经工具错误向上抛出，供客户端保持原确认顺序并报错。
+  await rm(path.join(dataDir, 'project-order.json'));
+  await mkdir(path.join(dataDir, 'project-order.json'));
+  await assert.rejects(
+    () => host.transport.resetProjectOrder(),
+    /保存项目标签顺序失败/,
+  );
 });

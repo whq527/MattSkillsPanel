@@ -18,7 +18,7 @@ function functionBody(text, name) {
 
 test('client keeps projectOrder in its own state, imports the shared tab model, and does not keep the old dropdown state', () => {
   assert.match(clientSource, /\nlet projectOrder = \[\];/);
-  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
+  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, shouldShowResetProjectOrder, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
   assert.match(clientSource, /import \{ directoryControlState, workspaceLabel \} from '\.\/directory-control\.mjs';/);
   assert.doesNotMatch(clientSource, /recentWorkspacesMenuOpen|recentWorkspacesMenu\b|directorySwitchButton|directoryOpenButton|directoryName\b/);
   assert.doesNotMatch(clientSource, /renderRecentWorkspacesMenu|toggleRecentWorkspacesMenu|closeRecentWorkspacesMenu/);
@@ -188,7 +188,7 @@ test('ticket 05: B × CSS: always-visible 28px native button, low emphasis → d
 });
 
 test('ticket 07: keyboard reorder listener fires only for Shift+ArrowLeft/Right on a focused project name button and never for Space/other modifiers/IME', () => {
-  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
+  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, shouldShowResetProjectOrder, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
   assert.match(clientSource, /const reorderAnnouncer = document\.getElementById\('reorder-announcer'\);/);
   assert.match(clientSource, /projectTabsTrack\?\.addEventListener\('keydown', handleProjectTabKeyDown\);/);
 
@@ -414,4 +414,64 @@ test('ticket 06: B CSS covers low-emphasis parent hint, 28×28 hard-edge arrows,
   assert.match(forced, /\.strip-arrow:focus-visible \{ outline: 2px solid Highlight; \}/);
   assert.match(forced, /\.project-tab-parent \{ color: inherit; opacity: 1; \}/);
   assert.match(stylesSource, /button:where\(:not\(\.project-tab-name\):not\(\.project-tab-remove\):not\(\.strip-arrow\)\) \{/);
+});
+
+test('first menu ends with a hidden 恢复默认顺序 menuitem whose visibility derives from the shared model and is recomputed on state changes', () => {
+  const menu = /<div id="directory-menu"[\s\S]*?<\/div>/.exec(indexHtml)?.[0] ?? '';
+  const manual = menu.indexOf('id="manual-root"');
+  const initialize = menu.indexOf('id="initialize-project"');
+  const open = menu.indexOf('id="open-project-directory"');
+  const reset = menu.indexOf('id="reset-project-order"');
+  assert.ok(manual >= 0 && manual < initialize && initialize < open && open < reset, '恢复默认顺序固定在菜单最后');
+  assert.match(menu, /id="reset-project-order"[^>]*role="menuitem"[^>]*hidden[^>]*>恢复默认顺序<\/button>/);
+  assert.equal((menu.match(/role="menuitem"/g) || []).length, 4, '首菜单恰好四项，不新增顶栏按钮');
+
+  assert.match(clientSource, /const resetProjectOrderButton = document\.getElementById\('reset-project-order'\);/);
+  assert.match(
+    clientSource,
+    /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, shouldShowResetProjectOrder, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/,
+  );
+
+  const updateBody = functionBody(clientSource, 'updateResetProjectOrderMenuItem');
+  assert.match(updateBody, /shouldShowResetProjectOrder\(\{/);
+  assert.match(updateBody, /order: projectOrder,/);
+  assert.match(updateBody, /recentWorkspaces,/);
+  assert.match(updateBody, /currentRoot: snapshot\?\.root,/);
+  assert.match(updateBody, /resetProjectOrderButton\.hidden = !shouldShowResetProjectOrder\(/);
+  assert.match(updateBody, /resetProjectOrderButton\.disabled = projectOrderSavePending;/);
+
+  const renderBody = functionBody(clientSource, 'renderProjectTabs');
+  assert.match(renderBody, /updateResetProjectOrderMenuItem\(\);/, 'every tab render recomputes reset visibility');
+  const toggleBody = functionBody(clientSource, 'toggleDirectoryMenu');
+  assert.match(toggleBody, /updateDirectoryButton\(\);/);
+  assert.match(toggleBody, /updateResetProjectOrderMenuItem\(\);/, 'opening the menu recomputes reset visibility from current state');
+  const setRecentBody = functionBody(clientSource, 'setRecentWorkspaces');
+  assert.match(setRecentBody, /renderProjectTabs\(\);/);
+});
+
+test('resetProjectOrderToDefault shares the pending-save discipline with reorders, adopts only the server order, announces success, keeps the current tab visible and reports failures', () => {
+  const body = functionBody(clientSource, 'resetProjectOrderToDefault');
+  assert.match(body, /^\s*(?:async )?function resetProjectOrderToDefault\(\) \{\s*if \(busy \|\| projectOrderSavePending\) return;\s*projectOrderSavePending = true;/);
+  assert.match(body, /await host\.transport\.resetProjectOrder\(\);/);
+  assert.match(body, /if \(!Array\.isArray\(result\?\.projectOrder\)\) \{/);
+  assert.match(body, /setProjectOrder\(result\.projectOrder\);/);
+  assert.match(body, /ensureCurrentProjectTabVisible\(\);/);
+  assert.match(body, /setNotice\('已恢复默认顺序'\);/);
+  assert.ok(body.indexOf('resetProjectOrder()') < body.indexOf('setProjectOrder(result.projectOrder)'), 'no optimistic order update before the server responds');
+  assert.match(body, /setNotice\('已恢复默认顺序'\);/);
+
+  const catchPart = body.slice(body.indexOf('} catch (error) {'), body.indexOf('} finally {'));
+  assert.match(catchPart, /setNotice\(detail \? `恢复默认顺序失败：\$\{detail\}` : '恢复默认顺序失败', true\);/);
+  assert.doesNotMatch(catchPart, /setProjectOrder\(|已恢复默认顺序/, 'failures neither adopt a new order nor show the success text');
+  const finallyPart = body.slice(body.indexOf('} finally {'));
+  assert.match(finallyPart, /projectOrderSavePending = false;/);
+  assert.match(finallyPart, /updateResetProjectOrderMenuItem\(\);/);
+
+  const moveBody = functionBody(clientSource, 'moveProjectTabWithKeyboard');
+  assert.match(moveBody, /if \(busy \|\| projectOrderSavePending\) return;/, 'keyboard reorder and reset mutually exclude each other');
+  assert.match(clientSource, /resetProjectOrderButton\?\.addEventListener\('click', \(\) => \{[\s\S]{0,160}closeActionDirectoryMenu\(true\);[\s\S]{0,120}void resetProjectOrderToDefault\(\);[\s\S]{0,40}\}\);/);
+  const closeBody = functionBody(clientSource, 'closeActionDirectoryMenu');
+  assert.match(closeBody, /if \(restoreFocus\) \(directoryMenuTrigger \|\| directoryActionsToggle\)\.focus\(\);/);
+  assert.match(clientSource, /else if \(!directoryMenu\.hidden\) \{\s*event\.preventDefault\(\);\s*closeActionDirectoryMenu\(true\);/);
+  assert.match(clientSource, /!directoryMenu\.hidden\s*&& !directoryMenu\.contains\(target\)\s*&& !directoryActionsToggle\?\.contains\(target\)/);
 });

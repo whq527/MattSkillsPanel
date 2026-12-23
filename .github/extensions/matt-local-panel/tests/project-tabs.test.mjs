@@ -5,9 +5,11 @@ import {
   moveProjectTabStep,
   projectTabLabelModels,
   projectCandidates,
+  projectDefaultOrder,
   projectFolderName,
   projectRootKey,
   sanitizeProjectOrder,
+  shouldShowResetProjectOrder,
   visibleProjectTabs,
 } from '../project-tabs.mjs';
 
@@ -345,4 +347,75 @@ test('visibleProjectTabs attaches parent hints, removes them when a colliding ta
   assert.deepEqual(currentKeepsCollision.map((tab) => tab.root), ['E:\\work\\panel', 'E:\\other\\panel']);
   assert.deepEqual(currentKeepsCollision.map((tab) => tab.parent), ['work', 'other']);
   assert.equal(currentKeepsCollision[0].root, 'E:\\work\\panel', '完整根路径仍是标签标题来源，不被父提示替换');
+});
+
+test('projectDefaultOrder follows recent history, prepends a current root missing from history, and is empty without candidates', () => {
+  assert.deepEqual(projectDefaultOrder([], null, 'linux'), []);
+  assert.deepEqual(projectDefaultOrder(['/srv/b', '/srv/a'], '/srv/b', 'linux'), ['/srv/b', '/srv/a']);
+  assert.deepEqual(projectDefaultOrder(['/srv/b', '/srv/a'], '/srv/current', 'linux'), ['/srv/current', '/srv/b', '/srv/a']);
+  assert.deepEqual(
+    projectDefaultOrder(['  E:\\work\\A  ', 'e:\\work\\a', 'E:/work/B'], null, 'win32'),
+    ['E:\\work\\A', 'E:/work/B'],
+  );
+  assert.deepEqual(projectDefaultOrder(['/srv/App', '/srv/app'], null, 'linux'), ['/srv/App', '/srv/app']);
+});
+
+test('reset menu entry is visible only when candidates exist and the confirmed visible order differs from the derived default', () => {
+  const show = (input) => shouldShowResetProjectOrder({ platform: 'linux', ...input });
+  assert.equal(show({ order: [], recentWorkspaces: [], currentRoot: null }), false, 'empty state hides reset');
+  assert.equal(show({ order: ['/srv/a'], recentWorkspaces: ['/srv/a'], currentRoot: '/srv/a' }), false, 'equal order hides reset');
+  assert.equal(
+    show({ order: ['/srv/a', '/srv/b'], recentWorkspaces: ['/srv/b', '/srv/a'], currentRoot: '/srv/b' }),
+    true,
+    'explicitly reordered tabs differ from the default built from recent history',
+  );
+  assert.equal(
+    show({ order: ['/srv/c', '/srv/a', '/srv/b'], recentWorkspaces: ['/srv/b', '/srv/c', '/srv/a'], currentRoot: '/srv/c' }),
+    true,
+    'clicking an existing tab can change recent history and make reset relevant again',
+  );
+  assert.equal(
+    show({ order: ['/srv/b', '/srv/a'], recentWorkspaces: ['/srv/b'], currentRoot: '/srv/a' }),
+    true,
+    'a current root missing from history would be prepended by the default',
+  );
+  assert.equal(
+    show({ order: ['/srv/x', '/srv/a', '/srv/b'], recentWorkspaces: ['/srv/a', '/srv/b'], currentRoot: '/srv/a' }),
+    false,
+    'stored entries outside the candidate set are ignored when comparing the visible order',
+  );
+  assert.equal(
+    show({ order: ['/srv/a'], recentWorkspaces: ['/srv/b', '/srv/a'], currentRoot: '/srv/a' }),
+    true,
+    'a stale confirmed order missing a candidate differs from the default',
+  );
+  assert.equal(
+    shouldShowResetProjectOrder({
+      order: ['e:\\work\\b', 'e:\\work\\a'],
+      recentWorkspaces: ['E:\\Work\\B', 'E:\\Work\\A'],
+      currentRoot: 'E:\\Work\\B',
+      platform: 'win32',
+    }),
+    false,
+    'Windows path identity ignores case when the order matches',
+  );
+  assert.equal(
+    shouldShowResetProjectOrder({
+      order: ['e:\\work\\a', 'e:\\work\\b'],
+      recentWorkspaces: ['E:\\Work\\B', 'E:\\Work\\A'],
+      currentRoot: 'E:\\Work\\B',
+      platform: 'win32',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowResetProjectOrder({
+      order: ['/srv/App'],
+      recentWorkspaces: ['/srv/app'],
+      currentRoot: '/srv/app',
+      platform: 'linux',
+    }),
+    true,
+    'POSIX paths stay case sensitive',
+  );
 });
