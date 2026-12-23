@@ -116,6 +116,7 @@ const cancelRootButton = document.getElementById('cancel-root');
 const notice = document.getElementById('notice');
 const reorderAnnouncer = document.getElementById('reorder-announcer');
 const workspaceView = document.getElementById('workspace-view');
+const sessionBoundary = document.getElementById('session-boundary');
 const snapshotStale = document.getElementById('snapshot-stale');
 const objectList = document.getElementById('object-list');
 // 宽版面把药丸与卡片收进同一个滚动容器；窄版面它不滚动，整页滚动照旧。
@@ -777,6 +778,13 @@ function createPanelPreferenceCoordinator() {
   return createPreferenceCoordinator(host, {
     applyFontSizeValue: applyFontSizeDom,
     applyThemeSelection: applyThemeDom,
+    getSystemTheme: () => window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+    subscribeSystemTheme: (listener) => {
+      const query = window.matchMedia?.('(prefers-color-scheme: dark)');
+      if (!query) return () => {};
+      query.addEventListener?.('change', listener);
+      return () => query.removeEventListener?.('change', listener);
+    },
     setHostCssVariable: (name, value) => document.documentElement.style.setProperty(name, value),
     removeHostCssVariable: (name) => document.documentElement.style.removeProperty(name),
     setError: (message) => {
@@ -4701,6 +4709,9 @@ async function restoreSessionState() {
   try {
     const restored = await host.transport.getSession();
     if (loadSeq !== workspaceLoadSeq) return;
+    if (restored.hostMode === 'codex-plugin' && sessionBoundary) {
+      sessionBoundary.textContent = '只读扫描当前项目的任务和文档。';
+    }
     promptConfiguration = restored.promptTemplates || null;
     adoptProjectOrderFields(restored);
     if (restored.root) {
