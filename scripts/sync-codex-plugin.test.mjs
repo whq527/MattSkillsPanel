@@ -5,8 +5,26 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parse as parseToml } from 'smol-toml';
-import { checkGlobalMcpConflict, syncAndInstallCodexPlugin, syncCodexPlugin } from './sync-codex-plugin.mjs';
+import { checkGlobalMcpConflict, createCodexCli, syncAndInstallCodexPlugin, syncCodexPlugin } from './sync-codex-plugin.mjs';
 import { buildCodexPlugin } from './build-codex-plugin.mjs';
+
+test('falls back when a Codex executable cannot spawn and reuses the working executable', async () => {
+  const alias = 'path-entry/codex.exe';
+  const desktop = 'desktop/codex.exe';
+  const attempted = [];
+  const cli = createCodexCli({}, {
+    candidates: () => [alias, desktop],
+    run: async (executable, args) => {
+      attempted.push(executable);
+      if (executable === alias) throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' });
+      if (args.includes('add')) throw Object.assign(new Error('exited'), { code: 1, stderr: 'marketplace is invalid' });
+      return { stdout: '{"installed":[]}' };
+    },
+  });
+  assert.deepEqual(await cli('list', '-m', 'matt-panel'), { installed: [] });
+  await assert.rejects(cli('add', 'matt-panel@matt-panel'), /marketplace is invalid/);
+  assert.deepEqual(attempted, [alias, desktop, desktop]);
+});
 
 test('installs an unlisted local plugin, skips an unchanged verified cache, and installs upgrades', async (t) => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'matt automatic install '));

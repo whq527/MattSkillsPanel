@@ -204,40 +204,79 @@ export async function syncCodexPlugin({
   return { targetDir, marketplaceFile, marketplaceName: marketplace.name, manifest: synced.manifest, homeDir, userProfileDir, sourceManifest: verified.manifest, registered, hostLoaded: 'unverified' };
 }
 
-async function findCodexCli(env) {
+async function* codexCliCandidates(env, run) {
   const executable = process.platform === 'win32' ? 'codex.exe' : 'codex';
-  for (const directory of (env.Path || env.PATH || '').split(path.delimiter)) {
-    const entry = directory.replace(/^"(.*)"$/, '$1');
-    if (!path.isAbsolute(entry)) continue;
-    const candidate = path.join(entry, executable);
-    if ((await fs.stat(candidate).catch(() => null))?.isFile()) return candidate;
-  }
-  if (process.platform === 'win32') {
-    const powershell = path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const { stdout } = await runFile(powershell, [
-      '-NoProfile', '-NonInteractive', '-Command',
-      '(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation',
-    ], { env, windowsHide: true });
-    if (stdout.trim()) {
-      const candidate = path.join(stdout.trim(), 'app', 'resources', executable);
-      if ((await fs.stat(candidate).catch(() => null))?.isFile()) return candidate;
+  const pathValue = Object.entries(env).find(([name]) => name.toUpperCase() === 'PATH')?.[1] ?? '';
+  for (const directory of pathValue.split(path.delimiter)) {
+    const entry = directory.trim().replace(/^"(.*)"$/, '$1');
+    if (path.isAbsolute(entry)) {
+      const candidate = path.join(entry, executable);
+      if ((await fs.stat(candidate).catch(() => null))?.isFile()) yield candidate;
     }
   }
-  throw new Error('Codex CLI not found. Install Codex desktop or put the Codex CLI on PATH, then retry.');
+  if (process.platform !== 'win32') return;
+
+  const localAppData = env.LOCALAPPDATA || path.join(env.USERPROFILE, 'AppData', 'Local');
+  const bin = path.join(localAppData, 'OpenAI', 'Codex', 'bin');
+  const versions = await fs.readdir(bin, { withFileTypes: true }).catch(() => []);
+  const candidates = await Promise.all(versions.filter((entry) => entry.isDirectory()).map(async (entry) => {
+    const file = path.join(bin, entry.name, executable);
+    const stat = await fs.stat(file).catch(() => null);
+    return stat?.isFile() ? { file, modified: stat.mtimeMs } : null;
+  }));
+  for (const candidate of candidates.filter(Boolean).sort((a, b) => b.modified - a.modified)) yield candidate.file;
+
+  const powershell = path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const { stdout } = await run(powershell, [
+    '-NoProfile', '-NonInteractive', '-Command',
+    '(Get-AppxPackage OpenAI.Codex -ErrorAction Stop | Select-Object -First 1).InstallLocation',
+  ], { env, windowsHide: true });
+  if (path.isAbsolute(stdout.trim())) {
+    const candidate = path.join(stdout.trim(), 'app', 'resources', executable);
+    if ((await fs.stat(candidate).catch(() => null))?.isFile()) yield candidate;
+  }
 }
 
-async function createCodexCli(userProfileDir, configFile) {
-  const env = { ...process.env, USERPROFILE: userProfileDir, CODEX_HOME: path.dirname(configFile) };
-  const executable = await findCodexCli(env);
+export function createCodexCli(env, { run = runFile, candidates = codexCliCandidates } = {}) {
+  const launchErrors = new Set(['EACCES', 'EPERM', 'ENOENT', 'ENOEXEC']);
+  let preferred;
   return async (...args) => {
     const command = ['plugin', ...args, '--json'];
-    try {
-      const { stdout } = await runFile(executable, command, { env, windowsHide: true });
-      return JSON.parse(stdout);
-    } catch (error) {
-      const detail = error.stderr?.trim() || error.message;
-      throw new Error(`codex ${command.join(' ')} failed: ${detail}`, { cause: error });
+    const attempted = new Set();
+    const failures = [];
+    async function* locations() {
+      if (preferred) yield preferred;
+      yield* candidates(env, run);
     }
+    const locationsIterator = locations();
+    for (;;) {
+      let location;
+      try {
+        location = await locationsIterator.next();
+      } catch (error) {
+        failures.push(`desktop installation lookup: ${error.stderr?.trim() || error.message}`);
+        break;
+      }
+      if (location.done) break;
+      const executable = location.value;
+      const key = process.platform === 'win32' ? executable.toLowerCase() : executable;
+      if (attempted.has(key)) continue;
+      attempted.add(key);
+      try {
+        const { stdout } = await run(executable, command, { env, windowsHide: true });
+        preferred = executable;
+        return JSON.parse(stdout);
+      } catch (error) {
+        if (launchErrors.has(error.code)) {
+          failures.push(`${executable}: ${error.code}`);
+          continue;
+        }
+        const detail = error.stderr?.trim() || error.message;
+        throw new Error(`codex ${command.join(' ')} failed (${executable}): ${detail}`, { cause: error });
+      }
+    }
+    const detail = failures.length ? ` Tried ${failures.join(' | ')}.` : '';
+    throw new Error(`No usable Codex CLI found.${detail} Install Codex desktop or put a working Codex CLI on PATH, then retry.`);
   };
 }
 
@@ -248,7 +287,7 @@ export async function syncAndInstallCodexPlugin({
   ...options
 } = {}) {
   if (path.basename(configFile) !== 'config.toml') throw new Error('Codex requires a config.toml file.');
-  const cli = codex ?? await createCodexCli(userProfileDir, configFile);
+  const cli = codex ?? createCodexCli({ ...process.env, USERPROFILE: userProfileDir, CODEX_HOME: path.dirname(configFile) });
   const synced = await syncCodexPlugin({ ...options, userProfileDir, configFile });
   const { manifest, marketplaceName, targetDir } = synced;
   const pluginId = `${manifest.name}@${marketplaceName}`;
