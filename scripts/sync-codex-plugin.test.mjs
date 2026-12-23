@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +42,35 @@ test('sync merges plugin and marketplace entry idempotently, preserving unrelate
     assert.deepEqual(second.plugins[0], first.plugins[0]);
     assert.equal((await fs.readFile(configFile, 'utf8')), registeredConfig);
     await syncCodexPlugin({ ...options, homeDir: profile });
-    await syncCodexPlugin({ ...options, homeDir: undefined });
+    const unchanged = await syncCodexPlugin({ ...options, homeDir: undefined });
+    assert.equal(unchanged.manifest.version, result.manifest.version);
+    assert.equal(unchanged.hostLoaded, 'unverified');
+
+    const cache = path.join(root, 'isolated install cache');
+    await fs.cp(result.targetDir, cache, { recursive: true });
+    await fs.appendFile(path.join(outDir, 'skills', 'issue-operations', 'SKILL.md'), '\nUpdated distribution.\n');
+    const updated = await syncCodexPlugin(options);
+    const [major, minor, patch] = result.manifest.version.split('.').map(Number);
+    assert.equal(updated.manifest.version, [major, minor, patch + 1].join('.'));
+    assert.equal((await syncCodexPlugin(options)).manifest.version, updated.manifest.version);
+
+    for (const [location, version] of [[cache, result.manifest.version], [updated.targetDir, updated.manifest.version]]) {
+      const messages = [
+        { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'issue_list', arguments: { root } } },
+      ];
+      const running = spawnSync(process.execPath, [path.join(location, 'dist', 'mcp-server.mjs'), '--codex-plugin'], {
+        cwd: location,
+        input: `${messages.map((message) => JSON.stringify(message)).join('\n')}\n`,
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      assert.equal(running.status, 0, running.stderr);
+      const [initialized, listed] = running.stdout.trim().split('\n').map((line) => JSON.parse(line));
+      assert.equal(initialized.result.serverInfo.version, version);
+      assert.match(initialized.result.instructions, /expectedDigest/);
+      assert.equal(JSON.parse(listed.result.content[0].text).data.pluginVersion, version);
+    }
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 

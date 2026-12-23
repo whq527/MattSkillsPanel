@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
@@ -138,7 +138,7 @@ export function handleMessage(message, tools, options = {}) {
         protocolVersion: typeof params.protocolVersion === 'string' && params.protocolVersion
           ? params.protocolVersion : DEFAULT_PROTOCOL_VERSION,
         capabilities,
-        serverInfo: SERVER_INFO,
+        serverInfo: options.serverInfo ?? SERVER_INFO,
         ...(options.instructions ? { instructions: options.instructions } : {}),
       },
     });
@@ -215,6 +215,16 @@ export async function dispatchMessage(message, tools, options = {}) {
   return action;
 }
 
+function readCodexPluginVersion() {
+  try {
+    const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
+    return manifest.name === 'matt-panel' && /^\d+\.\d+\.\d+$/.test(manifest.version)
+      ? manifest.version : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createMcpSession({
   root = process.cwd(),
   enableUi = false,
@@ -228,7 +238,9 @@ export function createMcpSession({
   panelService: providedPanelService,
   panelServiceOptions = {},
 } = {}) {
-  const issueTools = createIssueTools({ now, requireRoot: codexPlugin });
+  const pluginVersion = codexPlugin ? readCodexPluginVersion() : null;
+  const serverInfo = pluginVersion ? { ...SERVER_INFO, version: pluginVersion } : SERVER_INFO;
+  const issueTools = createIssueTools({ now, requireRoot: codexPlugin, pluginVersion });
   let uiEnabled = Boolean(enableUi);
   let ownedPanelServicePromise = null;
   let ownedPanelService = null;
@@ -284,6 +296,7 @@ export function createMcpSession({
     }
     return dispatchMessage(message, activeTools(), {
       instructions: codexPlugin ? CODEX_ISSUE_INSTRUCTIONS : undefined,
+      serverInfo,
       resourcesEnabled: uiEnabled,
       resourceDiscoveryEnabled: uiEnabled || codexPlugin,
       listResources: () => (uiEnabled || codexPlugin ? [getPanelUiResourceDescriptor()] : []),

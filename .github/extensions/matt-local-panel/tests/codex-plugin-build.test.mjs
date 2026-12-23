@@ -20,6 +20,7 @@ test('Codex package builds portably and its actual stdio server round-trips tick
   await mkdir(root, { recursive: true });
   const args = config.mcpServers.matt.args.map((arg) => arg.replace('${PLUGIN_ROOT}', plugin).replace('${PLUGIN_DATA}', data));
   const server = spawn(process.execPath, args, { cwd: plugin, stdio: ['pipe', 'pipe', 'pipe'] });
+  const closed = new Promise((resolve) => server.once('close', resolve));
   const lines = [];
   let pending = '';
   server.stdout.setEncoding('utf8');
@@ -64,6 +65,7 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     const enumeration = await request('tools/call', { name: 'issue_list', arguments: { root, feature: 'smoke' } });
     assert.equal(JSON.parse(enumeration.result.content[0].text).status, 'saved');
   } finally {
-    server.kill();
+    server.stdin.end();
+    await closed;
   }
 });

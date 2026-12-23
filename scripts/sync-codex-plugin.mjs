@@ -5,6 +5,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { parse as parseToml } from 'smol-toml';
+import { assignCodexPluginVersion } from './codex-plugin-version.mjs';
 import { buildCodexPlugin, DEFAULT_CODEX_PLUGIN_OUTPUT_DIR, verifyCodexPluginDirectory } from './build-codex-plugin.mjs';
 
 export const DEFAULT_CODEX_PLUGIN_TARGET = path.join(process.env.USERPROFILE || os.homedir(), '.codex', 'plugins', 'matt-panel');
@@ -121,9 +122,15 @@ export async function syncCodexPlugin({
   const transactionId = randomUUID();
   const stage = `${targetDir}.staging-${transactionId}`;
   const backup = `${targetDir}.backup-${transactionId}`;
-  await mirror(builtDir, stage);
-  await verifyCodexPluginDirectory(stage);
-  if (await readOptionalText(configFile) !== originalConfig) throw new Error('Codex config changed during sync; retry.');
+  try {
+    await mirror(builtDir, stage);
+    await assignCodexPluginVersion(stage, targetDir);
+    await verifyCodexPluginDirectory(stage);
+    if (await readOptionalText(configFile) !== originalConfig) throw new Error('Codex config changed during sync; retry.');
+  } catch (error) {
+    await fs.rm(stage, { recursive: true, force: true });
+    throw error;
+  }
   let hadTarget = false;
   try { await fs.rename(targetDir, backup); hadTarget = true; } catch (error) { if (error.code !== 'ENOENT') throw error; }
   try { await fs.rename(stage, targetDir); } catch (error) { if (hadTarget) await fs.rename(backup, targetDir); throw error; }
@@ -133,7 +140,7 @@ export async function syncCodexPlugin({
   const registered = nextConfig !== originalConfig;
   await writeTextAtomically(marketplaceFile, `${JSON.stringify(marketplace, null, 2)}\n`);
   if (registered) await writeTextAtomically(configFile, nextConfig);
-  return { targetDir, marketplaceFile, manifest: synced.manifest, homeDir, userProfileDir, sourceManifest: verified.manifest, registered };
+  return { targetDir, marketplaceFile, manifest: synced.manifest, homeDir, userProfileDir, sourceManifest: verified.manifest, registered, hostLoaded: 'unverified' };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
@@ -142,6 +149,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     const profile = process.env.USERPROFILE;
     if (!profile) throw new Error('USERPROFILE is not set.');
     const result = await syncCodexPlugin({ homeDir: home, userProfileDir: profile });
-    process.stdout.write(`Synced and verified Codex plugin ${result.manifest.name} to ${result.targetDir}. Search for Matt Panel in the plugin marketplace and install it manually. Sync success does not confirm host loading; fully restart Codex and verify the installed tools and skill.\n`);
+    process.stdout.write(`Verified personal source: Matt Panel ${result.manifest.version} at ${result.targetDir}.\n`);
+    process.stdout.write('Codex host load: pending verification. For a first install, search for Matt Panel in the personal plugin marketplace. For an update, fully quit and reopen Codex. Verify the active MCP version, initialization instructions, issue-operations skill and installation cache.\n');
   } catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; }
 }

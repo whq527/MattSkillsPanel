@@ -972,7 +972,7 @@ function isAbsoluteWorkspaceRoot(root) {
   return process.platform !== 'win32' || /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(root);
 }
 
-export function createIssueTools({ now = () => new Date(), requireRoot = false } = {}) {
+export function createIssueTools({ now = () => new Date(), requireRoot = false, pluginVersion } = {}) {
   const schema = (base) => requireRoot ? {
     ...base,
     properties: {
@@ -999,7 +999,11 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false }
   return [
     { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: wrap((root, args, clock) => createIssue(root, args, clock)) },
     { name: 'issue_get', title: '读取本地 Markdown 事项', description: '读取事项字段、正文和内容指纹。', parameters: schema(schemas.get), handler: wrap((root, args) => getIssue(root, args)) },
-    { name: 'issue_list', title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。', parameters: schema(schemas.list), handler: wrap((root, args) => listIssues(root, args)) },
+    { name: 'issue_list', title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。', parameters: schema(schemas.list), handler: wrap(async (root, args) => {
+      const result = await listIssues(root, args);
+      if (pluginVersion && result.status === 'saved') result.data.pluginVersion = pluginVersion;
+      return result;
+    }) },
     { name: 'issue_patch', title: '更新本地 Markdown 事项', description: '根据内容指纹安全更新已有字段、正文或追加评论；写入后把 Updated 刷新为工具时钟的当前时间。', parameters: schema(schemas.patch), handler: wrap((root, args, clock) => patchIssue(root, args, clock)) },
   ];
 }
