@@ -614,6 +614,11 @@ export function createMcpAppHostAdapter(options = {}) {
         { instanceId, projectOrder },
         { allowRecovery: false },
       ),
+      resetProjectOrder: () => callTool(
+        'panel_reset_project_order',
+        { instanceId },
+        { allowRecovery: false },
+      ),
       getPromptTemplateConfig: () => callTool('panel_get_prompt_template_config', {}, { allowRecovery: false }),
       getPromptTemplates: () => callTool('panel_get_prompt_templates', {}, { allowRecovery: false }),
       previewPromptTemplate: (id, text) => callTool(

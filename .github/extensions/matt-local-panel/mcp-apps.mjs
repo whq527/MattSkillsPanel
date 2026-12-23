@@ -639,6 +639,26 @@ export function createPanelMcpTools({ getPanelService }) {
       }),
     },
     {
+      name: 'panel_reset_project_order',
+      title: '恢复默认项目标签顺序',
+      description: '仅应用内部调用：按请求时磁盘上的最新最近工作区历史重算默认项目顺序（当前项目不在历史里时补最前），并整表覆盖写入 project-order.json；不改变当前项目、扫描快照或最近历史。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId'],
+        properties: {
+          instanceId: { type: 'string', description: '发起恢复的视图实例标识；用于确定该视图的当前项目。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.resetProjectOrder(instanceId);
+      }),
+    },
+    {
       name: 'panel_get_prompt_template_config',
       title: '读取提示词模板生效配置',
       description: '仅应用内部调用：重新加载并返回当前生效的提示词模板配置与版本重置提示。',

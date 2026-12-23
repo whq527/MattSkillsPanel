@@ -22,6 +22,7 @@ import { countFeatureResearchDocs, discoverProjectDocs, readProjectDoc, resolveP
 import { countBodyHits, hasSearchTerms, searchableMarkdownText, splitSearchTerms } from './card-search.mjs';
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace as deleteRecentWorkspace } from './recent-workspaces.mjs';
 import {
+  resetProjectOrder as persistResetProjectOrder,
   resolveProjectOrder,
   saveProjectOrder as persistProjectOrder,
   validateProjectOrderSubmission,
@@ -1412,6 +1413,24 @@ export async function createPanelService({
           return { projectOrder: normalized };
         } catch (error) {
           if (error instanceof TypeError) throw new RequestError(400, error.message);
+          throw new RequestError(500, error instanceof Error ? error.message : String(error));
+        }
+      });
+    },
+    resetProjectOrder: async (rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      return enqueueOn(instance, async () => {
+        // 恢复默认在请求处理时从磁盘重新读取最近历史，按发起实例的当前项目派生默认列表，
+        // 再整表覆盖写回 project-order.json；不改当前项目、扫描快照、最近历史或其他偏好。
+        const recent = await loadRecentWorkspaces(effectiveRecentWorkspacesDir);
+        try {
+          const order = await persistResetProjectOrder(effectiveProjectOrderDir, {
+            recent,
+            currentRoot: instance.root,
+          });
+          return { projectOrder: order };
+        } catch (error) {
+          // 显式恢复写盘失败是请求错误，绝不回传看似已确认的新顺序。
           throw new RequestError(500, error instanceof Error ? error.message : String(error));
         }
       });

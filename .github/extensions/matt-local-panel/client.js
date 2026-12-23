@@ -23,7 +23,7 @@ import {
   planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
 import { directoryControlState, workspaceLabel } from './directory-control.mjs';
-import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs } from './project-tabs.mjs';
+import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
   FONT_SIZE_SPECS,
@@ -51,6 +51,7 @@ const fontSizeSaveDebounces = [];
 
 const directoryActionsToggle = document.getElementById('directory-actions-toggle');
 const openProjectDirectoryButton = document.getElementById('open-project-directory');
+const resetProjectOrderButton = document.getElementById('reset-project-order');
 const directoryMenu = document.getElementById('directory-menu');
 const projectStrip = document.getElementById('project-strip');
 const stripLeftArrow = document.getElementById('strip-left');
@@ -847,6 +848,7 @@ function toggleDirectoryMenu(trigger) {
   directoryMenuTrigger = trigger;
   directoryMenu.hidden = false;
   directoryActionsToggle?.setAttribute('aria-expanded', String(trigger === directoryActionsToggle));
+  updateResetProjectOrderMenuItem();
   manualRootButton.focus();
 }
 
@@ -951,6 +953,41 @@ function ensureCurrentProjectTabVisible() {
   ensureProjectTabVisible(current.dataset.projectRoot);
 }
 
+// 「恢复默认顺序」只在整个首菜单最后一项按条件出现：至少有一个候选标签，且按已确认顺序显示的
+// 标签顺序与按当前最近历史/当前项目派生的默认列表（同一路径身份口径）不同。空态或相等时隐藏。
+function updateResetProjectOrderMenuItem() {
+  if (!resetProjectOrderButton) return;
+  resetProjectOrderButton.hidden = !shouldShowResetProjectOrder({
+    order: projectOrder,
+    recentWorkspaces,
+    currentRoot: snapshot?.root,
+  });
+  resetProjectOrderButton.disabled = projectOrderSavePending;
+}
+
+// 显式恢复默认顺序：与重排保存共用挂起纪律——只以服务端成功响应的 projectOrder 替换已确认顺序，
+// 成功后提示并保持当前标签可见（只滚标签视口）；失败保持原顺序/当前项目并明确报错。
+async function resetProjectOrderToDefault() {
+  if (busy || projectOrderSavePending) return;
+  projectOrderSavePending = true;
+  updateResetProjectOrderMenuItem();
+  try {
+    const result = await host.transport.resetProjectOrder();
+    if (!Array.isArray(result?.projectOrder)) {
+      throw new Error('服务端未返回有效的项目标签顺序。');
+    }
+    setProjectOrder(result.projectOrder);
+    ensureCurrentProjectTabVisible();
+    setNotice('已恢复默认顺序');
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    setNotice(detail ? `恢复默认顺序失败：${detail}` : '恢复默认顺序失败', true);
+  } finally {
+    projectOrderSavePending = false;
+    updateResetProjectOrderMenuItem();
+  }
+}
+
 // 项目标签条只读 projectOrder（服务端规范化后的顺序）来排；最近历史与当前项目只决定谁有资格显示。
 // 顺序本身不在这里改：点击已有标签、切换回旧项目都不重排，新项目由服务端排第一。
 function renderProjectTabs() {
@@ -1014,6 +1051,7 @@ function renderProjectTabs() {
     }
   }
   updateProjectStripOverflow();
+  updateResetProjectOrderMenuItem();
   ensureCurrentProjectTabVisible();
 }
 
@@ -3828,6 +3866,11 @@ updateResponsiveView();
 
 directoryActionsToggle?.addEventListener('click', () => toggleDirectoryMenu(directoryActionsToggle));
 openProjectDirectoryButton?.addEventListener('click', () => void openSelectedDirectory());
+resetProjectOrderButton?.addEventListener('click', () => {
+  if (projectOrderSavePending || busy) return;
+  closeActionDirectoryMenu(true);
+  void resetProjectOrderToDefault();
+});
 projectTabsTrack?.addEventListener('keydown', handleProjectTabKeyDown);
 stripLeftArrow?.addEventListener('click', () => scrollProjectTabsByOneTab(-1));
 stripRightArrow?.addEventListener('click', () => scrollProjectTabsByOneTab(1));

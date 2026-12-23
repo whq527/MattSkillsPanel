@@ -172,6 +172,7 @@ test('UI mode enabled via flag or MCP Apps capability exposes resources, 5 model
         'panel_read_object',
         'panel_refresh',
         'panel_remove_recent_workspace',
+        'panel_reset_project_order',
         'panel_resolve_doc',
         'panel_resolve_file',
         'panel_save_project_order',
@@ -1386,6 +1387,87 @@ test('panel_save_project_order is an app-only tool that validates string arrays,
   const saveTool = list.result.tools.find((tool) => tool.name === 'panel_save_project_order');
   assert.ok(saveTool, 'panel_save_project_order 出现在工具清单中');
   assert.deepEqual(saveTool._meta?.ui?.visibility, ['app'], '保存顺序工具对模型不可见');
+  const modelVisible = list.result.tools.filter((tool) => {
+    const visibility = tool._meta?.ui?.visibility;
+    return !Array.isArray(visibility) || visibility.includes('model');
+  }).map((tool) => tool.name);
+  assert.deepEqual(modelVisible, ['issue_create', 'issue_get', 'issue_list', 'issue_patch', 'open_panel']);
+});
+
+test('panel_reset_project_order is an app-only tool that recomputes the default from latest on-disk recent history for its instance and surfaces errors', async (t) => {
+  const wsA = await createScratchWorkspace(t, 'reset-order-a');
+  const wsB = await createScratchWorkspace(t, 'reset-order-b');
+  const wsC = await createScratchWorkspace(t, 'reset-order-c');
+  const dataDir = await createTempDir(t, 'matt-reset-order-mcp-data-');
+  const session = createMcpSession({ root: wsA, dataDirectory: dataDir, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {} },
+  });
+  const call = async (name, args = {}) => (await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: Math.floor(Math.random() * 1e9),
+    method: 'tools/call',
+    params: { name, arguments: args },
+  })).result;
+  const lowered = (list) => list.map((root) => root.toLowerCase());
+
+  const initial = await call('panel_get_session', { instanceId: 'view-reset' });
+  assert.equal(initial.isError, false);
+  assert.deepEqual(lowered(initial.structuredContent.projectOrder), [wsA.toLowerCase()]);
+  const selectedB = await call('panel_select_root', { instanceId: 'view-reset', root: wsB });
+  assert.equal(selectedB.isError, false);
+  assert.deepEqual(lowered(selectedB.structuredContent.projectOrder), [wsB.toLowerCase(), wsA.toLowerCase()]);
+  const saved = await call('panel_save_project_order', { instanceId: 'view-reset', projectOrder: [wsA, wsB] });
+  assert.equal(saved.isError, false);
+  assert.deepEqual(lowered(saved.structuredContent.projectOrder), [wsA.toLowerCase(), wsB.toLowerCase()]);
+
+  // Another view changes recent history on disk after that save; reset must read the latest history at request time.
+  const otherSelected = await call('panel_select_root', { instanceId: 'view-reset-other', root: wsC });
+  assert.equal(otherSelected.isError, false);
+  const recentBefore = await readFile(path.join(dataDir, 'recent-workspaces.json'), 'utf8');
+  assert.deepEqual(lowered(JSON.parse(recentBefore)), [wsC.toLowerCase(), wsB.toLowerCase(), wsA.toLowerCase()]);
+
+  const reset = await call('panel_reset_project_order', { instanceId: 'view-reset' });
+  assert.equal(reset.isError, false);
+  assert.deepEqual(lowered(reset.structuredContent.projectOrder), [wsC.toLowerCase(), wsB.toLowerCase(), wsA.toLowerCase()], '按最新磁盘最近历史重算默认');
+  const diskOrder = JSON.parse(await readFile(path.join(dataDir, 'project-order.json'), 'utf8'));
+  assert.deepEqual(lowered(diskOrder), [wsC.toLowerCase(), wsB.toLowerCase(), wsA.toLowerCase()]);
+  assert.equal(await readFile(path.join(dataDir, 'recent-workspaces.json'), 'utf8'), recentBefore, '恢复默认不改最近历史');
+
+  const after = await call('panel_get_session', { instanceId: 'view-reset' });
+  assert.equal(after.isError, false);
+  assert.equal(after.structuredContent.root.toLowerCase(), wsB.toLowerCase(), '恢复默认不切换当前项目');
+  assert.deepEqual(lowered(after.structuredContent.projectOrder), [wsC.toLowerCase(), wsB.toLowerCase(), wsA.toLowerCase()]);
+  const afterRecent = await readFile(path.join(dataDir, 'recent-workspaces.json'), 'utf8');
+  assert.equal(afterRecent, recentBefore);
+
+  // Missing/blank instance id is rejected as a 400 tool error without touching disk.
+  const beforeOrder = await readFile(path.join(dataDir, 'project-order.json'), 'utf8');
+  for (const args of [{}, { instanceId: '   ' }, { instanceId: 42 }]) {
+    const rejected = await call('panel_reset_project_order', args);
+    assert.equal(rejected.isError, true, `arguments: ${JSON.stringify(args)}`);
+    assert.equal(rejected.structuredContent.status, 400);
+    assert.equal(typeof rejected.structuredContent.error, 'string');
+  }
+  assert.equal(await readFile(path.join(dataDir, 'project-order.json'), 'utf8'), beforeOrder);
+
+  // Real filesystem failure comes back as a tool error without a pseudo-success order.
+  await rm(path.join(dataDir, 'project-order.json'));
+  await mkdir(path.join(dataDir, 'project-order.json'));
+  const failed = await call('panel_reset_project_order', { instanceId: 'view-reset' });
+  assert.equal(failed.isError, true);
+  assert.match(failed.structuredContent.error, /保存项目标签顺序失败/);
+  assert.equal('projectOrder' in failed.structuredContent, false);
+
+  const list = await session.dispatchMessage({ jsonrpc: '2.0', id: 99, method: 'tools/list' });
+  const resetTool = list.result.tools.find((tool) => tool.name === 'panel_reset_project_order');
+  assert.ok(resetTool, 'panel_reset_project_order 出现在工具清单中');
+  assert.deepEqual(resetTool._meta?.ui?.visibility, ['app'], '恢复默认顺序工具对模型不可见');
+  assert.deepEqual(resetTool.inputSchema.required, ['instanceId']);
   const modelVisible = list.result.tools.filter((tool) => {
     const visibility = tool._meta?.ui?.visibility;
     return !Array.isArray(visibility) || visibility.includes('model');

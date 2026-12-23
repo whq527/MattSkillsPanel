@@ -187,6 +187,11 @@ export function createHttpHostAdapter(options = {}) {
         { projectOrder },
         { allowRecovery: false },
       ),
+      resetProjectOrder: () => postJson(
+        '/api/project-order/reset',
+        {},
+        { allowRecovery: false },
+      ),
       getPromptTemplateConfig: () => getJson('/api/prompt-template-config'),
       getPromptTemplates: () => getJson('/api/prompt-templates'),
       previewPromptTemplate: (id, text) => postJson('/api/prompt-templates/preview', { id, text }),

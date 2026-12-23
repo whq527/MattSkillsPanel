@@ -8,6 +8,7 @@ import {
   defaultProjectOrder,
   loadProjectOrder,
   normalizeProjectOrder,
+  resetProjectOrder,
   resolveProjectOrder,
   sanitizeProjectOrder,
   saveProjectOrder,
@@ -356,5 +357,67 @@ test('concurrent explicit saves are serialized as complete atomic replacements',
   const last = [...candidates.slice(11 % candidates.length), ...candidates.slice(0, 11 % candidates.length)];
   assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), last);
   assert.deepEqual(await loadProjectOrder(dir, 'linux'), last);
+  assert.deepEqual(await leftoverTemps(dir), []);
+});
+
+test('explicit reset overwrites project-order.json with the default derived from recent history plus a missing current root', async (t) => {
+  const dir = await makeTempDir(t, 'matt-order-reset-');
+  await writeProjectOrder(dir, ['/srv/c', '/srv/b', '/srv/a'], 'linux');
+
+  const reset = await resetProjectOrder(dir, {
+    recent: ['/srv/b', '/srv/a', '/srv/c'],
+    currentRoot: '/srv/c',
+    platform: 'linux',
+  });
+  assert.deepEqual(reset, ['/srv/b', '/srv/a', '/srv/c']);
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['/srv/b', '/srv/a', '/srv/c']);
+  assert.deepEqual(await leftoverTemps(dir), []);
+  assert.equal((await readdir(dir)).includes(PROJECT_ORDER_FILENAME), true, 'reset overwrites, never deletes the file');
+
+  const withCurrent = await resetProjectOrder(dir, {
+    recent: ['/srv/b', '/srv/a'],
+    currentRoot: '/srv/current',
+    platform: 'linux',
+  });
+  assert.deepEqual(withCurrent, ['/srv/current', '/srv/b', '/srv/a']);
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['/srv/current', '/srv/b', '/srv/a']);
+});
+
+test('explicit reset is idempotent for empty candidates and when the stored order already equals the default', async (t) => {
+  const dir = await makeTempDir(t, 'matt-order-reset-idempotent-');
+  assert.deepEqual(await resetProjectOrder(dir, { recent: [], currentRoot: null, platform: 'linux' }), []);
+  assert.equal((await readdir(dir)).includes(PROJECT_ORDER_FILENAME), false, 'no order file is created for an empty candidate set');
+
+  const order = ['/srv/a', '/srv/b'];
+  await writeProjectOrder(dir, order, 'linux');
+  const before = await readFile(orderFile(dir), 'utf8');
+  assert.deepEqual(
+    await resetProjectOrder(dir, { recent: ['/srv/a', '/srv/b'], currentRoot: '/srv/a', platform: 'linux' }),
+    order,
+  );
+  assert.equal(await readFile(orderFile(dir), 'utf8'), before);
+  assert.deepEqual(await resetProjectOrder(dir, { recent: [], currentRoot: null, platform: 'linux' }), []);
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), [], 'empty reset keeps a valid array file instead of deleting it');
+});
+
+test('explicit reset propagates real filesystem failures without leaving temp files or a half-written file', async (t) => {
+  const dir = await makeTempDir(t, 'matt-order-reset-fail-');
+  await writeProjectOrder(dir, ['/srv/b', '/srv/a'], 'linux');
+  const before = await readFile(orderFile(dir), 'utf8');
+  await rm(orderFile(dir));
+  await mkdir(orderFile(dir));
+  await assert.rejects(
+    () => resetProjectOrder(dir, { recent: ['/srv/a', '/srv/b'], currentRoot: '/srv/a', platform: 'linux' }),
+    /保存项目标签顺序失败/,
+  );
+  assert.deepEqual(await leftoverTemps(dir), []);
+
+  await rm(orderFile(dir), { recursive: true, force: true });
+  await writeFile(orderFile(dir), before, 'utf8');
+  assert.deepEqual(
+    await resetProjectOrder(dir, { recent: ['/srv/a', '/srv/b'], currentRoot: '/srv/a', platform: 'linux' }),
+    ['/srv/a', '/srv/b'],
+  );
+  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['/srv/a', '/srv/b']);
   assert.deepEqual(await leftoverTemps(dir), []);
 });
