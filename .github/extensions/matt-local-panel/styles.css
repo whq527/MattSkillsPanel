@@ -272,7 +272,7 @@ button {
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
-  touch-action: manipulation;
+  touch-action: pan-x;
   transition: color var(--ease), background-color var(--ease), outline-color var(--ease);
 }
 .project-tab-name:last-child { padding-right: 10px; }
@@ -347,6 +347,42 @@ button {
   transform: translate(-1px, -1px);
 }
 .project-strip:not(.is-dragging) .project-tab.is-current:has(.project-tab-name:hover) { filter: brightness(1.04); }
+/* 指针/触屏拖动（票 08）：源标签原位隐藏，占位保留等宽；浮起克隆跟手带硬投影，移除钮不接收指针。 */
+.project-tab.is-drag-source { display: none !important; }
+.project-tab-placeholder {
+  flex: 0 0 auto;
+  max-width: var(--tab-max-wide);
+  height: var(--tab-height);
+  border: 2px dashed var(--accent-line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+.drag-ghost {
+  position: absolute;
+  z-index: 60;
+  margin: 0;
+  max-width: none;
+  pointer-events: none;
+  opacity: .98;
+  transform: translate(var(--dx, 0px), var(--dy, 0px));
+  will-change: transform;
+  transition: none !important;
+  animation: none !important;
+}
+.project-strip .drag-ghost.project-tab {
+  transform: translate(var(--dx, 0px), var(--dy, 0px)) translate(-3px, -5px) !important;
+  box-shadow: 6px 7px 0 var(--shadow) !important;
+}
+.drag-ghost .project-tab-remove { pointer-events: none; }
+.project-strip.is-dragging,
+.project-strip.is-dragging * { cursor: grabbing !important; }
+html.is-project-dragging,
+html.is-project-dragging * { cursor: grabbing !important; }
+.project-strip.is-drag-invalid .drag-ghost { opacity: .55; }
+.project-strip.is-drag-invalid .project-tab-placeholder {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}
 .toolbar-menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -578,6 +614,7 @@ button.entry-card:active:not(:disabled) { transform: translateY(0); box-shadow: 
   button:active:not(:disabled) { transform: none; }
   .project-tab, .project-tab-name, .project-tab-remove { transition: none; }
   .strip-arrow, .project-tab-parent { transition: none; }
+  .drag-ghost { transition: none; }
   .project-tabs-viewport { scroll-behavior: auto; }
   .is-refreshing .refresh-icon { animation: none; }
   /* 减少动效：命中只保留静态底色，不脉冲。 */
@@ -2209,6 +2246,11 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .strip-arrow:focus-visible { outline: 2px solid Highlight; }
   .project-tab-parent { color: inherit; opacity: 1; }
   .project-tab.is-current .project-tab-parent { opacity: 1; }
+  .project-tab-placeholder { border-color: Highlight; background: transparent; }
+  .project-strip .drag-ghost.project-tab { outline: 2px solid Highlight; outline-offset: -2px; box-shadow: none !important; }
+  .drag-ghost { box-shadow: none !important; }
+  .project-strip.is-drag-invalid .drag-ghost { opacity: .55; }
+  .project-strip.is-drag-invalid .project-tab-placeholder { border-color: GrayText; background: transparent; }
 }
 
 /* 一级视图标签页与「文档」视图 */

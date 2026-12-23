@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   NO_PROJECT_LABEL,
+  moveProjectTabToIndex,
   moveProjectTabStep,
+  projectDragInsertionIndex,
   projectTabLabelModels,
   projectCandidates,
   projectDefaultOrder,
@@ -418,4 +420,49 @@ test('reset menu entry is visible only when candidates exist and the confirmed v
     true,
     'POSIX paths stay case sensitive',
   );
+});
+
+test('projectDragInsertionIndex picks the first remaining midpoint the pointer has not crossed yet, otherwise the end', () => {
+  const rects = [
+    { left: 10, width: 40 },
+    { left: 60, width: 40 },
+    { left: 110, width: 40 },
+  ];
+  assert.equal(projectDragInsertionIndex(rects, 29.9), 0, 'before the first midpoint inserts at the front');
+  assert.equal(projectDragInsertionIndex(rects, 30), 1, 'reaching the first midpoint crosses it');
+  assert.equal(projectDragInsertionIndex(rects, 79.9), 1, 'before the second midpoint stays after the first tab');
+  assert.equal(projectDragInsertionIndex(rects, 80), 2, 'reaching the second midpoint crosses it');
+  assert.equal(projectDragInsertionIndex(rects, 129.9), 2, 'before the third midpoint stays after the second tab');
+  assert.equal(projectDragInsertionIndex(rects, 130), 3, 'reaching the third midpoint inserts at the end');
+  assert.equal(projectDragInsertionIndex(rects, 999), 3, 'far right inserts at the end');
+  assert.equal(projectDragInsertionIndex([], 42), 0, 'no remaining tabs means the end');
+});
+
+test('moveProjectTabToIndex moves the dragged root among the remaining tabs, preserving their relative order and identity rules', () => {
+  const order = ['/srv/a', '/srv/b', '/srv/c', '/srv/d'];
+  assert.deepEqual(moveProjectTabToIndex(order, '/srv/a', 2), {
+    order: ['/srv/b', '/srv/c', '/srv/a', '/srv/d'], fromIndex: 0, index: 2, changed: true,
+  });
+  assert.deepEqual(moveProjectTabToIndex(order, '/srv/c', 0), {
+    order: ['/srv/c', '/srv/a', '/srv/b', '/srv/d'], fromIndex: 2, index: 0, changed: true,
+  });
+  assert.deepEqual(moveProjectTabToIndex(order, '/srv/d', 99), {
+    order: ['/srv/a', '/srv/b', '/srv/c', '/srv/d'], fromIndex: 3, index: 3, changed: false,
+  }, 'clamps past the end and reports an in-place drop as unchanged');
+  assert.deepEqual(moveProjectTabToIndex(order, '/srv/b', 1), {
+    order: ['/srv/a', '/srv/b', '/srv/c', '/srv/d'], fromIndex: 1, index: 1, changed: false,
+  }, 'same-order drop is unchanged');
+  assert.equal(moveProjectTabToIndex(order, '/srv/missing', 1), null, 'unknown root never produces an order');
+  assert.equal(moveProjectTabToIndex(order, '', 1), null);
+  assert.equal(moveProjectTabToIndex(order, '/srv/a', Number.NaN), null);
+  assert.deepEqual(moveProjectTabToIndex(order, '/srv/a', -3), {
+    order: ['/srv/a', '/srv/b', '/srv/c', '/srv/d'], fromIndex: 0, index: 0, changed: false,
+  }, 'clamps below zero');
+  const winOrder = ['E:\\Work\\A', 'E:\\Work\\B', 'E:\\Work\\C'];
+  assert.deepEqual(
+    moveProjectTabToIndex(winOrder, 'e:\\work\\b', 2, 'win32'),
+    { order: ['E:\\Work\\A', 'E:\\Work\\C', 'E:\\Work\\B'], fromIndex: 1, index: 2, changed: true },
+    'Windows identity matches case-insensitively while keeping the stored forms',
+  );
+  assert.deepEqual(order, ['/srv/a', '/srv/b', '/srv/c', '/srv/d'], 'input order is not mutated');
 });
