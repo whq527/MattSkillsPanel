@@ -207,6 +207,12 @@ function requireInstanceId(args) {
   return raw.trim();
 }
 
+function assertCodexAbsoluteRoot(root, codexPlugin) {
+  if (codexPlugin && process.platform === 'win32' && typeof root === 'string' && !/^[a-z]:[\\/]/i.test(root.trim())) {
+    throw new RequestError(400, 'Codex 工作区路径必须是带盘符根的绝对路径。');
+  }
+}
+
 function appSuccess(data) {
   return {
     content: [{ type: 'text', text: JSON.stringify(data) }],
@@ -302,6 +308,7 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
         const args = isRecord(rawArgs) ? rawArgs : {};
         const hasExplicitRoot = Object.hasOwn(args, 'root') && args.root !== undefined;
         try {
+          assertCodexAbsoluteRoot(args.root, codexPlugin);
           const service = await getPanelService();
           const resolved = await service.resolveStartupWorkspace({
             root: args.root,
@@ -394,6 +401,7 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
       handler: wrapAppTool(async (args) => {
         const instanceId = requireInstanceId(args);
         const hasExplicitRoot = Object.hasOwn(args, 'root') && args.root !== undefined;
+        assertCodexAbsoluteRoot(args.root, codexPlugin);
         const service = await getPanelService();
         const snapshot = await service.openViewSession({
           instanceId,
@@ -420,6 +428,7 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
       rawResult: true,
       handler: wrapAppTool(async (args) => {
         const instanceId = requireInstanceId(args);
+        assertCodexAbsoluteRoot(args.root, codexPlugin);
         const service = await getPanelService();
         const snapshot = await service.selectRoot(args.root, instanceId);
         return withViewMeta(snapshot, instanceId);

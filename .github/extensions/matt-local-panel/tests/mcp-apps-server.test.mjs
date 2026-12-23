@@ -711,6 +711,8 @@ test('CLI arg parser and stdio server support plugin UI mode cleanly', async (t)
     root: undefined,
   }, '--plugin-ui 必须与普通 --ui 可区分，才能只对插件入口猜宿主默认目录');
   assert.throws(() => parseMcpServerArgs(['--data-dir=   ']), /--data-dir=/);
+  assert.equal(parseMcpServerArgs(['--codex-plugin', '--data-dir', '']).dataDirectory, undefined);
+  assert.equal(parseMcpServerArgs(['--codex-plugin', '--data-dir=']).dataDirectory, undefined);
   assert.throws(() => parseMcpServerArgs(['--unknown-flag']), /未知参数/);
 
   const root = await createScratchWorkspace(t, 'stdio-ui');

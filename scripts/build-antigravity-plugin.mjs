@@ -323,7 +323,7 @@ async function renameWithRetry(fromPath, toPath, retries = 5) {
   }
 }
 
-async function replaceDirectorySafely(stagingDir, targetDir) {
+export async function replaceDirectorySafely(stagingDir, targetDir) {
   let backupDir = null;
   try {
     await fs.access(targetDir);
