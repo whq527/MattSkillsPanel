@@ -37,8 +37,9 @@ test('renderProjectTabs trusts projectOrder/candidates only, labels the current 
   assert.match(body, /nameButton\.type = 'button';/);
   assert.match(body, /project-strip-empty/);
   assert.match(body, /NO_PROJECT_LABEL/);
-  // 04 的标签条刻意不带移除按钮、溢出箭头、滚动转换、拖拽/键盘重排或父目录短名提示（后续票各自补齐）。
-  for (const forbidden of ['project-tab-remove', 'strip-arrow', 'project-tab-parent', 'draggable', 'pointerdown', 'wheel', 'scrollIntoView']) {
+  // 04 的标签条刻意不带溢出箭头、滚动转换、拖拽/键盘重排或父目录短名提示（后续票各自补齐）；
+  // 05 只补上常显移除按钮。
+  for (const forbidden of ['strip-arrow', 'project-tab-parent', 'draggable', 'pointerdown', 'wheel', 'scrollIntoView']) {
     assert.equal(body.includes(forbidden), false, `renderProjectTabs must not grow ${forbidden} in ticket 04`);
   }
   // 任何重绘都只从已确认的 projectOrder 读取顺序，绝不按最近历史重排后写回。
@@ -72,7 +73,7 @@ test('successful select-root, URL/external root, restore-session and remove hist
 
   const removeBody = functionBody(clientSource, 'removeRecentRoot');
   assert.match(removeBody, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
-  assert.match(removeBody, /if \(result\.projectOrderError\) appendProjectOrderError\(result\);/);
+  assert.match(removeBody, /if \(result\.projectOrderError\) \{[\s\S]*?appendProjectOrderError\(result\);/);
 
   const helper = functionBody(clientSource, 'appendProjectOrderError');
   assert.match(helper, /result\?\.projectOrderError/);
@@ -116,8 +117,72 @@ test('B stamp CSS: hard-edged tabs, current solid accent, hover lift, focus ring
   const forced = stylesSource.slice(stylesSource.indexOf('@media (forced-colors: active)'));
   assert.match(forced, /\.project-tab\.is-current \{ outline: 1px solid Highlight; outline-offset: -3px; \}/);
   const motion = stylesSource.slice(stylesSource.indexOf('@media (prefers-reduced-motion: reduce)'));
-  assert.match(motion, /\.project-tab, \.project-tab-name \{ transition: none; \}/);
+  assert.match(motion, /\.project-tab, \.project-tab-name, \.project-tab-remove \{ transition: none; \}/);
   assert.match(motion, /\.project-tabs-viewport \{ scroll-behavior: auto; \}/);
-  // 没有 04 之外的交互样式：拖拽浮层、占位回滚与移除按钮。
-  assert.doesNotMatch(stylesSource, /drag-ghost|project-tab-placeholder|is-drag-source|project-tab-remove/);
+  // 没有 04 之外的交互样式：拖拽浮层、占位回滚（06/08 再补）。
+  assert.doesNotMatch(stylesSource, /drag-ghost|project-tab-placeholder|is-drag-source/);
+});
+
+test('ticket 05: renderProjectTabs emits a sibling native × only for history tabs, in name → × → next name Tab order, disabled only while pending', () => {
+  const body = functionBody(clientSource, 'renderProjectTabs');
+  assert.match(body, /if \(tab\.inHistory\) \{/);
+  assert.match(body, /const removeButton = makeElement\('button', 'project-tab-remove', '×'\);/);
+  assert.match(body, /removeButton\.type = 'button';/);
+  assert.match(body, /removeButton\.title = tab\.root;/);
+  assert.match(body, /removeButton\.dataset\.projectRoot = tab\.root;/);
+  assert.match(body, /removeButton\.setAttribute\('aria-label', `从最近工作区移除「\$\{tab\.label\}」`\);/);
+  assert.match(body, /removeButton\.disabled = removingRecentKeys\.has\(recentWorkspaceKey\(tab\.root\)\);/);
+  assert.match(body, /event\.preventDefault\(\);\s*event\.stopPropagation\(\);\s*void removeRecentRoot\(tab\.root, removeButton\);/);
+  const appendName = body.indexOf('item.append(nameButton);');
+  const appendRemove = body.indexOf('item.append(removeButton);');
+  assert.ok(appendName >= 0 && appendRemove > appendName, '× is appended to the listitem after the name button');
+  assert.ok(!body.slice(0, appendName).includes('item.append(removeButton)'), '× is never appended inside the name button');
+  assert.match(body, /nameButton\.append\(label\);/);
+});
+
+test('ticket 05: removeRecentRoot applies server results only after success, shares exact notices, and reports in the open dialog', () => {
+  const body = functionBody(clientSource, 'removeRecentRoot');
+  const awaitCall = body.indexOf('const result = await host.transport.removeRecentWorkspace(root);');
+  const applyRecent = body.indexOf('setRecentWorkspaces(result.workspaces);');
+  assert.ok(awaitCall >= 0 && applyRecent > awaitCall, 'no optimistic removal: recent history changes only after the response');
+  assert.equal((body.match(/setRecentWorkspaces\(/g) || []).length, 1);
+  assert.match(body, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
+  assert.match(body, /已从最近工作区移除「\$\{workspaceLabel\(root\)\}」/);
+  assert.match(body, /当前项目仍保留到切换后/);
+  assert.match(body, /const wasCurrent = projectRootKey\(root\) === projectRootKey\(snapshot\?\.root\);/);
+  assert.match(body, /if \(pathDialog\.open\) setBrowserStatus\(message\);/);
+  assert.match(body, /const message = `移除最近目录失败：\$\{error\.message\}`;/);
+  assert.match(body, /setBrowserStatus\(message, true\);/);
+  assert.match(body, /setNotice\(message, true\);/);
+  assert.match(body, /if \(removeButton && removeButton\.isConnected\) \{\s*removeButton\.disabled = false;\s*\}/);
+  assert.match(body, /if \(result\.projectOrderError\)/);
+  for (const forbidden of ['switchWorkspaceRoot', 'selectRoot', 'syncUrlRoot', 'pathDialog.close', 'resetWorkspaceSelectionState', 'host.transport.refresh']) {
+    assert.equal(body.includes(forbidden), false, `removeRecentRoot must not ${forbidden}`);
+  }
+});
+
+test('ticket 05: dialog 最近： pills keep the shared remove operation, surface success/failure inside the dialog, and hide the row when empty', () => {
+  const renderBody = functionBody(clientSource, 'renderRecentRoots');
+  assert.match(renderBody, /if \(!recent\.length\) \{\s*browserRecent\.hidden = true;\s*browserRecent\.replaceChildren\(\);\s*return;\s*\}/);
+  assert.match(renderBody, /removeButton\.addEventListener\('click', \(\) => void removeRecentRoot\(item, removeButton\)\);/);
+  const removeBody = functionBody(clientSource, 'removeRecentRoot');
+  assert.match(removeBody, /if \(pathDialog\.open\) setBrowserStatus\(notice\.textContent, true\);/);
+  assert.match(removeBody, /setBrowserStatus\(message, true\);/);
+});
+
+test('ticket 05: B × CSS: always-visible 28px native button, low emphasis → danger, current on-accent, disabled, focus ring, reduced motion and forced colors', () => {
+  assert.match(stylesSource, /button:where\(:not\(\.project-tab-name\):not\(\.project-tab-remove\)\) \{/);
+  assert.match(
+    stylesSource,
+    /\.project-tab-remove \{[^}]*width: 28px;[^}]*min-width: 28px;[^}]*height: 100%;[^}]*padding: 0;[^}]*border: 0;[^}]*color: var\(--muted\);[^}]*background: transparent;[^}]*font-size: 15px;/s,
+  );
+  assert.match(stylesSource, /\.project-tab-remove:hover:not\(:disabled\) \{[^}]*color: var\(--danger\);[^}]*background: var\(--danger-bg\);/s);
+  assert.match(stylesSource, /\.project-tab-remove:disabled \{[^}]*opacity: \.5;/s);
+  assert.match(stylesSource, /\.project-tab-remove:focus-visible \{[^}]*outline: 2px solid var\(--focus-ring\);[^}]*outline-offset: -3px;/s);
+  assert.match(stylesSource, /\.project-tab\.is-current \.project-tab-remove \{[^}]*color: var\(--on-accent\);[^}]*opacity: \.78;/s);
+  assert.match(stylesSource, /\.project-tab\.is-current \.project-tab-remove:hover:not\(:disabled\) \{[^}]*color: var\(--danger\);[^}]*opacity: 1;[^}]*background: var\(--danger-bg\);/s);
+  const motion = stylesSource.slice(stylesSource.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(motion, /\.project-tab-remove \{ transition: none; \}/);
+  const forced = stylesSource.slice(stylesSource.indexOf('@media (forced-colors: active)'));
+  assert.match(forced, /\.project-tab-remove/);
 });

@@ -62,7 +62,7 @@ test('visibleProjectTabs treats a discovered current project outside recent as a
     currentRoot: '/srv/current',
     platform: 'linux',
   });
-  assert.deepEqual(tabs, [{ root: '/srv/current', key: '/srv/current', label: 'current', current: true }]);
+  assert.deepEqual(tabs, [{ root: '/srv/current', key: '/srv/current', label: 'current', current: true, inHistory: false }]);
 
   // 最近历史有、顺序里没有：渲染只信规范化顺序，不在客户端自行补造标签。
   const notYetOrdered = visibleProjectTabs({
@@ -117,4 +117,23 @@ test('candidate set is recent history union current project, deduped by identity
   assert.deepEqual(projectCandidates(['/srv/a'], '/srv/Current', 'linux'), ['/srv/a', '/srv/Current']);
   assert.deepEqual(projectCandidates(undefined, null, 'linux'), []);
   assert.deepEqual(sanitizeProjectOrder([17, null, '  ', '/srv/a'], 'linux'), ['/srv/a']);
+});
+
+test('visibleProjectTabs flags inHistory only for roots that are really in recent history (current or not, by identity)', () => {
+  const tabs = visibleProjectTabs({
+    order: ['D:\\Work\\Alpha', 'D:\\Work\\Beta', 'D:\\Work\\Gamma'],
+    recentWorkspaces: ['d:\\work\\alpha', 'D:\\Work\\Gamma'],
+    currentRoot: 'D:\\Work\\Beta',
+    platform: 'win32',
+  });
+  assert.deepEqual(tabs.map((tab) => [tab.label, tab.inHistory]), [['Alpha', true], ['Beta', false], ['Gamma', true]]);
+  assert.deepEqual(tabs.map((tab) => tab.current), [false, true, false]);
+
+  const posix = visibleProjectTabs({
+    order: ['/srv/App', '/srv/app'],
+    recentWorkspaces: ['/srv/app'],
+    currentRoot: '/srv/app',
+    platform: 'linux',
+  });
+  assert.deepEqual(posix.map((tab) => [tab.root, tab.current, tab.inHistory]), [['/srv/app', true, true]]);
 });

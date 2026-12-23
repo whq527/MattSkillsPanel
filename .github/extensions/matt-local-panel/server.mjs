@@ -279,7 +279,8 @@ export async function createPanelServer({
     }
 
     if (url.pathname === '/api/recent-workspaces/remove') {
-      return jsonResponse(response, 200, await service.removeRecentWorkspace(body.root));
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.removeRecentWorkspace(body.root, instanceId));
     }
 
     if (url.pathname === '/api/select-root') {

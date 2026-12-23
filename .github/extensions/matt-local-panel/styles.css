@@ -242,6 +242,50 @@ button {
 .project-tab.is-current .project-tab-name { font-weight: 750; }
 .project-tab-name:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
 .project-tab.is-current .project-tab-name:focus-visible { outline-color: var(--on-accent); }
+/* 历史项常显的原生 ×：28×28 命中盒、低强调；悬浮/聚焦转危险色，当前签用 on-accent。 */
+.project-tab-remove {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  min-width: 28px;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: transparent;
+  box-shadow: none;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color var(--ease), background-color var(--ease), opacity var(--ease);
+}
+.project-tab-remove:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-bg);
+  transform: none;
+  box-shadow: none;
+}
+.project-tab-remove:active:not(:disabled) { transform: none; box-shadow: none; }
+.project-tab-remove:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
+.project-tab-remove:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
+.project-tab.is-current .project-tab-remove { color: var(--on-accent); opacity: .78; }
+.project-tab.is-current .project-tab-remove:hover:not(:disabled) {
+  color: var(--danger);
+  opacity: 1;
+  background: var(--danger-bg);
+}
+.project-tab.is-current .project-tab-remove:focus-visible { outline-color: var(--on-accent); }
 .project-strip:not(.is-dragging) .project-tab:has(.project-tab-name:focus-visible) { outline: 1px solid var(--focus-ring); outline-offset: -1px; }
 .project-strip:not(.is-dragging) .project-tab:not(.is-current):has(.project-tab-name:hover) {
   border-color: var(--frame);
@@ -480,7 +524,7 @@ button.entry-card:active:not(:disabled) { transform: translateY(0); box-shadow: 
 @media (prefers-reduced-motion: reduce) {
   button, .object-card, .entry-card { transition: none; }
   button:active:not(:disabled) { transform: none; }
-  .project-tab, .project-tab-name { transition: none; }
+  .project-tab, .project-tab-name, .project-tab-remove { transition: none; }
   .project-tabs-viewport { scroll-behavior: auto; }
   .is-refreshing .refresh-icon { animation: none; }
   /* 减少动效：命中只保留静态底色，不脉冲。 */
@@ -577,8 +621,8 @@ input {
   color: var(--ink);
   background: var(--surface);
 }
-/* 项目标签的名字按钮自带纸面样式，不能继承全局的绿色按钮外观。 */
-button:where(:not(.project-tab-name)) {
+/* 项目标签的名字按钮与常显移除按钮自带纸面样式，不能继承全局的绿色按钮外观。 */
+button:where(:not(.project-tab-name):not(.project-tab-remove)) {
   min-height: 34px;
   padding: 5px 12px;
   border: 2px solid var(--frame);
@@ -589,8 +633,8 @@ button:where(:not(.project-tab-name)) {
   font-weight: 700;
   letter-spacing: .01em;
 }
-button:where(:not(.project-tab-name)):hover:not(:disabled) { background: var(--accent-hover); transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--shadow); }
-button:where(:not(.project-tab-name)):active:not(:disabled) {
+button:where(:not(.project-tab-name):not(.project-tab-remove)):hover:not(:disabled) { background: var(--accent-hover); transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--shadow); }
+button:where(:not(.project-tab-name):not(.project-tab-remove)):active:not(:disabled) {
   transform: translateY(3px);
   box-shadow: inset 0 2px 0 rgba(0, 0, 0, .2), 0 1px 0 var(--frame);
 }
@@ -2090,6 +2134,9 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .project-tab { box-shadow: none; }
   .project-tab.is-current { outline: 1px solid Highlight; outline-offset: -3px; }
   .project-tab-name:focus-visible { outline: 2px solid Highlight; }
+  .project-tab-remove,
+  .project-tab.is-current .project-tab-remove { color: CanvasText; background: Canvas; }
+  .project-tab-remove:focus-visible { outline: 2px solid Highlight; }
   .project-strip-empty { color: CanvasText; }
 }
 

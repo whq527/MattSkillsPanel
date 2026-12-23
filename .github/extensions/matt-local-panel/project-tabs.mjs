@@ -69,6 +69,12 @@ export function projectCandidates(recentWorkspaces, currentRoot, platform = dete
  */
 export function visibleProjectTabs({ order, recentWorkspaces = [], currentRoot = null, platform = detectPlatform() } = {}) {
   const candidates = new Set(projectCandidates(recentWorkspaces, currentRoot, platform).map((root) => projectRootKey(root, platform)));
+  // 「移除最近工作区」只对确实还在最近历史里的标签显示 ×；当前项目被移除后仍是候选，但不再是历史项。
+  const recentKeys = new Set(
+    (Array.isArray(recentWorkspaces) ? recentWorkspaces : [])
+      .map((root) => projectRootKey(root, platform))
+      .filter(Boolean),
+  );
   const currentKey = projectRootKey(currentRoot, platform);
   return sanitizeProjectOrder(order, platform)
     .filter((root) => candidates.has(projectRootKey(root, platform)))
@@ -79,6 +85,7 @@ export function visibleProjectTabs({ order, recentWorkspaces = [], currentRoot =
         key,
         label: projectFolderName(root),
         current: Boolean(currentKey && key === currentKey),
+        inHistory: recentKeys.has(key),
       };
     });
 }

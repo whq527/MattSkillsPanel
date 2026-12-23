@@ -674,6 +674,42 @@ test('HTTP host adapter deduplicates INSTANCE_EXPIRED recovery, notifies listene
   assert.equal(selectRootCalls, 2);
 });
 
+test('HTTP host adapter sends remove with the view instance header and returns workspaces/projectOrder', async (t) => {
+  const root = await createSampleWorkspace(t);
+  const dataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-http-remove-data-'));
+  t.after(() => rm(dataDirectory, { recursive: true, force: true }));
+  const panel = await createPanelServer({ dataDirectory, sessionWorkingDirectory: root, env: {} });
+  t.after(() => panel.close());
+  const origin = new URL(panel.url).origin;
+  const recordedRequests = [];
+  const adapter = createHttpHostAdapter({
+    instanceId: 'http-remove-tab',
+    fetch: (endpoint, init) => {
+      recordedRequests.push({ endpoint, method: init.method, headers: init.headers, body: init.body });
+      return fetch(new URL(endpoint, origin), {
+        ...init,
+        headers: { ...init.headers, Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
+      });
+    },
+    location: { href: `${origin}/`, pathname: '/', search: '' },
+    history: { replaceState() {} },
+    navigator: {},
+    window: {},
+  });
+  const host = createHostSession(adapter);
+  const session = await host.transport.getSession();
+  assert.equal(session.root, root);
+
+  const removed = await host.transport.removeRecentWorkspace(root);
+  assert.deepEqual(removed.workspaces, []);
+  assert.deepEqual(removed.projectOrder, [session.root], '当前项目被移除后仍留在该实例的候选与原位');
+  const removeRequest = recordedRequests.find((req) => req.endpoint === '/api/recent-workspaces/remove');
+  assert.ok(removeRequest, 'HTTP 适配器经 /api/recent-workspaces/remove 移除');
+  assert.equal(removeRequest.method, 'POST');
+  assert.equal(removeRequest.headers[INSTANCE_HEADER_NAME], 'http-remove-tab');
+  assert.deepEqual(JSON.parse(removeRequest.body), { root });
+});
+
 test('HTTP host adapter preference failures surface readable errors instead of falling back to defaults', async () => {
   const mockFetch = async (endpoint) => ({
     ok: false,
