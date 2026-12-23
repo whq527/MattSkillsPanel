@@ -6,6 +6,8 @@
     "build:app": "node scripts/build-mcp-app.mjs",
     "build:plugin": "node scripts/build-antigravity-plugin.mjs",
     "sync:plugin": "node scripts/sync-antigravity-plugin.mjs",
+    "build:codex-plugin": "node scripts/build-codex-plugin.mjs",
+    "verify:codex-plugin": "node scripts/build-codex-plugin.mjs --verify",
     "test:panel": "node --test .github/extensions/matt-local-panel/tests/*.test.mjs"
   },
   "devDependencies": {

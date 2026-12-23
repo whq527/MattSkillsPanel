@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import test from 'node:test';
+import { buildCodexPlugin, verifyCodexPluginDirectory } from '../../../../scripts/build-codex-plugin.mjs';
+
+test('Codex package builds portably and its actual stdio server round-trips ticket tools', async (t) => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'matt codex ticket07 '));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const plugin = path.join(base, 'cache with spaces', 'matt-panel');
+  await buildCodexPlugin({ outputDir: plugin });
+  await verifyCodexPluginDirectory(plugin);
+  const config = JSON.parse(await readFile(path.join(plugin, 'mcp.json'), 'utf8'));
+  assert.deepEqual(config.mcpServers.matt.args, ['${PLUGIN_ROOT}/dist/mcp-server.mjs', '--data-dir', '${PLUGIN_DATA}', '--app-html', '${PLUGIN_ROOT}/app.html']);
+  const root = path.join(base, 'workspace with spaces');
+  const data = path.join(base, 'plugin data with spaces');
+  await mkdir(root, { recursive: true });
+  const server = spawn(process.execPath, [path.join(plugin, 'dist', 'mcp-server.mjs'), '--data-dir', data, '--app-html', path.join(plugin, 'app.html')], { cwd: plugin, stdio: ['pipe', 'pipe', 'pipe'] });
+  const lines = [];
+  let pending = '';
+  server.stdout.setEncoding('utf8');
+  server.stdout.on('data', (chunk) => { pending += chunk; const parts = pending.split('\n'); pending = parts.pop(); lines.push(...parts.filter(Boolean).map((line) => JSON.parse(line))); });
+  let id = 1;
+  const request = async (method, params = {}) => {
+    const current = id++;
+    server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: current, method, params })}\n`);
+    for (let count = 0; count < 100; count += 1) {
+      const response = lines.find((item) => item.id === current);
+      if (response) return response;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`Timed out waiting for ${method}`);
+  };
+  try {
+    const listed = await request('tools/list');
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name).sort(), ['issue_create', 'issue_get', 'issue_list', 'issue_patch']);
+    const initialized = await request('initialize');
+    assert.deepEqual(initialized.result.capabilities, { tools: {} });
+    const create = await request('tools/call', { name: 'issue_create', arguments: { root, feature: 'smoke', kind: 'ticket', ticketType: 'task', title: 'Codex package smoke', body: 'Initial body' } });
+    const receipt = JSON.parse(create.result.content[0].text);
+    assert.equal(receipt.status, 'saved');
+    const get = await request('tools/call', { name: 'issue_get', arguments: { root, feature: 'smoke', kind: 'ticket', number: 1 } });
+    const issue = JSON.parse(get.result.content[0].text);
+    assert.equal(issue.status, 'saved');
+    const patch = await request('tools/call', { name: 'issue_patch', arguments: { root, feature: 'smoke', kind: 'ticket', number: 1, expectedDigest: issue.data.digest, bodyDigest: issue.data.digest, body: 'Verified body' } });
+    assert.equal(JSON.parse(patch.result.content[0].text).status, 'saved', patch.result.content[0].text);
+    const readback = await request('tools/call', { name: 'issue_get', arguments: { root, feature: 'smoke', kind: 'ticket', number: 1 } });
+    assert.match(JSON.stringify(JSON.parse(readback.result.content[0].text)), /Verified body/);
+    const enumeration = await request('tools/call', { name: 'issue_list', arguments: { root, feature: 'smoke' } });
+    assert.equal(JSON.parse(enumeration.result.content[0].text).status, 'saved');
+  } finally {
+    server.kill();
+  }
+});

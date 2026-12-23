@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "matt-panel",
+  "version": "0.7.0",
+  "description": "Local Markdown issue tools and Matt Panel for Codex.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Matt Panel",
+        "shortDescription": "Read and update local Markdown issues",
+        "logo": "./assets/icon.svg",
+        "composerIcon": "./assets/icon.svg"
+      }
+    }
+  }
+}
