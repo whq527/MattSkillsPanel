@@ -283,6 +283,11 @@ export async function createPanelServer({
       return jsonResponse(response, 200, await service.removeRecentWorkspace(body.root, instanceId));
     }
 
+    if (url.pathname === '/api/project-order') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.saveProjectOrder(body.projectOrder, instanceId));
+    }
+
     if (url.pathname === '/api/select-root') {
       const instanceId = readInstanceIdHeader(request);
       return jsonResponse(response, 200, await service.selectRoot(body.root, instanceId));

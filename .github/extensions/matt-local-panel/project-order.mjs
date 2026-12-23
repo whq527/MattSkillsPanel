@@ -53,6 +53,48 @@ export async function writeProjectOrder(directory, entries, platform = process.p
   });
 }
 
+/**
+ * 显式排序命令的结构校验：必须是字符串数组，每一项都必须是非空字符串。
+ * 返回清洗（trim/按身份去重）后的完整列表；结构非法抛出 TypeError，由服务层转为 400。
+ */
+export function validateProjectOrderSubmission(rawList, platform = process.platform) {
+  if (!Array.isArray(rawList)) {
+    throw new TypeError('项目标签顺序必须是根目录路径的字符串数组。');
+  }
+  for (const item of rawList) {
+    if (typeof item !== 'string') {
+      throw new TypeError('项目标签顺序的每一项都必须是字符串。');
+    }
+    if (!item.trim()) {
+      throw new TypeError('项目标签顺序不能包含空的项目目录路径。');
+    }
+  }
+  return sanitizeProjectOrder(rawList, platform);
+}
+
+/**
+ * 显式保存完整项目顺序：先按候选集（最新最近历史 ∪ 当前项目）规范化提交的完整列表，
+ * 再整表覆盖写回。结构错误抛 TypeError（不写盘）；写盘失败抛 Error，磁盘保持操作前内容。
+ * 队列按数据目录串行，后提交且成功的写入覆盖先前结果（最后成功写入者生效）。
+ */
+export async function saveProjectOrder(directory, entries, {
+  recent = [],
+  currentRoot = null,
+  platform = process.platform,
+} = {}) {
+  const submitted = validateProjectOrderSubmission(entries, platform);
+  const { order } = normalizeProjectOrder({
+    stored: submitted,
+    recent,
+    currentRoot,
+    platform,
+  });
+  return enqueueWrite(directory, async () => {
+    await writeOrderFile(directory, order);
+    return order;
+  });
+}
+
 async function writeOrderFile(directory, entries) {
   await mkdir(directory, { recursive: true });
   const target = projectOrderPath(directory);

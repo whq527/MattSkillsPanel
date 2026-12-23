@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   NO_PROJECT_LABEL,
+  moveProjectTabStep,
   projectCandidates,
   projectFolderName,
   projectRootKey,
@@ -136,4 +137,49 @@ test('visibleProjectTabs flags inHistory only for roots that are really in recen
     platform: 'linux',
   });
   assert.deepEqual(posix.map((tab) => [tab.root, tab.current, tab.inHistory]), [['/srv/app', true, true]]);
+});
+
+test('moveProjectTabStep moves one visible position without mutating input, returns null at boundaries/unknown/unsupported delta', () => {
+  const order = ['D:\\Work\\Alpha', 'D:\\Work\\Beta', 'D:\\Work\\Gamma'];
+  const right = moveProjectTabStep(order, 'D:\\Work\\Alpha', 1, 'win32');
+  assert.deepEqual(right, {
+    order: ['D:\\Work\\Beta', 'D:\\Work\\Alpha', 'D:\\Work\\Gamma'],
+    previousIndex: 0,
+    index: 1,
+  });
+  assert.deepEqual(order, ['D:\\Work\\Alpha', 'D:\\Work\\Beta', 'D:\\Work\\Gamma'], '输入顺序不被原地修改');
+
+  const left = moveProjectTabStep(order, 'D:\\Work\\Gamma', -1, 'win32');
+  assert.deepEqual(left, {
+    order: ['D:\\Work\\Alpha', 'D:\\Work\\Gamma', 'D:\\Work\\Beta'],
+    previousIndex: 2,
+    index: 1,
+  });
+
+  // 大小写身份：Windows 下用不同写法请求仍定位同一标签，移动后的条目保留已存写法。
+  assert.deepEqual(
+    moveProjectTabStep(order, 'd:\\work\\beta', -1, 'win32'),
+    {
+      order: ['D:\\Work\\Beta', 'D:\\Work\\Alpha', 'D:\\Work\\Gamma'],
+      previousIndex: 1,
+      index: 0,
+    },
+  );
+  // POSIX 大小写敏感：不同大小写视作未知标签。
+  assert.equal(moveProjectTabStep(['/srv/App', '/srv/app'], '/srv/APP', 1, 'linux'), null);
+  assert.deepEqual(
+    moveProjectTabStep(['/srv/App', '/srv/app'], '/srv/App', 1, 'linux').order,
+    ['/srv/app', '/srv/App'],
+  );
+
+  // 边界：最左按左、最右按右、单标签、未知根、非法步长都返回 null（无操作）。
+  assert.equal(moveProjectTabStep(order, 'D:\\Work\\Alpha', -1, 'win32'), null);
+  assert.equal(moveProjectTabStep(order, 'D:\\Work\\Gamma', 1, 'win32'), null);
+  assert.equal(moveProjectTabStep(['/srv/only'], '/srv/only', 1, 'linux'), null);
+  assert.equal(moveProjectTabStep(order, 'D:\\Work\\Missing', 1, 'win32'), null);
+  assert.equal(moveProjectTabStep(order, 'D:\\Work\\Alpha', 0, 'win32'), null);
+  assert.equal(moveProjectTabStep(order, 'D:\\Work\\Alpha', 2, 'win32'), null);
+  assert.equal(moveProjectTabStep(order, 'D:\\Work\\Alpha', -2, 'win32'), null);
+  assert.deepEqual(moveProjectTabStep([], '/srv/a', 1, 'linux'), null);
+  assert.equal(moveProjectTabStep(null, '/srv/a', 1, 'linux'), null);
 });

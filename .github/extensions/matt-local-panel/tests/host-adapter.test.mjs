@@ -710,6 +710,56 @@ test('HTTP host adapter sends remove with the view instance header and returns w
   assert.deepEqual(JSON.parse(removeRequest.body), { root });
 });
 
+test('HTTP host adapter saves complete project order through /api/project-order with the instance header, adopts the response and propagates failures', async (t) => {
+  assert.ok(REQUIRED_TRANSPORT_METHODS.includes('saveProjectOrder'), '宿主传输契约要求 saveProjectOrder');
+  const rootA = await createSampleWorkspace(t);
+  const rootB = await createSampleWorkspace(t);
+  const dataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-http-order-data-'));
+  t.after(() => rm(dataDirectory, { recursive: true, force: true }));
+  const panel = await createPanelServer({ dataDirectory, env: {} });
+  t.after(() => panel.close());
+  const origin = new URL(panel.url).origin;
+  const recordedRequests = [];
+  const adapter = createHttpHostAdapter({
+    instanceId: 'http-order-tab',
+    fetch: (endpoint, init) => {
+      recordedRequests.push({ endpoint, method: init.method, headers: init.headers, body: init.body });
+      return fetch(new URL(endpoint, origin), {
+        ...init,
+        headers: { ...init.headers, Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
+      });
+    },
+    location: { href: `${origin}/`, pathname: '/', search: '' },
+    history: { replaceState() {} },
+    navigator: {},
+    window: {},
+  });
+  const host = createHostSession(adapter);
+
+  const selectedA = await host.transport.selectRoot(rootA);
+  assert.equal(selectedA.root, rootA);
+  const selectedB = await host.transport.selectRoot(rootB);
+  assert.deepEqual(selectedB.projectOrder, [rootB, rootA]);
+
+  const saved = await host.transport.saveProjectOrder([rootA, rootB]);
+  assert.deepEqual(saved.projectOrder, [rootA, rootB]);
+  const saveRequest = [...recordedRequests].reverse().find((req) => req.endpoint === '/api/project-order');
+  assert.ok(saveRequest, 'HTTP 适配器经 /api/project-order 保存顺序');
+  assert.equal(saveRequest.method, 'POST');
+  assert.equal(saveRequest.headers[INSTANCE_HEADER_NAME], 'http-order-tab');
+  assert.deepEqual(JSON.parse(saveRequest.body), { projectOrder: [rootA, rootB] });
+  assert.deepEqual(JSON.parse(await readFile(path.join(dataDirectory, 'project-order.json'), 'utf8')), [rootA, rootB]);
+
+  // 写盘失败必须作为适配器错误向上抛出，供客户端回滚。
+  await rm(path.join(dataDirectory, 'project-order.json'));
+  await mkdir(path.join(dataDirectory, 'project-order.json'));
+  await assert.rejects(
+    () => host.transport.saveProjectOrder([rootB, rootA]),
+    /保存项目标签顺序失败/,
+  );
+  assert.ok(Array.isArray(recordedRequests.filter((req) => req.endpoint === '/api/project-order')));
+});
+
 test('HTTP host adapter preference failures surface readable errors instead of falling back to defaults', async () => {
   const mockFetch = async (endpoint) => ({
     ok: false,

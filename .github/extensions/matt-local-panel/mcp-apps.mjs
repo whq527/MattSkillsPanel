@@ -614,6 +614,31 @@ export function createPanelMcpTools({ getPanelService }) {
       }),
     },
     {
+      name: 'panel_save_project_order',
+      title: '保存项目标签顺序',
+      description: '仅应用内部调用：提交完整项目根目录顺序，按发起视图的候选集清洗、去重并规范化后整表覆盖写入插件数据目录的 project-order.json。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'projectOrder'],
+        properties: {
+          instanceId: { type: 'string', description: '发起重排的视图实例标识；用于确定当前项目与候选集。' },
+          projectOrder: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '完整项目标签顺序：根目录路径字符串数组，按从左到右排列。',
+          },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.saveProjectOrder(args.projectOrder, instanceId);
+      }),
+    },
+    {
       name: 'panel_get_prompt_template_config',
       title: '读取提示词模板生效配置',
       description: '仅应用内部调用：重新加载并返回当前生效的提示词模板配置与版本重置提示。',

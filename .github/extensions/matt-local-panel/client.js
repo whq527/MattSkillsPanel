@@ -23,7 +23,7 @@ import {
   planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
 import { directoryControlState, workspaceLabel } from './directory-control.mjs';
-import { NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs } from './project-tabs.mjs';
+import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs } from './project-tabs.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
   FONT_SIZE_SPECS,
@@ -53,6 +53,7 @@ const directoryActionsToggle = document.getElementById('directory-actions-toggle
 const openProjectDirectoryButton = document.getElementById('open-project-directory');
 const directoryMenu = document.getElementById('directory-menu');
 const projectTabsTrack = document.getElementById('project-tabs-track');
+const projectTabsViewport = document.getElementById('project-tabs-viewport');
 const manualRootButton = document.getElementById('manual-root');
 const initializeButton = document.getElementById('initialize-project');
 const refreshButton = document.getElementById('refresh-workspace');
@@ -101,6 +102,7 @@ const confirmButton = document.getElementById('confirm-root');
 const closePathDialogButton = document.getElementById('close-path-dialog');
 const cancelRootButton = document.getElementById('cancel-root');
 const notice = document.getElementById('notice');
+const reorderAnnouncer = document.getElementById('reorder-announcer');
 const workspaceView = document.getElementById('workspace-view');
 const snapshotStale = document.getElementById('snapshot-stale');
 const objectList = document.getElementById('object-list');
@@ -918,6 +920,123 @@ function selectProjectTab(root) {
   // 当前项目标签直接点击：无操作，不发选择请求、不重扫、不写历史或顺序。
   if (projectRootKey(root) === projectRootKey(snapshot?.root)) return;
   switchWorkspaceRoot(root, { source: 'tab' });
+}
+
+function findProjectTabName(root) {
+  const key = projectRootKey(root);
+  if (!key || !projectTabsTrack) return null;
+  return [...projectTabsTrack.querySelectorAll('.project-tab-name')]
+    .find((button) => projectRootKey(button.dataset.projectRoot) === key) ?? null;
+}
+
+function focusProjectTabName(root) {
+  findProjectTabName(root)?.focus({ preventScroll: true });
+}
+
+// 读屏播报使用标签上可见的名称；票 06 的重名父提示会渲染在 .project-tab-parent 中，
+// 这里拼成与视觉一致的「文件夹名 · 父提示」。
+function projectTabLabelText(root) {
+  const button = findProjectTabName(root);
+  if (!button) return workspaceLabel(root);
+  const nameText = button.querySelector('.project-tab-name-text')?.textContent?.trim() ?? '';
+  const parentText = button.querySelector('.project-tab-parent')?.textContent?.trim() ?? '';
+  if (!parentText) return nameText || workspaceLabel(root);
+  const suffix = parentText.replace(/^·\s*/, '');
+  if (!suffix) return nameText || workspaceLabel(root);
+  return nameText ? `${nameText} · ${suffix}` : suffix;
+}
+
+function projectReorderScrollBehavior() {
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+}
+
+// 只滚动标签条视口，绝不滚动整个窗口；保留 2px 安全边距。
+function ensureProjectTabVisible(root) {
+  const viewport = projectTabsViewport;
+  const button = findProjectTabName(root);
+  if (!viewport || !button) return;
+  const tab = button.closest('.project-tab') ?? button;
+  const viewRect = viewport.getBoundingClientRect();
+  const tabRect = tab.getBoundingClientRect();
+  const margin = 2;
+  let delta = 0;
+  if (tabRect.left < viewRect.left + margin) delta = tabRect.left - viewRect.left - margin;
+  else if (tabRect.right > viewRect.right - margin) delta = tabRect.right - viewRect.right + margin;
+  if (Math.abs(delta) < 0.5) return;
+  if (typeof viewport.scrollBy === 'function') {
+    viewport.scrollBy({ left: delta, behavior: projectReorderScrollBehavior() });
+  } else {
+    viewport.scrollLeft += delta;
+  }
+}
+
+// 先清空再在下一帧写入：连续两次相同的文案也会触发读屏重新播报。
+function announceProjectOrder(message) {
+  if (!reorderAnnouncer) return;
+  if (announcerFrame) cancelAnimationFrame(announcerFrame);
+  reorderAnnouncer.textContent = '';
+  announcerFrame = requestAnimationFrame(() => {
+    announcerFrame = 0;
+    reorderAnnouncer.textContent = message;
+  });
+}
+
+// 键盘逐位重排：与拖动共用保存优先语义——只有服务端成功响应才替换已确认顺序；
+// 边界/未知标签无操作；失败保持原顺序并恢复焦点与可见性。
+async function moveProjectTabWithKeyboard(root, delta) {
+  if (busy || projectOrderSavePending) return;
+  const tabs = visibleProjectTabs({
+    order: projectOrder,
+    recentWorkspaces,
+    currentRoot: snapshot?.root,
+  });
+  const step = moveProjectTabStep(tabs.map((tab) => tab.root), root, delta);
+  if (!step) return;
+  const movedRoot = step.order[step.index];
+  projectOrderSavePending = true;
+  try {
+    const result = await host.transport.saveProjectOrder(step.order);
+    if (!Array.isArray(result?.projectOrder)) {
+      throw new Error('服务端未返回有效的项目标签顺序。');
+    }
+    setProjectOrder(result.projectOrder);
+    focusProjectTabName(movedRoot);
+    ensureProjectTabVisible(movedRoot);
+    const confirmedTabs = visibleProjectTabs({
+      order: projectOrder,
+      recentWorkspaces,
+      currentRoot: snapshot?.root,
+    });
+    const position = confirmedTabs.findIndex((tab) => projectRootKey(tab.root) === projectRootKey(movedRoot));
+    if (position >= 0) {
+      const direction = delta < 0 ? '左' : '右';
+      const label = projectTabLabelText(movedRoot);
+      const message = `已将「${label}」向${direction}移动一位，现在第 ${position + 1} 位，共 ${confirmedTabs.length} 个项目`;
+      setNotice(`已将「${label}」向${direction}移动一位`);
+      announceProjectOrder(message);
+    }
+  } catch (error) {
+    renderProjectTabs();
+    focusProjectTabName(movedRoot);
+    ensureProjectTabVisible(movedRoot);
+    const detail = error instanceof Error ? error.message : String(error);
+    setNotice(detail ? `保存顺序失败，已恢复原顺序：${detail}` : '保存顺序失败，已恢复原顺序', true);
+    announceProjectOrder('保存顺序失败，已恢复原顺序');
+  } finally {
+    projectOrderSavePending = false;
+  }
+}
+
+// 仅当焦点在项目名称按钮上且按下未带 Alt/Ctrl/Meta 的 Shift+←/→ 时重排；
+// 焦点在 ×、输入法、无 Shift 方向键、空格或其他按键一律不拦截。
+function handleProjectTabKeyDown(event) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+  const target = event.target instanceof Element ? event.target.closest('.project-tab-name') : null;
+  if (!target || !projectTabsTrack?.contains(target) || target.disabled) return;
+  event.preventDefault();
+  if (!target.dataset.projectRoot) return;
+  void moveProjectTabWithKeyboard(target.dataset.projectRoot, event.key === 'ArrowLeft' ? -1 : 1);
 }
 
 function closeEntryChooser(restoreFocus = false) {
@@ -3356,6 +3475,8 @@ rootForm.addEventListener('submit', (event) => {
 
 let recentWorkspaces = [];
 let projectOrder = [];
+let projectOrderSavePending = false;
+let announcerFrame = 0;
 let recentWorkspacesRequestId = 0;
 const removingRecentKeys = new Set();
 let browserParentPath = null;
@@ -3603,6 +3724,7 @@ updateResponsiveView();
 
 directoryActionsToggle?.addEventListener('click', () => toggleDirectoryMenu(directoryActionsToggle));
 openProjectDirectoryButton?.addEventListener('click', () => void openSelectedDirectory());
+projectTabsTrack?.addEventListener('keydown', handleProjectTabKeyDown);
 manualRootButton.addEventListener('click', () => showPathDialog());
 initializeButton.addEventListener('click', () => {
   closeDirectoryMenu(true);

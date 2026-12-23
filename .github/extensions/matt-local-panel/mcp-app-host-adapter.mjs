@@ -609,6 +609,11 @@ export function createMcpAppHostAdapter(options = {}) {
       readDoc: (docPath) => callTool('panel_read_doc', { instanceId, path: docPath }),
       listRecentWorkspaces: () => callTool('panel_list_recent_workspaces', {}, { allowRecovery: false }),
       removeRecentWorkspace: (root) => callTool('panel_remove_recent_workspace', { root, instanceId }, { allowRecovery: false }),
+      saveProjectOrder: (projectOrder) => callTool(
+        'panel_save_project_order',
+        { instanceId, projectOrder },
+        { allowRecovery: false },
+      ),
       getPromptTemplateConfig: () => callTool('panel_get_prompt_template_config', {}, { allowRecovery: false }),
       getPromptTemplates: () => callTool('panel_get_prompt_templates', {}, { allowRecovery: false }),
       previewPromptTemplate: (id, text) => callTool(

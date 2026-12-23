@@ -182,6 +182,11 @@ export function createHttpHostAdapter(options = {}) {
       readDoc: (docPath) => postJson('/api/docs/read', { path: docPath }),
       listRecentWorkspaces: () => getJson('/api/recent-workspaces'),
       removeRecentWorkspace: (root) => postJson('/api/recent-workspaces/remove', { root }),
+      saveProjectOrder: (projectOrder) => postJson(
+        '/api/project-order',
+        { projectOrder },
+        { allowRecovery: false },
+      ),
       getPromptTemplateConfig: () => getJson('/api/prompt-template-config'),
       getPromptTemplates: () => getJson('/api/prompt-templates'),
       previewPromptTemplate: (id, text) => postJson('/api/prompt-templates/preview', { id, text }),

@@ -89,3 +89,22 @@ export function visibleProjectTabs({ order, recentWorkspaces = [], currentRoot =
       };
     });
 }
+
+/**
+ * 键盘逐位重排的纯步骤：把 root 沿给定可见顺序移动 delta（仅 ±1）一位。
+ * 返回新数组与前后索引（不修改输入）；未知根、非法步长或端点越界返回 null（无操作）。
+ */
+export function moveProjectTabStep(order, root, delta, platform = detectPlatform()) {
+  if (delta !== -1 && delta !== 1) return null;
+  const list = sanitizeProjectOrder(order, platform);
+  const key = projectRootKey(root, platform);
+  if (!key) return null;
+  const previousIndex = list.findIndex((item) => projectRootKey(item, platform) === key);
+  if (previousIndex < 0) return null;
+  const index = previousIndex + delta;
+  if (index < 0 || index >= list.length) return null;
+  const next = [...list];
+  const [moved] = next.splice(previousIndex, 1);
+  next.splice(index, 0, moved);
+  return { order: next, previousIndex, index };
+}
