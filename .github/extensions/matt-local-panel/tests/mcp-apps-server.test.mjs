@@ -13,8 +13,67 @@ import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
 import { PROJECT_ORDER_FILENAME } from '../project-order.mjs';
 import { SKILLS_DIRECTORY_ENV_VAR } from '../skills.mjs';
 import { UI_PREFERENCES_FILENAME } from '../ui-preferences.mjs';
+import { createPanelMcpTools } from '../mcp-apps.mjs';
 
 const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
+
+test('Codex plugin open_panel declares thread and global entrypoints without changing standard UI metadata', () => {
+  const ordinary = createPanelMcpTools({ getPanelService: async () => ({}), codexPlugin: false })[0];
+  const codex = createPanelMcpTools({ getPanelService: async () => ({}), codexPlugin: true })[0];
+
+  assert.equal(ordinary._meta['openai/ui'], undefined);
+  assert.deepEqual(codex._meta['openai/ui'], {
+    resourceUri: 'ui://matt-panel/app.html',
+    entrypoints: [
+      { type: 'thread', title: 'Matt Panel' },
+      { type: 'global', title: 'Matt Panel' },
+    ],
+  });
+  assert.deepEqual(codex._meta.ui, { resourceUri: 'ui://matt-panel/app.html', visibility: ['app'] });
+});
+
+test('Codex plugin stdio separates entrypoint discovery from MCP App rendering', async (t) => {
+  const root = await createScratchWorkspace(t, 'codex-discovery');
+  const dataDir = await createTempDir(t, 'matt-codex-discovery-data-');
+  const run = async (initializeParams) => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const errorOutput = new PassThrough();
+    let stdout = '';
+    let stderr = '';
+    output.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    errorOutput.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    const messages = [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: initializeParams },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 3, method: 'resources/list' },
+      { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'ui://matt-panel/app.html' } },
+    ];
+    const running = startStdioServer({ input, output, errorOutput, root, dataDirectory: dataDir, codexPlugin: true });
+    input.end(`${messages.map((message) => JSON.stringify(message)).join('\n')}\n`);
+    await running;
+    assert.equal(stderr, '');
+    return stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+  };
+
+  const probe = await run({ capabilities: {} });
+  const probeTools = probe[1].result.tools;
+  assert.deepEqual(probeTools.map((tool) => tool.name), ['issue_create', 'issue_get', 'issue_list', 'issue_patch', 'open_panel']);
+  const openPanel = probeTools.find((tool) => tool.name === 'open_panel');
+  assert.deepEqual(openPanel._meta['openai/ui'].entrypoints.map((entry) => entry.type), ['thread', 'global']);
+  assert.deepEqual(openPanel._meta.ui.visibility, ['app']);
+  assert.equal(probe[2].result.resources[0].uri, 'ui://matt-panel/app.html');
+  assert.equal(probe[3].error.code, -32601, 'discovery alone does not enable resource rendering');
+
+  const compatible = await run({ capabilities: { extensions: { 'io.modelcontextprotocol/ui': {} } } });
+  assert.ok(compatible[1].result.tools.some((tool) => tool.name === 'panel_get_session'));
+  assert.ok(compatible[1].result.tools.find((tool) => tool.name === 'panel_get_session')._meta.ui.visibility.includes('app'));
+  assert.equal(compatible[3].result.contents[0].mimeType, 'text/html;profile=mcp-app');
+
+  const incompatible = await run({ capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html'] } } } });
+  assert.deepEqual(incompatible[1].result.tools.map((tool) => tool.name), probeTools.map((tool) => tool.name));
+  assert.equal(incompatible[3].error.code, -32601);
+});
 
 async function fileExists(targetPath) {
   try {

@@ -37,12 +37,13 @@ test('Codex package builds portably and its actual stdio server round-trips tick
   };
   try {
     const listed = await request('tools/list');
-    assert.deepEqual(listed.result.tools.map((tool) => tool.name).sort(), ['issue_create', 'issue_get', 'issue_list', 'issue_patch']);
+    const modelTools = listed.result.tools.filter((tool) => !tool._meta?.ui?.visibility || tool._meta.ui.visibility.includes('model'));
+    assert.deepEqual(modelTools.map((tool) => tool.name).sort(), ['issue_create', 'issue_get', 'issue_list', 'issue_patch']);
     const initialized = await request('initialize');
-    assert.deepEqual(initialized.result.capabilities, { tools: {} });
+    assert.deepEqual(initialized.result.capabilities, { tools: {}, resources: {} });
     assert.match(initialized.result.instructions, /expectedDigest/);
     assert.match(initialized.result.instructions, /bodyDigest/);
-    for (const tool of listed.result.tools) assert.ok(tool.inputSchema.required.includes('root'));
+    for (const tool of modelTools) assert.ok(tool.inputSchema.required.includes('root'));
     for (const args of [{}, { root: '.' }, { root: '\\workspace' }]) {
       const denied = await request('tools/call', { name: 'issue_list', arguments: args });
       assert.equal(denied.result.isError, true);

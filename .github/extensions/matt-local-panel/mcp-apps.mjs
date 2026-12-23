@@ -98,6 +98,12 @@ export function clientSupportsMcpApps(initializeParams) {
   return false;
 }
 
+export function clientSupportsCodexMcpApps(initializeParams) {
+  const extensions = initializeParams?.capabilities?.extensions;
+  const extension = isRecord(extensions) ? extensions['io.modelcontextprotocol/ui'] : undefined;
+  return supportsMcpAppMimeType(extension);
+}
+
 export function getPanelUiResourceDescriptor() {
   return {
     uri: APP_RESOURCE_URI,
@@ -250,7 +256,7 @@ const APP_ONLY_META = Object.freeze({
   }),
 });
 
-export function createPanelMcpTools({ getPanelService }) {
+export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
   if (typeof getPanelService !== 'function') {
     throw new TypeError('getPanelService 必须是函数。');
   }
@@ -273,7 +279,17 @@ export function createPanelMcpTools({ getPanelService }) {
       _meta: {
         ui: {
           resourceUri: APP_RESOURCE_URI,
+          ...(codexPlugin ? { visibility: ['app'] } : {}),
         },
+        ...(codexPlugin ? {
+          'openai/ui': {
+            resourceUri: APP_RESOURCE_URI,
+            entrypoints: [
+              { type: 'thread', title: PANEL_ENTRY_TITLE },
+              { type: 'global', title: PANEL_ENTRY_TITLE },
+            ],
+          },
+        } : {}),
         'com.google.antigravity/ui': {
           entrypoints: [
             { type: 'aux_pane', title: PANEL_ENTRY_TITLE },

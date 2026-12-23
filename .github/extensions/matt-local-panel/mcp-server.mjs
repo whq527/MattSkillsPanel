@@ -7,6 +7,7 @@ import { createIssueTools } from './tools.mjs';
 import { createPanelService } from './panel-service.mjs';
 import {
   McpRpcError,
+  clientSupportsCodexMcpApps,
   clientSupportsMcpApps,
   createPanelMcpTools,
   getPanelUiResourceDescriptor,
@@ -125,10 +126,11 @@ export function handleMessage(message, tools, options = {}) {
   const respond = (response) => hasId ? response : null;
   const params = isRecord(message.params) ? message.params : {};
   const resourcesEnabled = Boolean(options.resourcesEnabled);
+  const resourceDiscoveryEnabled = Boolean(options.resourceDiscoveryEnabled ?? resourcesEnabled);
 
   if (message.method === 'notifications/initialized') return null;
   if (message.method === 'initialize') {
-    const capabilities = resourcesEnabled ? { tools: {}, resources: {} } : { tools: {} };
+    const capabilities = resourceDiscoveryEnabled ? { tools: {}, resources: {} } : { tools: {} };
     return respond({
       jsonrpc: '2.0',
       id,
@@ -159,7 +161,7 @@ export function handleMessage(message, tools, options = {}) {
     const args = isRecord(params.arguments) ? params.arguments : {};
     return { type: 'tool-call', hasId, id, tool, args };
   }
-  if (resourcesEnabled && message.method === 'resources/list') {
+  if (resourceDiscoveryEnabled && message.method === 'resources/list') {
     const resources = typeof options.listResources === 'function' ? options.listResources() : [];
     return respond({
       jsonrpc: '2.0',
@@ -258,11 +260,11 @@ export function createMcpSession({
 
   let panelTools = null;
   const activeTools = () => {
-    if (!uiEnabled) return issueTools;
+    if (!uiEnabled && !codexPlugin) return issueTools;
     if (!panelTools) {
-      panelTools = createPanelMcpTools({ getPanelService });
+      panelTools = createPanelMcpTools({ getPanelService, codexPlugin });
     }
-    return [...issueTools, ...panelTools];
+    return uiEnabled ? [...issueTools, ...panelTools] : [...issueTools, panelTools[0]];
   };
 
   const readResource = (uri) => readPanelUiResource({
@@ -274,14 +276,17 @@ export function createMcpSession({
 
   const dispatch = async (message) => {
     if (isRecord(message) && message.jsonrpc === '2.0' && message.method === 'initialize') {
-      if (!uiEnabled && clientSupportsMcpApps(message.params)) {
+      if (!uiEnabled && (codexPlugin
+        ? clientSupportsCodexMcpApps(message.params)
+        : clientSupportsMcpApps(message.params))) {
         uiEnabled = true;
       }
     }
     return dispatchMessage(message, activeTools(), {
       instructions: codexPlugin ? CODEX_ISSUE_INSTRUCTIONS : undefined,
       resourcesEnabled: uiEnabled,
-      listResources: () => (uiEnabled ? [getPanelUiResourceDescriptor()] : []),
+      resourceDiscoveryEnabled: uiEnabled || codexPlugin,
+      listResources: () => (uiEnabled || codexPlugin ? [getPanelUiResourceDescriptor()] : []),
       readResource,
     });
   };
