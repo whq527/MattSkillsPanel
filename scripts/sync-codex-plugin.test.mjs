@@ -5,8 +5,51 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parse as parseToml } from 'smol-toml';
-import { checkGlobalMcpConflict, syncCodexPlugin } from './sync-codex-plugin.mjs';
+import { checkGlobalMcpConflict, syncAndInstallCodexPlugin, syncCodexPlugin } from './sync-codex-plugin.mjs';
 import { buildCodexPlugin } from './build-codex-plugin.mjs';
+
+test('installs an unlisted local plugin, skips an unchanged verified cache, and installs upgrades', async (t) => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'matt automatic install '));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const codexHome = path.join(profile, 'codex home');
+  const targetDir = path.join(profile, '.codex', 'plugins', 'matt-panel');
+  const outDir = await buildCodexPlugin({ outputDir: path.join(profile, 'build') });
+  const skill = path.join(outDir, 'skills', 'issue-operations', 'SKILL.md');
+  const pluginId = 'matt-panel@matt-panel';
+  const install = { attempts: 0, entry: undefined, fail: false };
+  const codex = async (command, ...args) => {
+    if (command === 'list') {
+      assert.deepEqual(args, ['-m', 'matt-panel']);
+      return { available: [], installed: install.entry ? [install.entry] : [] };
+    }
+    assert.equal(command, 'add');
+    assert.deepEqual(args, [pluginId]);
+    install.attempts++;
+    if (install.fail) throw new Error('install unavailable');
+    const { version } = JSON.parse(await fs.readFile(path.join(targetDir, 'plugin.json'), 'utf8'));
+    const installedPath = path.join(codexHome, 'plugins', 'cache', 'matt-panel', 'matt-panel', version);
+    await fs.cp(targetDir, installedPath, { recursive: true });
+    install.entry = { pluginId, version, enabled: true };
+    return { pluginId, version, installedPath };
+  };
+  const sync = () => syncAndInstallCodexPlugin({
+    userProfileDir: profile, configFile: path.join(codexHome, 'config.toml'), build: async () => outDir, codex,
+  });
+  const first = await sync();
+  assert.equal(first.hostLoaded, 'unverified');
+  assert.equal(install.attempts, 1);
+  assert.equal((await sync()).installedPath, first.installedPath);
+  assert.equal(install.attempts, 1);
+
+  await fs.appendFile(skill, '\nUpdated distribution.\n');
+  install.fail = true;
+  await assert.rejects(sync(), /Personal source synced .+Codex installation could not be verified: install unavailable/);
+  install.fail = false;
+  const upgraded = await sync();
+  assert.equal(install.attempts, 3);
+  assert.notEqual(upgraded.installedPath, first.installedPath);
+  assert.match(await fs.readFile(path.join(upgraded.installedPath, 'skills', 'issue-operations', 'SKILL.md'), 'utf8'), /Updated distribution/);
+});
 
 test('sync merges plugin and marketplace entry idempotently, preserving unrelated items', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'matt codex sync '));

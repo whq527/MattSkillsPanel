@@ -1,16 +1,17 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { parse as parseToml } from 'smol-toml';
-import { assignCodexPluginVersion } from './codex-plugin-version.mjs';
+import { assignCodexPluginVersion, sameCodexDistribution } from './codex-plugin-version.mjs';
 import { buildCodexPlugin, DEFAULT_CODEX_PLUGIN_OUTPUT_DIR, verifyCodexPluginDirectory } from './build-codex-plugin.mjs';
 
 export const DEFAULT_CODEX_PLUGIN_TARGET = path.join(process.env.USERPROFILE || os.homedir(), '.codex', 'plugins', 'matt-panel');
-const DEFAULT_MARKETPLACE = path.join(process.env.USERPROFILE || os.homedir(), '.agents', 'plugins', 'marketplace.json');
+const runFile = promisify(execFile);
 const configPath = (profileDir) => path.join(process.env.CODEX_HOME || path.join(profileDir, '.codex'), 'config.toml');
 export async function checkGlobalMcpConflict(configFile = configPath(process.env.USERPROFILE || os.homedir())) {
   assertNoGlobalMcp(parseCodexConfig(await readOptionalText(configFile)));
@@ -200,7 +201,83 @@ export async function syncCodexPlugin({
   } catch (error) {
     throw new Error('Personal source is ready at ' + targetDir + ', but marketplace registration is incomplete: ' + error.message, { cause: error });
   }
-  return { targetDir, marketplaceFile, manifest: synced.manifest, homeDir, userProfileDir, sourceManifest: verified.manifest, registered, hostLoaded: 'unverified' };
+  return { targetDir, marketplaceFile, marketplaceName: marketplace.name, manifest: synced.manifest, homeDir, userProfileDir, sourceManifest: verified.manifest, registered, hostLoaded: 'unverified' };
+}
+
+async function findCodexCli(env) {
+  const executable = process.platform === 'win32' ? 'codex.exe' : 'codex';
+  for (const directory of (env.Path || env.PATH || '').split(path.delimiter)) {
+    const entry = directory.replace(/^"(.*)"$/, '$1');
+    if (!path.isAbsolute(entry)) continue;
+    const candidate = path.join(entry, executable);
+    if ((await fs.stat(candidate).catch(() => null))?.isFile()) return candidate;
+  }
+  if (process.platform === 'win32') {
+    const powershell = path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const { stdout } = await runFile(powershell, [
+      '-NoProfile', '-NonInteractive', '-Command',
+      '(Get-AppxPackage OpenAI.Codex | Select-Object -First 1).InstallLocation',
+    ], { env, windowsHide: true });
+    if (stdout.trim()) {
+      const candidate = path.join(stdout.trim(), 'app', 'resources', executable);
+      if ((await fs.stat(candidate).catch(() => null))?.isFile()) return candidate;
+    }
+  }
+  throw new Error('Codex CLI not found. Install Codex desktop or put the Codex CLI on PATH, then retry.');
+}
+
+async function createCodexCli(userProfileDir, configFile) {
+  const env = { ...process.env, USERPROFILE: userProfileDir, CODEX_HOME: path.dirname(configFile) };
+  const executable = await findCodexCli(env);
+  return async (...args) => {
+    const command = ['plugin', ...args, '--json'];
+    try {
+      const { stdout } = await runFile(executable, command, { env, windowsHide: true });
+      return JSON.parse(stdout);
+    } catch (error) {
+      const detail = error.stderr?.trim() || error.message;
+      throw new Error(`codex ${command.join(' ')} failed: ${detail}`, { cause: error });
+    }
+  };
+}
+
+export async function syncAndInstallCodexPlugin({
+  userProfileDir = process.env.USERPROFILE || os.homedir(),
+  configFile = configPath(userProfileDir),
+  codex,
+  ...options
+} = {}) {
+  if (path.basename(configFile) !== 'config.toml') throw new Error('Codex requires a config.toml file.');
+  const cli = codex ?? await createCodexCli(userProfileDir, configFile);
+  const synced = await syncCodexPlugin({ ...options, userProfileDir, configFile });
+  const { manifest, marketplaceName, targetDir } = synced;
+  const pluginId = `${manifest.name}@${marketplaceName}`;
+  const findInstalled = async () => {
+    const { installed } = await cli('list', '-m', marketplaceName);
+    return installed.find((entry) => entry.pluginId === pluginId && entry.enabled && entry.version === manifest.version);
+  };
+  const verifyCache = async (directory) => {
+    if (typeof directory !== 'string' || !path.isAbsolute(directory)) return false;
+    const { manifest: cached } = await verifyCodexPluginDirectory(directory);
+    return cached.version === manifest.version && await sameCodexDistribution(directory, targetDir);
+  };
+  try {
+    // Codex lists installed local plugins, but can omit discoverable local plugins from available.
+    const installed = await findInstalled();
+    if (installed && /^[a-z0-9_-]+$/i.test(marketplaceName)) {
+      const cache = path.join(path.dirname(configFile), 'plugins', 'cache', marketplaceName, manifest.name, manifest.version);
+      if (await verifyCache(cache).catch(() => false)) return { ...synced, installedPath: cache };
+    }
+    await checkGlobalMcpConflict(configFile);
+    const result = await cli('add', pluginId);
+    if (result.pluginId !== pluginId || result.version !== manifest.version
+      || !await verifyCache(result.installedPath) || !await findInstalled()) {
+      throw new Error(`Codex did not report an enabled ${pluginId} at version ${manifest.version} with a matching cache.`);
+    }
+    return { ...synced, installedPath: result.installedPath };
+  } catch (error) {
+    throw new Error(`Personal source synced at ${targetDir}, but Codex installation could not be verified: ${error.message}`, { cause: error });
+  }
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
@@ -208,8 +285,9 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     const home = process.env.HOME;
     const profile = process.env.USERPROFILE;
     if (!profile) throw new Error('USERPROFILE is not set.');
-    const result = await syncCodexPlugin({ homeDir: home, userProfileDir: profile });
+    const result = await syncAndInstallCodexPlugin({ homeDir: home, userProfileDir: profile });
     process.stdout.write(`Verified personal source: Matt Panel ${result.manifest.version} at ${result.targetDir}.\n`);
-    process.stdout.write('Codex host load: pending verification. For a first install, search for Matt Panel in the personal plugin marketplace. For an update, fully quit and reopen Codex. Verify the active MCP version, initialization instructions, issue-operations skill and installation cache.\n');
+    process.stdout.write(`Codex installation verified: Matt Panel ${result.manifest.version} is enabled at ${result.installedPath}.\n`);
+    process.stdout.write('Codex desktop load: pending verification. Fully quit and reopen Codex to load this installation.\n');
   } catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; }
 }

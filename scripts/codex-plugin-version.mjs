@@ -43,13 +43,14 @@ export async function assignCodexPluginVersion(candidateDir, personalSourceDir) 
     if (error.code !== 'ENOENT') throw error;
     return manifest.version;
   }
-  const [candidate, previous] = await Promise.all([
-    distributionFiles(candidateDir),
-    distributionFiles(personalSourceDir),
-  ]);
-  const unchanged = JSON.stringify(candidate) === JSON.stringify(previous);
+  const unchanged = await sameCodexDistribution(candidateDir, personalSourceDir);
   const [major, minor, patch] = prior.version.split('.').map(Number);
   manifest.version = unchanged ? prior.version : [major, minor, patch + 1].join('.');
   await fs.writeFile(path.join(candidateDir, 'plugin.json'), JSON.stringify(manifest, null, 2) + '\n');
   return manifest.version;
+}
+
+export async function sameCodexDistribution(firstDir, secondDir) {
+  const [first, second] = await Promise.all([distributionFiles(firstDir), distributionFiles(secondDir)]);
+  return JSON.stringify(first) === JSON.stringify(second);
 }
