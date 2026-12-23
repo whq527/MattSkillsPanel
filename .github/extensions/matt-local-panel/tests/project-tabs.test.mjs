@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   NO_PROJECT_LABEL,
   moveProjectTabStep,
+  projectTabLabelModels,
   projectCandidates,
   projectFolderName,
   projectRootKey,
@@ -63,7 +64,15 @@ test('visibleProjectTabs treats a discovered current project outside recent as a
     currentRoot: '/srv/current',
     platform: 'linux',
   });
-  assert.deepEqual(tabs, [{ root: '/srv/current', key: '/srv/current', label: 'current', current: true, inHistory: false }]);
+  assert.deepEqual(tabs, [{
+    root: '/srv/current',
+    key: '/srv/current',
+    label: 'current',
+    parent: '',
+    display: 'current',
+    current: true,
+    inHistory: false,
+  }]);
 
   // 最近历史有、顺序里没有：渲染只信规范化顺序，不在客户端自行补造标签。
   const notYetOrdered = visibleProjectTabs({
@@ -182,4 +191,158 @@ test('moveProjectTabStep moves one visible position without mutating input, retu
   assert.equal(moveProjectTabStep(order, 'D:\\Work\\Alpha', -2, 'win32'), null);
   assert.deepEqual(moveProjectTabStep([], '/srv/a', 1, 'linux'), null);
   assert.equal(moveProjectTabStep(null, '/srv/a', 1, 'linux'), null);
+});
+
+test('projectTabLabelModels appends the shortest distinguishing parent chain only for colliding folder names', () => {
+  const models = projectTabLabelModels([
+    'E:\\work\\panel',
+    'D:\\archive\\panel',
+    'E:\\ai\\MattSkillsPanel',
+  ], 'win32');
+  assert.deepEqual(models, [
+    { root: 'E:\\work\\panel', key: 'e:\\work\\panel', name: 'panel', parent: 'work', display: 'panel · work' },
+    { root: 'D:\\archive\\panel', key: 'd:\\archive\\panel', name: 'panel', parent: 'archive', display: 'panel · archive' },
+    { root: 'E:\\ai\\MattSkillsPanel', key: 'e:\\ai\\mattskillspanel', name: 'MattSkillsPanel', parent: '', display: 'MattSkillsPanel' },
+  ]);
+});
+
+test('projectTabLabelModels walks up until the drive letter when parent folders are also identical', () => {
+  const models = projectTabLabelModels([
+    'E:\\work\\same-parent\\shared',
+    'D:\\work\\same-parent\\shared',
+  ], 'win32');
+  assert.deepEqual(models.map((model) => model.parent), ['E:\\work\\same-parent', 'D:\\work\\same-parent']);
+  assert.deepEqual(models.map((model) => model.display), [
+    'shared · E:\\work\\same-parent',
+    'shared · D:\\work\\same-parent',
+  ]);
+
+  const deeper = projectTabLabelModels([
+    'C:\\company\\team\\alpha\\docs',
+    'D:\\company\\team\\alpha\\docs',
+  ], 'win32');
+  assert.deepEqual(deeper.map((model) => model.parent), [
+    'C:\\company\\team\\alpha',
+    'D:\\company\\team\\alpha',
+  ]);
+});
+
+test('projectTabLabelModels picks the shortest chain per member in a group of three or more', () => {
+  const models = projectTabLabelModels([
+    'E:\\a\\panel',
+    'E:\\b\\panel',
+    'E:\\b\\x\\panel',
+    'E:\\unique\\other',
+  ], 'win32');
+  assert.deepEqual(models.map((model) => model.parent), ['a', 'b', 'x', '']);
+  assert.deepEqual(models.map((model) => model.display), ['panel · a', 'panel · b', 'panel · x', 'other']);
+});
+
+test('projectTabLabelModels handles trailing separators, roots and Windows/POSIX separator styles', () => {
+  const models = projectTabLabelModels([
+    'E:\\work\\panel\\',
+    'D:\\archive\\panel\\',
+    '/srv/team/panel/',
+    'E:\\',
+    'C:\\',
+  ], 'linux');
+  assert.deepEqual(models.map((model) => [model.name, model.parent]), [
+    ['panel', 'work'],
+    ['panel', 'archive'],
+    ['panel', 'team'],
+    ['E:', ''],
+    ['C:', ''],
+  ]);
+  assert.deepEqual(models.slice(0, 3).map((model) => model.display), [
+    'panel · work',
+    'panel · archive',
+    'panel · team',
+  ]);
+
+  const driveRoots = projectTabLabelModels(['/srv/panel', 'E:\\panel'], 'linux');
+  assert.deepEqual(driveRoots.map((model) => model.parent), ['srv', 'E:']);
+});
+
+test('projectTabLabelModels uses POSIX slash chains and case-sensitive names on POSIX, case-insensitive identity on Windows/drive paths', () => {
+  const posix = projectTabLabelModels([
+    '/srv/a/x/panel',
+    '/srv/b/x/panel',
+    '/srv/team/unique',
+  ], 'linux');
+  assert.deepEqual(posix.map((model) => model.parent), ['a/x', 'b/x', '']);
+  assert.equal(posix[0].display, 'panel · a/x');
+
+  const caseSensitive = projectTabLabelModels(['/srv/App', '/srv/app'], 'linux');
+  assert.deepEqual(caseSensitive.map((model) => model.name), ['App', 'app']);
+  assert.deepEqual(caseSensitive.map((model) => model.parent), ['', '']);
+  assert.deepEqual(caseSensitive.map((model) => model.display), ['App', 'app']);
+
+  const windows = projectTabLabelModels(['E:\\Work\\App', 'D:\\archive\\app'], 'win32');
+  assert.deepEqual(windows.map((model) => model.name), ['App', 'app'], '窗口显示保留各自写法');
+  assert.deepEqual(windows.map((model) => model.parent), ['Work', 'archive']);
+  assert.deepEqual(windows.map((model) => model.display), ['App · Work', 'app · archive']);
+
+  const driveIdentity = projectTabLabelModels(['C:\\Work\\App', 'c:\\other\\app'], 'linux');
+  assert.deepEqual(driveIdentity.map((model) => model.parent), ['Work', 'other'], '带盘符路径沿用大小写不敏感身份');
+});
+
+test('projectTabLabelModels recomputes when the conflict set changes and drops the hint once the name is unique again', () => {
+  assert.deepEqual(
+    projectTabLabelModels(['E:\\work\\panel', 'E:\\ai\\tools'], 'win32').map((model) => [model.name, model.parent, model.display]),
+    [['panel', '', 'panel'], ['tools', '', 'tools']],
+  );
+  const colliding = projectTabLabelModels(['E:\\work\\panel', 'E:\\ai\\tools', 'D:\\archive\\panel'], 'win32');
+  assert.deepEqual(colliding.map((model) => model.parent), ['work', '', 'archive']);
+  assert.deepEqual(
+    projectTabLabelModels(['E:\\ai\\tools', 'D:\\archive\\panel'], 'win32').map((model) => [model.name, model.parent, model.display]),
+    [['tools', '', 'tools'], ['panel', '', 'panel']],
+  );
+});
+
+test('projectTabLabelModels sanitizes roots, dedupes by identity and handles empty input without mutating', () => {
+  assert.deepEqual(projectTabLabelModels([], 'linux'), []);
+  assert.deepEqual(projectTabLabelModels(null, 'linux'), []);
+  const raw = ['  E:\\work\\panel  ', 'e:\\work\\panel', 42, '', 'D:\\archive\\panel'];
+  const before = [...raw];
+  const models = projectTabLabelModels(raw, 'win32');
+  assert.deepEqual(models.map((model) => model.root), ['E:\\work\\panel', 'D:\\archive\\panel']);
+  assert.deepEqual(models.map((model) => model.parent), ['work', 'archive']);
+  assert.deepEqual(raw, before);
+});
+
+test('visibleProjectTabs attaches parent hints, removes them when a colliding tab leaves the candidates, and keeps title/root untouched', () => {
+  const order = ['E:\\work\\panel', 'E:\\other\\panel', 'E:\\ai\\tools'];
+  const both = visibleProjectTabs({
+    order,
+    recentWorkspaces: ['E:\\work\\panel', 'E:\\other\\panel', 'E:\\ai\\tools'],
+    currentRoot: 'E:\\other\\panel',
+    platform: 'win32',
+  });
+  assert.deepEqual(both.map((tab) => [tab.root, tab.label, tab.parent, tab.display, tab.current]), [
+    ['E:\\work\\panel', 'panel', 'work', 'panel · work', false],
+    ['E:\\other\\panel', 'panel', 'other', 'panel · other', true],
+    ['E:\\ai\\tools', 'tools', '', 'tools', false],
+  ]);
+
+  const afterRemove = visibleProjectTabs({
+    order,
+    recentWorkspaces: ['E:\\work\\panel', 'E:\\ai\\tools'],
+    currentRoot: null,
+    platform: 'win32',
+  });
+  assert.deepEqual(afterRemove.map((tab) => [tab.root, tab.label, tab.parent, tab.display]), [
+    ['E:\\work\\panel', 'panel', '', 'panel'],
+    ['E:\\ai\\tools', 'tools', '', 'tools'],
+  ]);
+
+  // 当前项目仍保住冲突组：即使另一个同名项不在最近历史里，只要它是当前项目就仍显示父提示。
+  const currentKeepsCollision = visibleProjectTabs({
+    order,
+    recentWorkspaces: ['E:\\work\\panel'],
+    currentRoot: 'E:\\other\\panel',
+    platform: 'win32',
+  });
+  assert.deepEqual(currentKeepsCollision.map((tab) => tab.root), ['E:\\work\\panel', 'E:\\other\\panel']);
+  assert.deepEqual(currentKeepsCollision.map((tab) => tab.parent), ['work', 'other']);
+  assert.equal(currentKeepsCollision[0].root, 'E:\\work\\panel', '完整根路径仍是标签标题来源，不被父提示替换');
 });

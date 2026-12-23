@@ -37,9 +37,8 @@ test('renderProjectTabs trusts projectOrder/candidates only, labels the current 
   assert.match(body, /nameButton\.type = 'button';/);
   assert.match(body, /project-strip-empty/);
   assert.match(body, /NO_PROJECT_LABEL/);
-  // 04 的标签条刻意不带溢出箭头、滚动转换、拖拽/键盘重排或父目录短名提示（后续票各自补齐）；
-  // 05 只补上常显移除按钮。
-  for (const forbidden of ['strip-arrow', 'project-tab-parent', 'draggable', 'pointerdown', 'wheel', 'scrollIntoView']) {
+  // 06 补上父目录短名提示与溢出联动；拖拽起手/滚动转换仍在独立函数或后续票中，不塞进渲染函数。
+  for (const forbidden of ['strip-arrow', 'draggable', 'pointerdown', 'wheel', 'scrollIntoView']) {
     assert.equal(body.includes(forbidden), false, `renderProjectTabs must not grow ${forbidden} in ticket 04`);
   }
   // 任何重绘都只从已确认的 projectOrder 读取顺序，绝不按最近历史重排后写回。
@@ -119,8 +118,8 @@ test('B stamp CSS: hard-edged tabs, current solid accent, hover lift, focus ring
   const motion = stylesSource.slice(stylesSource.indexOf('@media (prefers-reduced-motion: reduce)'));
   assert.match(motion, /\.project-tab, \.project-tab-name, \.project-tab-remove \{ transition: none; \}/);
   assert.match(motion, /\.project-tabs-viewport \{ scroll-behavior: auto; \}/);
-  // 没有 04 之外的交互样式：拖拽浮层、占位回滚（06/08 再补）。
-  assert.doesNotMatch(stylesSource, /drag-ghost|project-tab-placeholder|is-drag-source/);
+  // 没有拖拽浮层或拖拽源样式；06 只为占位预留窄栏上限，08 再补拖拽本体。
+  assert.doesNotMatch(stylesSource, /drag-ghost|is-drag-source/);
 });
 
 test('ticket 05: renderProjectTabs emits a sibling native × only for history tabs, in name → × → next name Tab order, disabled only while pending', () => {
@@ -130,7 +129,7 @@ test('ticket 05: renderProjectTabs emits a sibling native × only for history ta
   assert.match(body, /removeButton\.type = 'button';/);
   assert.match(body, /removeButton\.title = tab\.root;/);
   assert.match(body, /removeButton\.dataset\.projectRoot = tab\.root;/);
-  assert.match(body, /removeButton\.setAttribute\('aria-label', `从最近工作区移除「\$\{tab\.label\}」`\);/);
+  assert.match(body, /removeButton\.setAttribute\('aria-label', `从最近工作区移除「\$\{tab\.display\}」`\);/);
   assert.match(body, /removeButton\.disabled = removingRecentKeys\.has\(recentWorkspaceKey\(tab\.root\)\);/);
   assert.match(body, /event\.preventDefault\(\);\s*event\.stopPropagation\(\);\s*void removeRecentRoot\(tab\.root, removeButton\);/);
   const appendName = body.indexOf('item.append(nameButton);');
@@ -147,7 +146,8 @@ test('ticket 05: removeRecentRoot applies server results only after success, sha
   assert.ok(awaitCall >= 0 && applyRecent > awaitCall, 'no optimistic removal: recent history changes only after the response');
   assert.equal((body.match(/setRecentWorkspaces\(/g) || []).length, 1);
   assert.match(body, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
-  assert.match(body, /已从最近工作区移除「\$\{workspaceLabel\(root\)\}」/);
+  assert.match(body, /const removedLabel = projectTabLabelText\(root\);/);
+  assert.match(body, /已从最近工作区移除「\$\{removedLabel\}」/);
   assert.match(body, /当前项目仍保留到切换后/);
   assert.match(body, /const wasCurrent = projectRootKey\(root\) === projectRootKey\(snapshot\?\.root\);/);
   assert.match(body, /if \(pathDialog\.open\) setBrowserStatus\(message\);/);
@@ -171,7 +171,7 @@ test('ticket 05: dialog 最近： pills keep the shared remove operation, surfac
 });
 
 test('ticket 05: B × CSS: always-visible 28px native button, low emphasis → danger, current on-accent, disabled, focus ring, reduced motion and forced colors', () => {
-  assert.match(stylesSource, /button:where\(:not\(\.project-tab-name\):not\(\.project-tab-remove\)\) \{/);
+  assert.match(stylesSource, /button:where\(:not\(\.project-tab-name\):not\(\.project-tab-remove\):not\(\.strip-arrow\)\) \{/);
   assert.match(
     stylesSource,
     /\.project-tab-remove \{[^}]*width: 28px;[^}]*min-width: 28px;[^}]*height: 100%;[^}]*padding: 0;[^}]*border: 0;[^}]*color: var\(--muted\);[^}]*background: transparent;[^}]*font-size: 15px;/s,
@@ -282,4 +282,136 @@ test('ticket 07: keyboard focus rings stay explicit for current and normal tabs,
   assert.match(stylesSource, /\.project-tab-name:focus-visible \{ outline: 2px solid var\(--focus-ring\); outline-offset: -3px; \}/);
   assert.match(stylesSource, /\.project-tab\.is-current \.project-tab-name:focus-visible \{ outline-color: var\(--on-accent\); \}/);
   assert.match(stylesSource, /\.project-strip:not\(\.is-dragging\) \.project-tab:has\(\.project-tab-name:focus-visible\) \{ outline: 1px solid var\(--focus-ring\); outline-offset: -1px; \}/);
+});
+
+test('ticket 06: two native 28×28 arrows flank the strip inside #project-strip and start hidden/disabled until real overflow appears', () => {
+  const strip = /<div id="project-strip"[\s\S]*?<div class="toolbar-end">/.exec(indexHtml)?.[0] ?? '';
+  assert.ok(strip, 'project strip markup exists in the primary row');
+  assert.match(strip, /id="project-strip" class="project-strip" data-overflow="false" data-can-left="false" data-can-right="false"/);
+  const leftAt = strip.indexOf('id="strip-left"');
+  const viewportAt = strip.indexOf('id="project-tabs-viewport"');
+  const rightAt = strip.indexOf('id="strip-right"');
+  assert.ok(leftAt >= 0 && leftAt < viewportAt && viewportAt < rightAt, '左箭头在视口之前，右箭头在视口之后');
+  assert.match(strip, /<button type="button" id="strip-left" class="strip-arrow strip-arrow-left" aria-label="向左滚动项目标签" title="向左滚动一个项目标签" disabled>/);
+  assert.match(strip, /<button type="button" id="strip-right" class="strip-arrow strip-arrow-right" aria-label="向右滚动项目标签" title="向右滚动一个项目标签" disabled>/);
+  assert.equal((strip.match(/class="strip-arrow /g) || []).length, 2, '只有两枚溢出箭头');
+  const arrows = strip.match(/<button type="button" id="strip-(?:left|right)"[\s\S]*?<\/button>/g) || [];
+  assert.equal(arrows.length, 2);
+  for (const arrow of arrows) {
+    assert.match(arrow, /<svg aria-hidden="true" viewBox="0 0 16 16" focusable="false"><path d="M[^"]+" fill="none" stroke="currentColor"/);
+    assert.doesNotMatch(arrow, /role="menuitem"|aria-haspopup|menu/i, '箭头是原生普通按钮，不弹下拉或菜单');
+  }
+});
+
+test('ticket 06: renderProjectTabs draws the parent hint only from the model, keeps the full root title, and reuses the visible-current path after every draw', () => {
+  const body = functionBody(clientSource, 'renderProjectTabs');
+  assert.match(body, /const tabs = visibleProjectTabs\(\{\s*order: projectOrder,\s*recentWorkspaces,\s*currentRoot: snapshot\?\.root,\s*\}\);/);
+  assert.match(body, /label\.append\(nameText\);/);
+  assert.match(body, /if \(tab\.parent\) label\.append\(makeElement\('span', 'project-tab-parent', `· \$\{tab\.parent\}`\)\);/);
+  assert.match(body, /nameButton\.title = tab\.root;/);
+  assert.match(body, /removeButton\.title = tab\.root;/);
+  assert.match(body, /removeButton\.setAttribute\('aria-label', `从最近工作区移除「\$\{tab\.display\}」`\);/);
+  assert.match(body, /updateProjectStripOverflow\(\);/);
+  assert.match(body, /ensureCurrentProjectTabVisible\(\);/);
+  assert.ok(body.indexOf('updateProjectStripOverflow();') < body.indexOf('ensureCurrentProjectTabVisible();'), '先按真实布局确认箭头占位，再把当前标签滚入可见');
+  // 空态仍不保留任何标签、不生成 ×、不弹箭头。
+  assert.match(body, /if \(!tabs\.length\) \{[\s\S]*?projectTabsTrack\.replaceChildren\(empty\);/);
+  assert.doesNotMatch(body, /recentWorkspaces\.map|sort\(|reverse\(/);
+});
+
+test('ticket 06: overflow is detected from real layout and can hide arrows, disable the reached endpoint, and re-measure after the narrow cap/arrow coupling', () => {
+  const body = functionBody(clientSource, 'updateProjectStripOverflow');
+  assert.match(body, /viewport\.scrollWidth - viewport\.clientWidth/);
+  assert.match(body, /const next = max > 1;/);
+  assert.match(body, /strip\.dataset\.overflow = overflow \? 'true' : 'false'/);
+  assert.match(body, /stripLeftArrow\.disabled = !canLeft;/);
+  assert.match(body, /stripRightArrow\.disabled = !canRight;/);
+  assert.match(body, /strip\.dataset\.canLeft = String\(canLeft\);/);
+  assert.match(body, /strip\.dataset\.canRight = String\(canRight\);/);
+  assert.match(body, /stripLeftArrow\.disabled = true;/);
+  assert.match(body, /stripRightArrow\.disabled = true;/);
+  assert.match(body, /querySelector\('\.project-tab'\)/);
+  assert.match(body, /for \(let pass = 0; pass < 4; pass \+= 1\)/, '箭头占位与窄栏单签上限改变宽度后再量，直到稳定');
+  assert.doesNotMatch(body, /scrollIntoView|window\.scroll/);
+});
+
+test('ticket 06: arrow step uses the first fully visible tab width + actual gap, falls back to the first tab, is at least 24px and clamps to the scroll range', () => {
+  const body = functionBody(clientSource, 'scrollProjectTabsByOneTab');
+  assert.match(body, /viewport\.scrollWidth - viewport\.clientWidth/);
+  assert.match(body, /projectTabsTrack\.querySelectorAll\('\.project-tab'\)/);
+  assert.match(body, /viewport\.getBoundingClientRect\(\)/);
+  assert.match(body, /rect\.width > 0 && rect\.left >= viewRect\.left - 1 && rect\.right <= viewRect\.right \+ 1/);
+  assert.match(body, /Number\.parseFloat\(window\.getComputedStyle\(projectTabsTrack\)\.columnGap \|\| '0'\)/);
+  assert.match(body, /const reference = fullyVisible\[0\] \|\| tabs\[0\];/);
+  assert.match(body, /Math\.max\(24, reference\.getBoundingClientRect\(\)\.width \+ gap\)/);
+  assert.match(body, /Math\.max\(0, Math\.min\(max, current \+ direction \* step\)\)/);
+  assert.match(body, /viewport\.scrollBy\(\{ left: delta, behavior: projectReorderScrollBehavior\(\) \}\);/);
+  assert.doesNotMatch(body, /selectRoot|saveProjectOrder|setProjectOrder|renderProjectTabs/);
+});
+
+test('ticket 06: wheel converts vertical deltas to horizontal scroll only while overflowing; horizontal/native and non-overflow stay untouched', () => {
+  const body = functionBody(clientSource, 'handleProjectTabsViewportWheel');
+  assert.match(body, /if \(!projectTabsViewport \|\| event\.ctrlKey\) return;/);
+  assert.match(body, /const max = projectTabsViewport\.scrollWidth - projectTabsViewport\.clientWidth;\s*if \(max <= 1\) return;/);
+  assert.match(body, /if \(Math\.abs\(event\.deltaY\) <= Math\.abs\(event\.deltaX\)\) return;/);
+  assert.match(body, /event\.preventDefault\(\);/);
+  assert.match(body, /projectTabsViewport\.scrollLeft = Math\.max\(0, Math\.min\(max, projectTabsViewport\.scrollLeft \+ event\.deltaY \* scale\)\);/);
+  assert.match(body, /updateProjectStripOverflow\(\);/);
+  assert.doesNotMatch(body, /selectRoot|saveProjectOrder|setProjectOrder|renderProjectTabs/);
+});
+
+test('ticket 06: current tab is ensured visible only inside the strip viewport (never window scroll), and scroll/resize/ResizeObserver/arrow events refresh real layout state', () => {
+  const ensureBody = functionBody(clientSource, 'ensureProjectTabVisible');
+  assert.match(ensureBody, /viewport\.getBoundingClientRect\(\)/);
+  assert.match(ensureBody, /tab\.getBoundingClientRect\(\)/);
+  assert.match(ensureBody, /viewport\.scrollBy\(\{ left: delta, behavior: projectReorderScrollBehavior\(\) \}\);/);
+  assert.doesNotMatch(ensureBody, /scrollIntoView|window\.scroll|scrollTo\(/);
+  const currentBody = functionBody(clientSource, 'ensureCurrentProjectTabVisible');
+  assert.match(currentBody, /projectTabsTrack\?\.querySelector\('\.project-tab\.is-current'\)/);
+  assert.match(currentBody, /ensureProjectTabVisible\(current\.dataset\.projectRoot\)/);
+  const scheduleBody = functionBody(clientSource, 'scheduleProjectStripLayoutRefresh');
+  assert.match(scheduleBody, /requestAnimationFrame\(/);
+  assert.match(scheduleBody, /updateProjectStripOverflow\(\);/);
+  assert.match(scheduleBody, /ensureCurrentProjectTabVisible\(\);/);
+
+  assert.match(clientSource, /stripLeftArrow\?\.addEventListener\('click', \(\) => scrollProjectTabsByOneTab\(-1\)\);/);
+  assert.match(clientSource, /stripRightArrow\?\.addEventListener\('click', \(\) => scrollProjectTabsByOneTab\(1\)\);/);
+  assert.match(clientSource, /projectTabsViewport\?\.addEventListener\('scroll', updateProjectStripOverflow, \{ passive: true \}\);/);
+  assert.match(clientSource, /projectTabsViewport\?\.addEventListener\('wheel', handleProjectTabsViewportWheel, \{ passive: false \}\);/);
+  assert.match(clientSource, /window\.addEventListener\('resize', scheduleProjectStripLayoutRefresh, \{ passive: true \}\);/);
+  assert.match(clientSource, /new window\.ResizeObserver\(scheduleProjectStripLayoutRefresh\)/);
+  assert.match(clientSource, /observer\.observe\(projectTabsViewport\);/);
+  assert.match(clientSource, /observer\.observe\(projectTabsTrack\);/);
+  assert.match(clientSource, /const projectStrip = document\.getElementById\('project-strip'\);/);
+  assert.match(clientSource, /const stripLeftArrow = document\.getElementById\('strip-left'\);/);
+  assert.match(clientSource, /const stripRightArrow = document\.getElementById\('strip-right'\);/);
+  assert.match(clientSource, /const prefersReducedMotion = Boolean\(window\.matchMedia\?\.\('\(prefers-reduced-motion: reduce\)'\)\?\.matches\);/);
+});
+
+test('ticket 06: B CSS covers low-emphasis parent hint, 28×28 hard-edge arrows, endpoint disabled, narrow overflow cap with container units, reduced motion and forced colors', () => {
+  assert.match(stylesSource, /\.project-tab-parent \{[^}]*flex: 0 1 auto;[^}]*min-width: 0;[^}]*max-width: 55%;[^}]*overflow: hidden;[^}]*color: inherit;[^}]*font-size: \.72em;[^}]*font-weight: 600;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;[^}]*opacity: \.68;[^}]*\}/s);
+  assert.match(stylesSource, /\.project-tab\.is-current \.project-tab-parent \{ opacity: \.78; \}/);
+  assert.match(stylesSource, /\.project-strip\[data-overflow="false"\] \.strip-arrow \{ display: none; \}/);
+  assert.match(stylesSource, /\.strip-arrow \{[^}]*display: inline-grid;[^}]*flex: none;[^}]*width: 28px;[^}]*height: 28px;[^}]*border: 2px solid var\(--frame\);[^}]*color: var\(--ink\);[^}]*background: var\(--surface\);[^}]*box-shadow: var\(--hard-shadow-sm\);/s);
+  assert.match(stylesSource, /\.strip-arrow svg \{ display: block; width: 14px; height: 14px; \}/);
+  assert.match(stylesSource, /\.strip-arrow:hover:not\(:disabled\) \{[^}]*color: var\(--on-accent\);[^}]*background: var\(--accent\);[^}]*box-shadow: 3px 3px 0 var\(--shadow\);[^}]*transform: translate\(-1px, -1px\);/s);
+  assert.match(stylesSource, /\.strip-arrow:active:not\(:disabled\) \{ transform: none; \}/);
+  assert.match(stylesSource, /\.strip-arrow:disabled \{[^}]*cursor: default;[^}]*color: var\(--ink\);[^}]*background: var\(--surface\);[^}]*box-shadow: none;[^}]*opacity: \.38;/s);
+  assert.match(stylesSource, /\.strip-arrow:focus-visible \{ outline: 2px solid var\(--focus-ring\); outline-offset: 1px; \}/);
+  assert.match(stylesSource, /\.toolbar-primary-row \{ container-type: inline-size; \}/);
+  const narrow = stylesSource.slice(stylesSource.indexOf('@media (max-width: 800px)'), stylesSource.indexOf('@media (max-width: 520px)'));
+  assert.match(narrow, /\.project-tab \{ max-width: var\(--tab-max-narrow\); \}/);
+  assert.match(narrow, /\.project-strip\[data-overflow="true"\] \.project-tab,\s*\.project-strip\[data-overflow="true"\] \.project-tab-placeholder \{\s*max-width: min\(var\(--tab-max-narrow\), calc\(100cqw - 232px\)\);\s*\}/);
+  const compact = stylesSource.slice(stylesSource.indexOf('@media (max-width: 520px)'), stylesSource.indexOf('@media (max-width: 440px)'));
+  assert.match(compact, /\.project-strip\[data-overflow="true"\] \.project-tab,\s*\.project-strip\[data-overflow="true"\] \.project-tab-placeholder \{\s*max-width: min\(var\(--tab-max-narrow\), calc\(100cqw - 236px\)\);\s*\}/);
+  const motion = stylesSource.slice(stylesSource.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(motion, /\.strip-arrow, \.project-tab-parent \{ transition: none; \}/);
+  assert.match(motion, /\.project-tabs-viewport \{ scroll-behavior: auto; \}/);
+  const forced = stylesSource.slice(stylesSource.indexOf('@media (forced-colors: active)'));
+  assert.match(forced, /\.strip-arrow \{[^}]*color: CanvasText;[^}]*background: Canvas;[^}]*border-color: CanvasText;[^}]*box-shadow: none;[^}]*\}/s);
+  assert.match(forced, /\.strip-arrow:hover:not\(:disabled\) \{[^}]*color: HighlightText;[^}]*background: Highlight;[^}]*border-color: Highlight;[^}]*\}/s);
+  assert.match(forced, /\.strip-arrow:disabled \{[^}]*color: CanvasText;[^}]*background: Canvas;[^}]*opacity: \.55;[^}]*\}/s);
+  assert.match(forced, /\.strip-arrow:focus-visible \{ outline: 2px solid Highlight; \}/);
+  assert.match(forced, /\.project-tab-parent \{ color: inherit; opacity: 1; \}/);
+  assert.match(stylesSource, /button:where\(:not\(\.project-tab-name\):not\(\.project-tab-remove\):not\(\.strip-arrow\)\) \{/);
 });
