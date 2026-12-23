@@ -22,6 +22,6 @@ Node 通过 stdio 启动，脚本路径 `${PLUGIN_ROOT}/dist/mcp-server.mjs` 作
 
 沿用 ADR 0006 的单源码约定，业务源码只在 `.github/extensions/matt-local-panel/` 维护。`codex-plugin/` 存放两份清单和操作 Skill，`scripts/build-codex-plugin.mjs` 组装并校验 `dist/codex-plugin/`，`scripts/sync-codex-plugin.mjs` 负责本机同步。根目录 `sync-codex-plugin.bat` 串联环境检查、冲突检查、构建、校验与同步，保留既有 Antigravity 命令。
 
-为让桌面用户无需安装 CLI 即可发现插件，将产物同步到 `~/.codex/plugins/matt-panel/`，在个人级 `~/.agents/plugins/marketplace.json` 中仅增量维护本插件条目，来源路径相对市场根写成 `./.codex/plugins/matt-panel`。不直接写宿主管理的安装缓存。
+将产物同步到 `%USERPROFILE%/.codex/plugins/matt-panel/`，在个人级 `%USERPROFILE%/.agents/plugins/marketplace.json` 中仅增量维护本插件条目，来源路径相对市场根写成 `./.codex/plugins/matt-panel`。通过 Codex CLI 从已注册的本地市场安装和升级，校验版本、启用状态和宿主管理的安装缓存。
 
-同版本的文件变化可能被刷新机制跳过，因此仅当分发内容变化时递增构建版本。同步完成后提示首次安装或重启，分别报告文件同步结果和宿主加载状态。Windows 桌面端的实际发现与刷新行为由原型验证。
+同版本的文件变化可能被刷新机制跳过，因此仅当分发内容变化时递增构建版本。脚本分别报告源同步、安装缓存核验和桌面端加载状态。Windows 实测已确认首次自动安装及桌面加载。
