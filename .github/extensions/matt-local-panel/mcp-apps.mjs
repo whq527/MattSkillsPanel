@@ -318,6 +318,7 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
                 status: 'empty',
                 root: null,
                 workspaceSource: 'empty',
+                ...(codexPlugin ? { hostMode: 'codex-plugin' } : {}),
                 workspaceMessage: resolved.workspaceMessage,
                 scratchPresent: false,
                 counts: { parents: 0, tickets: 0, unowned: 0, errors: 0 },
@@ -344,6 +345,7 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
               status: 'ready',
               root: resolved.root,
               workspaceSource: resolved.workspaceSource,
+              ...(codexPlugin ? { hostMode: 'codex-plugin' } : {}),
               workspaceMessage: null,
               scratchPresent: result.scratchPresent,
               counts,
@@ -363,6 +365,7 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
               error: message,
               root: null,
               workspaceSource: hasExplicitRoot ? 'invalid-explicit-root' : 'error',
+              ...(codexPlugin ? { hostMode: 'codex-plugin' } : {}),
               workspaceMessage: message,
               scratchPresent: false,
               counts: { parents: 0, tickets: 0, unowned: 0, errors: 0 },
@@ -392,11 +395,12 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
         const instanceId = requireInstanceId(args);
         const hasExplicitRoot = Object.hasOwn(args, 'root') && args.root !== undefined;
         const service = await getPanelService();
-        return service.openViewSession({
+        const snapshot = await service.openViewSession({
           instanceId,
           root: args.root,
           hasExplicitRoot,
         });
+        return codexPlugin ? { ...snapshot, hostMode: 'codex-plugin' } : snapshot;
       }),
     },
     {

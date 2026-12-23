@@ -32,6 +32,18 @@ test('Codex plugin open_panel declares thread and global entrypoints without cha
   assert.deepEqual(codex._meta.ui, { resourceUri: 'ui://matt-panel/app.html', visibility: ['app'] });
 });
 
+test('Codex plugin open_panel identifies the app host mode explicitly', async (t) => {
+  const root = await createScratchWorkspace(t, 'codex-mode');
+  const dataDir = await createTempDir(t, 'matt-codex-mode-data-');
+  const session = createMcpSession({ root, dataDirectory: dataDir, codexPlugin: true, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  const result = await session.dispatchMessage({
+    jsonrpc: '2.0', id: 8, method: 'tools/call',
+    params: { name: 'open_panel', arguments: {} },
+  });
+  assert.equal(result.result.structuredContent.hostMode, 'codex-plugin');
+});
+
 test('Codex plugin stdio separates entrypoint discovery from MCP App rendering', async (t) => {
   const root = await createScratchWorkspace(t, 'codex-discovery');
   const dataDir = await createTempDir(t, 'matt-codex-discovery-data-');

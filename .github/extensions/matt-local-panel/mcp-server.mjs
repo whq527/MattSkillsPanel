@@ -238,7 +238,7 @@ export function createMcpSession({
     if (providedPanelService) return providedPanelService;
     if (!ownedPanelServicePromise) {
       ownedPanelServicePromise = createPanelService({
-        sessionWorkingDirectory: root,
+        ...(codexPlugin ? {} : { sessionWorkingDirectory: root }),
         pluginUi,
         ...(dataDirectory !== undefined ? { dataDirectory } : {}),
         env,

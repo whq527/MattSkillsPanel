@@ -400,6 +400,38 @@ test('MCP App adapter handles explicit root, invalid explicit root, recent fallb
   assert.equal(lateExternalRoots[0].toLowerCase(), wsExplicit.toLowerCase());
 });
 
+test('Codex mode ignores implicit recent-root open_panel updates while accepting explicit root updates', async (t) => {
+  const rootA = await createSampleWorkspace(t, 'codex-a');
+  const rootB = await createSampleWorkspace(t, 'codex-b');
+  const dataDir = await createTempDir(t, 'matt-codex-view-data-');
+  await writeFile(path.join(dataDir, 'recent-workspaces.json'), `${JSON.stringify([rootA])}\n`, 'utf8');
+  const session = createMcpSession({ root: null, dataDirectory: dataDir, codexPlugin: true, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  const client = createMockMcpAppClient(session);
+  const adapter = createMcpAppHostAdapter({ app: client.app });
+  t.after(() => adapter.dispose());
+  const host = createHostSession(adapter);
+  const initial = await host.transport.getSession();
+  assert.equal(initial.root.toLowerCase(), rootA.toLowerCase());
+  assert.equal(initial.hostMode, 'codex-plugin');
+  const otherClient = createMockMcpAppClient(session);
+  const otherAdapter = createMcpAppHostAdapter({ app: otherClient.app });
+  t.after(() => otherAdapter.dispose());
+  const other = createHostSession(otherAdapter);
+  await other.transport.getSession();
+  await other.transport.selectRoot(rootB);
+
+  const changes = [];
+  t.after(host.subscribeExternalRootChange((root) => changes.push(root)));
+  await client.invokeOpenPanel({});
+  assert.equal(changes.length, 0, 'implicit recent root must not silently switch this view');
+  assert.equal((await host.transport.getSession()).root.toLowerCase(), rootA.toLowerCase());
+  assert.equal((await other.transport.getSession()).root.toLowerCase(), rootB.toLowerCase());
+  await client.invokeOpenPanel({ root: rootB });
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].toLowerCase(), rootB.toLowerCase());
+});
+
 test('MCP App adapter runs directory browsing, workspace switch, refresh, markdown preview, concurrency limit, and host theme sync', async (t) => {
   const wsA = await createSampleWorkspace(t, 'browse-a');
   const wsB = await createSampleWorkspace(t, 'browse-b');

@@ -218,6 +218,7 @@ export function createMcpAppHostAdapter(options = {}) {
   const hostThemeHub = createListenerHub();
 
   let lastKnownRoot = null;
+  let codexPluginMode = false;
   let cachedPromptTemplates = null;
   let recoveryPromise = null;
   let initialPhase = 'waiting'; // 'waiting' | 'loading' | 'settled'
@@ -239,11 +240,12 @@ export function createMcpAppHostAdapter(options = {}) {
   function handlePostInitToolResult(result) {
     const payload = parseToolPayload(result);
     if (!payload || result?.isError) return;
+    if (payload.hostMode === 'codex-plugin') codexPluginMode = true;
     const nextRoot = typeof payload.root === 'string' && payload.root.trim() ? payload.root.trim() : null;
     if (!nextRoot) return;
 
     const isExplicit = payload.workspaceSource === 'explicit';
-    if (isExplicit || normalizeRootKey(nextRoot) !== normalizeRootKey(lastKnownRoot)) {
+    if (isExplicit || (!codexPluginMode && normalizeRootKey(nextRoot) !== normalizeRootKey(lastKnownRoot))) {
       externalRootHub.emit(nextRoot);
     }
   }
@@ -324,6 +326,7 @@ export function createMcpAppHostAdapter(options = {}) {
 
   function captureSnapshotSideEffects(payload) {
     if (!isRecord(payload)) return;
+    if (payload.hostMode === 'codex-plugin') codexPluginMode = true;
     if (Object.hasOwn(payload, 'root') && Array.isArray(payload.parents)) {
       lastKnownRoot = typeof payload.root === 'string' && payload.root.trim() ? payload.root.trim() : null;
     }
@@ -398,6 +401,7 @@ export function createMcpAppHostAdapter(options = {}) {
     try {
       if (initialResult) {
         const initialPayload = parseToolPayload(initialResult);
+        if (initialPayload?.hostMode === 'codex-plugin') codexPluginMode = true;
         if (initialResult.isError || initialPayload?.status === 'error') {
           lastKnownRoot = null;
           const message = (typeof initialPayload?.workspaceMessage === 'string' && initialPayload.workspaceMessage.trim())
