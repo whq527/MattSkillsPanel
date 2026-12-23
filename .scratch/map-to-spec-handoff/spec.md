@@ -1,8 +1,8 @@
 # 探索地图卡片常驻 /to-spec 转规格入口
 
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
-Updated: 2026-12-22 18:11:24
+Status: closed
+Label: enhancement
+Updated: 2026-12-23 10:10:38
 
 拆票进度：已拆成 2 张实施 issue（#01、#02）。
 
@@ -128,3 +128,24 @@ Updated: 2026-12-22 18:11:24
 - 地图按钮行已有「地图主按钮为 `mapInspect` 时跳过 `mapExecute`」的去重逻辑；主按钮换成转规格后必须把它改成按「可用动作中是否已有 `mapInspect`」判断，这是容易漏掉的回归点。
 - 规格生成成功后的交棒记录由执行提示词的会话写入地图正文（使用 `issue_patch` 回写 body，`bodyDigest` 与 `expectedDigest` 相同）；本次规格文档发布本身不改动来源地图的 Status 或 `## Decisions so far`。
 - 实现完成时按现有脚本重新生成构建产物并核对受影响的 MCP App / Antigravity 插件构建，不把 `dist/` 手工改动当作源码改动。
+
+## Comments
+
+### agent — 2026-12-23T02:10:38.859Z
+
+### 收口核对与结论（正常完成）
+
+收口类型：正常完成（用户未声明中途终止；规格子票 2/2 完成）。核对范围：本规格全文（Problem Statement、Solution、37 条用户故事、Implementation Decisions、Testing Decisions、Out of Scope、Further Notes；本规格无评论）与同目录 `map-to-spec-handoff` 全部对象。
+
+事实依据：
+- **子票与遗留**：`issue_list` + 逐张 `issue_get` 核对 #01「让「转规格」成为可配置的父级提示词模板」与 #02「让所有可安全识别的非 wontfix 探索地图以「转规格」为主按钮」均 `Status: done`；#02 的 `Blocked by: 01` 已满足。同目录 `map.md` 已 `closed`，是本规格的来源地图而非本规格子票，其 `Not yet specified` 为「无」、`## 交棒记录` 指向本规格。无未关闭子票或待定项。
+- **交付位置**：改动已提交在长期分支本地 `main`（直接提交，无 PR/MR）：`5acb773`（mapToSpec 模板、默认正文、测试）、`627a026`（版本升级测试使用真实存在的旧覆盖）、`727421e`（转规格动作与卡片接线及回归）、`12fca4b`（实施票完成记录）。核对时 HEAD=`12fca4b`；`origin/main` 落后 18 个提交（本地未推送），工作区既有无关改动未触碰。
+- **动作契约**：`actions.mjs:358-380` 的 `buildMapToSpecPrompt(item, configuration, root = '')` 仅对真实（非 virtual）、`kind === 'map'`、可读、非 `wontfix`、非 `格式冲突` 的对象可用，只向模板传 `{url}`，不读状态/进度/子票集合/部分识别；`actions.mjs:33` 动作名「转规格」，默认命令 `/to-spec`，覆盖首行非命令时沿用既有不可用原因。`buildActionPrompt`、`buildMapAdvancePrompt`、`buildParentClosePrompt` 的判定未改（diff 仅新增标签与独立函数），旧门禁未放宽。
+- **卡片装配**：`client.js:1372` 地图构建器顺序为 `[buildMapToSpecPrompt, buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt]`，转规格恒为主按钮；`client.js:1392-1398` 按可用动作集合去重，存在 `mapInspect` 时跳过 `mapExecute`，同一 `actionKind` 只渲染一次，因此 0/0=转规格+检查+收口、未满=转规格+推进/补充+收口、100% 未收口=转规格+收口+推进/补充、已收口=转规格+推进/补充、`wontfix` 无按钮仅一条不可用说明。`client.js:1318` 每张被渲染卡片无条件装配动作（「已结束」筛选只筛分组，closed/done/resolved 地图仍渲染）；`client.js:1420` 点击沿用 `copyObjectAction`，`:3024-3037` 只刷新当前模板配置并写剪贴板，不改对象/状态、不调服务端写接口。
+- **模板体系**：`prompt-templates.defaults.json` 新增 `mapToSpec` 默认正文，`templateSetVersion` 10→11；与 `5acb773^` 对比，既有 26 个模板正文与全部 `shared` 片段逐字节一致。`prompt-templates.mjs:44,57-60,75-80` 展示名「转规格（探索地图）」、分组「父级动作」、运行时仅 `url`；`:387-389` 预览用示例地图路径，`:352-363` 复用旧版本自动备份并重置机制。实际展开默认正文确认：首行 `/to-spec`、次行地图正斜杠绝对路径、无残留共享片段或占位符；覆盖防重复（有效规格只报告并停、有记录缺规格停、双信号停、规格不可读/格式冲突停、增量走「补充规格并建票」）、读全地图各节与全部子票及关联调研、只按 `/to-spec` 固化且不重开访谈/不实施/不拆票/不继续 `/to-tickets`、同目录 `.scratch/<feature>/spec.md` 用 `matt-issue_create`（同 feature、`kind="spec"`）创建不手写、成功后重读最新 digest 并以 `matt-issue_patch`（`bodyDigest`=`expectedDigest`）追加 `## 交棒记录` 的规格链接与日期且不重复/不改 `## Decisions so far`/不改 Status、失败即停不记交棒等六类职责。
+- **测试**：`npm run test:panel` 全量 484 tests / 483 pass / 0 fail / 1 skipped；唯一跳过是既有的 Windows ACL 权限位平台用例，与本项无关。新增回归位于 `tests/actions.test.mjs`、`tests/card-list-render.test.mjs`、`tests/prompt-templates.test.mjs`，覆盖各状态/进度/子票集合与部分识别、非地图/虚拟/不可读/格式冲突/wontfix 拒绝、根路径与相对路径回退、覆盖渲染与命令首行校验、缺 `{url}` 与 `{total}`/`{closed}` 拒绝、v10→v11 备份重置、按钮顺序与去重、点击仅按当前模板写剪贴板不改对象。
+- **构建**：`npm run build:app`、`npm run build:plugin` 均 exit 0；重新生成 `dist/antigravity-plugin/app.html`（657.9 KiB）与 82 文件插件包，核对 `app.html` 含 `/to-spec`、「转规格」、`mapToSpec`、`/wayfinder`，插件 `server/prompt-templates.defaults.json` 版本为 11，`action-templates.mjs`/`prompt-templates.mjs`/`prompt-templates.defaults.json` 等与源码 SHA-256 一致；`dist/` 在 `.gitignore` 中，未作为源码提交或手改。
+- **保留项与清理**：`.scratch/topbar-project-tabs/map.md` 保持 `Status: closed`、无交棒记录/规格（mtime 2026-12-22 17:25:53），未重开或改写。工作区原有无关改动（`GLOSSARY.md`、`docs/adr/0009-panel-data-directory.md` 已修改；`docs/adr/0010-*.md`、`0011-*.md` 与 `.scratch/topbar-project-tabs/` 未跟踪）未触碰。本项无临时分支、临时工作树或工作区临时文件需清理。
+
+结论：规格的 37 条用户故事与实现/测试决策均有对应代码、测试与构建证据，无未决缺口，正常完成收口。
+
