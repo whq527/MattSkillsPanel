@@ -9,7 +9,11 @@ if not defined USERPROFILE (
   echo USERPROFILE is not set. Set USERPROFILE, then retry.
   exit /b 1
 )
-if not exist "%~dp0node_modules\esbuild" (
+set "NEED_INSTALL=0"
+if not exist "%~dp0node_modules\esbuild\package.json" set "NEED_INSTALL=1"
+if not exist "%~dp0node_modules\@modelcontextprotocol\ext-apps\package.json" set "NEED_INSTALL=1"
+if not exist "%~dp0node_modules\smol-toml\package.json" set "NEED_INSTALL=1"
+if "%NEED_INSTALL%"=="1" (
   where npm >nul 2>nul
   if errorlevel 1 (
     echo npm is required for first-time dependency setup.
@@ -25,4 +29,6 @@ if not exist "%~dp0node_modules\esbuild" (
   popd
 )
 node "%~dp0scripts\sync-codex-plugin.mjs"
-exit /b %errorlevel%
+set "SYNC_RESULT=%errorlevel%"
+if not defined MATT_SYNC_NO_PAUSE pause
+exit /b %SYNC_RESULT%
