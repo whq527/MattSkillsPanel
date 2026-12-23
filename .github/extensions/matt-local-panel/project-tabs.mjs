@@ -227,3 +227,38 @@ export function moveProjectTabStep(order, root, delta, platform = detectPlatform
   next.splice(index, 0, moved);
   return { order: next, previousIndex, index };
 }
+
+/**
+ * 鼠标/触控笔/触屏拖动的纯落点规则：只在当前可见的剩余标签几何上计算。
+ * rects 为剩余标签（不含被拖源与占位）按 DOM 顺序的矩形；指针横坐标到达某标签中点前就插到它前面，
+ * 否则最后。返回 0..rects.length。
+ */
+export function projectDragInsertionIndex(rects, pointerX) {
+  if (!Array.isArray(rects)) return 0;
+  for (let index = 0; index < rects.length; index += 1) {
+    const rect = rects[index];
+    if (!rect) continue;
+    if (pointerX < rect.left + rect.width / 2) return index;
+  }
+  return rects.length;
+}
+
+/**
+ * 拖放落定后的完整顺序：把 root 从已确认顺序取出后插到 targetIndex（夹在 0..length-1）。
+ * 位置不变时 changed 为 false（调用方不得发保存请求）；未知/空 root 或非有限目标返回 null。
+ * 输入数组不被修改，保留各根路径的已存储写法。
+ */
+export function moveProjectTabToIndex(order, root, targetIndex, platform = detectPlatform()) {
+  const list = sanitizeProjectOrder(order, platform);
+  const key = projectRootKey(root, platform);
+  if (!key) return null;
+  const rawIndex = Number(targetIndex);
+  if (!Number.isFinite(rawIndex)) return null;
+  const fromIndex = list.findIndex((item) => projectRootKey(item, platform) === key);
+  if (fromIndex < 0) return null;
+  const index = Math.max(0, Math.min(list.length - 1, Math.trunc(rawIndex)));
+  const next = [...list];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(index, 0, moved);
+  return { order: next, fromIndex, index, changed: index !== fromIndex };
+}

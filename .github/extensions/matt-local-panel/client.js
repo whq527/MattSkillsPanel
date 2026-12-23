@@ -24,6 +24,7 @@ import {
 } from './docs-view-state.mjs';
 import { directoryControlState, workspaceLabel } from './directory-control.mjs';
 import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
+import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
   FONT_SIZE_SPECS,
@@ -48,6 +49,13 @@ let workspaceLoadSeq = 0;
 // 字号滑块每次 input 都发请求意味着每次拖动都在做 POST + 原子写盘；这里按字段攒约 200ms。
 const FONT_SIZE_SAVE_DEBOUNCE_MS = 200;
 const fontSizeSaveDebounces = [];
+// 项目标签拖动：鼠标/触控笔超过 6px 才拿起；触屏按住约 450ms 才拿起，之前横滑交给原生滚动。
+const PROJECT_DRAG_THRESHOLD_PX = 6;
+const PROJECT_TOUCH_LONG_PRESS_MS = 450;
+const PROJECT_CLICK_SUPPRESS_MS = 350;
+const PROJECT_TOUCH_SWIPE_SUPPRESS_MS = 500;
+const PROJECT_DRAG_VIEWPORT_SLOP_X = 2;
+const PROJECT_DRAG_VIEWPORT_SLOP_Y = 8;
 
 const directoryActionsToggle = document.getElementById('directory-actions-toggle');
 const openProjectDirectoryButton = document.getElementById('open-project-directory');
@@ -934,6 +942,7 @@ function handleProjectTabsViewportWheel(event) {
   const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? projectTabsViewport.clientWidth : 1;
   projectTabsViewport.scrollLeft = Math.max(0, Math.min(max, projectTabsViewport.scrollLeft + event.deltaY * scale));
   updateProjectStripOverflow();
+  refreshProjectDragPosition();
 }
 
 let projectStripLayoutFrame = 0;
@@ -943,7 +952,8 @@ function scheduleProjectStripLayoutRefresh() {
   projectStripLayoutFrame = requestAnimationFrame(() => {
     projectStripLayoutFrame = 0;
     updateProjectStripOverflow();
-    ensureCurrentProjectTabVisible();
+    if (projectDrag) refreshProjectDragPosition();
+    else ensureCurrentProjectTabVisible();
   });
 }
 
@@ -992,6 +1002,8 @@ async function resetProjectOrderToDefault() {
 // 顺序本身不在这里改：点击已有标签、切换回旧项目都不重排，新项目由服务端排第一。
 function renderProjectTabs() {
   if (!projectTabsTrack) return;
+  if (projectDrag) cancelProjectDrag(true, { pointerStillDown: true });
+  if (projectDragCandidate) dropProjectDragCandidate();
   const activeElement = projectTabsTrack.contains(document.activeElement) ? document.activeElement : null;
   const focusedTab = activeElement?.closest('.project-tab-name')?.dataset.projectRoot ?? null;
   const focusedRemove = activeElement?.closest('.project-tab-remove')?.dataset.projectRoot ?? null;
@@ -1125,6 +1137,7 @@ function announceProjectOrder(message) {
 // 边界/未知标签无操作；失败保持原顺序并恢复焦点与可见性。
 async function moveProjectTabWithKeyboard(root, delta) {
   if (busy || projectOrderSavePending) return;
+  if (projectDrag || projectDragCandidate) return;
   const tabs = visibleProjectTabs({
     order: projectOrder,
     recentWorkspaces,
@@ -1177,6 +1190,401 @@ function handleProjectTabKeyDown(event) {
   event.preventDefault();
   if (!target.dataset.projectRoot) return;
   void moveProjectTabWithKeyboard(target.dataset.projectRoot, event.key === 'ArrowLeft' ? -1 : 1);
+}
+
+// ── 指针/触屏拖动重排项目标签（票 08）──
+// 拖动只是视觉预览：不切当前项目、不扫描、不写历史；只有有效松手且顺序变化才走既有完整保存契约。
+function releaseProjectPointerCapture(pointerId, element) {
+  if (!element || typeof element.releasePointerCapture !== 'function') return;
+  try {
+    if (typeof element.hasPointerCapture !== 'function' || element.hasPointerCapture(pointerId)) {
+      element.releasePointerCapture(pointerId);
+    }
+  } catch {}
+}
+
+function markProjectClickSuppressed(duration = PROJECT_CLICK_SUPPRESS_MS) {
+  projectClickSuppressUntil = Math.max(projectClickSuppressUntil, performance.now() + duration);
+}
+
+function markProjectClickSuppressedUntilPointerUp(pointerId, duration = PROJECT_CLICK_SUPPRESS_MS) {
+  markProjectClickSuppressed(duration);
+  if (Number.isFinite(pointerId)) projectSuppressedClickPointerId = pointerId;
+}
+
+function dropProjectDragCandidate() {
+  const candidate = projectDragCandidate;
+  if (!candidate) return null;
+  projectDragCandidate = null;
+  if (candidate.longPressTimer) {
+    window.clearTimeout(candidate.longPressTimer);
+    candidate.longPressTimer = null;
+  }
+  releaseProjectPointerCapture(candidate.pointerId, candidate.sourceButton);
+  return candidate;
+}
+
+function isPointerInsideProjectViewport(x, y) {
+  if (!projectTabsViewport) return false;
+  const r = projectTabsViewport.getBoundingClientRect();
+  return x >= r.left - PROJECT_DRAG_VIEWPORT_SLOP_X && x <= r.right + PROJECT_DRAG_VIEWPORT_SLOP_X
+    && y >= r.top - PROJECT_DRAG_VIEWPORT_SLOP_Y && y <= r.bottom + PROJECT_DRAG_VIEWPORT_SLOP_Y;
+}
+
+function projectDragDomIsConsistent(drag) {
+  if (!drag || !projectTabsTrack) return false;
+  if (!drag.placeholder.isConnected || !drag.sourceEl.isConnected) return false;
+  if (!projectTabsTrack.contains(drag.placeholder) || !projectTabsTrack.contains(drag.sourceEl)) return false;
+  for (const tab of drag.originalTabs) {
+    if (!tab.isConnected || tab.parentNode !== projectTabsTrack) return false;
+  }
+  const currentTabs = [...projectTabsTrack.querySelectorAll('.project-tab')];
+  if (currentTabs.length !== drag.originalTabs.length) return false;
+  return currentTabs.every((tab) => drag.originalTabs.includes(tab));
+}
+
+function observeProjectDragDom(drag) {
+  if (typeof window.MutationObserver !== 'function' || !projectTabsTrack) return;
+  drag.observer = new window.MutationObserver(() => {
+    if (projectDrag !== drag) return;
+    if (!projectDragDomIsConsistent(drag)) cancelProjectDrag(true, { pointerStillDown: true });
+  });
+  drag.observer.observe(projectTabsTrack, { childList: true });
+}
+
+function cleanupProjectDragDom(drag) {
+  if (!drag) return;
+  try { drag.observer?.disconnect(); } catch {}
+  drag.ghost?.remove();
+  drag.placeholder?.remove();
+  drag.sourceEl?.classList.remove('is-drag-source');
+  projectStrip?.classList.remove('is-dragging', 'is-drag-invalid');
+  document.documentElement.classList.remove('is-project-dragging');
+  releaseProjectPointerCapture(drag.pointerId, drag.sourceButton);
+}
+
+function cancelProjectDrag(announce = true, { pointerStillDown = false } = {}) {
+  if (!projectDrag) return;
+  const drag = projectDrag;
+  projectDrag = null;
+  cleanupProjectDragDom(drag);
+  if (pointerStillDown) markProjectClickSuppressedUntilPointerUp(drag.pointerId, PROJECT_CLICK_SUPPRESS_MS);
+  else {
+    markProjectClickSuppressed(PROJECT_CLICK_SUPPRESS_MS);
+    if (projectSuppressedClickPointerId === drag.pointerId) projectSuppressedClickPointerId = null;
+  }
+  updateProjectStripOverflow();
+  if (announce) {
+    setNotice('已取消顺序调整，顺序未变');
+    announceProjectOrder('已取消顺序调整，顺序未变');
+  }
+}
+
+function placeProjectPlaceholderAt(x) {
+  if (!projectDrag || !projectTabsTrack) return;
+  const { placeholder } = projectDrag;
+  const remaining = projectDragRemainingTabs();
+  const rects = remaining.map((el) => el.getBoundingClientRect());
+  const index = projectDragInsertionIndex(rects, x);
+  if (index >= remaining.length) {
+    if (placeholder.nextElementSibling !== null) projectTabsTrack.appendChild(placeholder);
+  } else if (placeholder.nextElementSibling !== remaining[index]) {
+    projectTabsTrack.insertBefore(placeholder, remaining[index]);
+  }
+}
+
+function projectDragRemainingTabs() {
+  if (!projectTabsTrack) return [];
+  return [...projectTabsTrack.querySelectorAll('.project-tab')]
+    .filter((el) => !el.classList.contains('is-drag-source'));
+}
+
+function updateProjectDragPosition(x, y) {
+  if (!projectDrag) return;
+  const drag = projectDrag;
+  drag.lastX = x;
+  drag.lastY = y;
+  const dx = x - drag.startX;
+  const dy = y - drag.startY;
+  drag.ghost.style.setProperty('--dx', `${dx}px`);
+  drag.ghost.style.setProperty('--dy', `${dy}px`);
+  const inside = isPointerInsideProjectViewport(x, y);
+  if (drag.invalid !== !inside) {
+    drag.invalid = !inside;
+    projectStrip.classList.toggle('is-drag-invalid', drag.invalid);
+  }
+  if (!inside) return;
+  placeProjectPlaceholderAt(x);
+}
+
+function refreshProjectDragPosition() {
+  if (!projectDrag) return;
+  if (!projectDragDomIsConsistent(projectDrag)) {
+    cancelProjectDrag(true, { pointerStillDown: true });
+    return;
+  }
+  updateProjectDragPosition(projectDrag.lastX, projectDrag.lastY);
+}
+
+function projectPlaceholderIndex(placeholder) {
+  if (!projectTabsTrack || !placeholder) return 0;
+  const children = [...projectTabsTrack.children];
+  const placeholderIndex = children.indexOf(placeholder);
+  if (placeholderIndex < 0) return 0;
+  return children.slice(0, placeholderIndex).filter(
+    (el) => el.classList.contains('project-tab') && !el.classList.contains('is-drag-source'),
+  ).length;
+}
+
+function activateProjectDrag(start, x, y) {
+  if (projectDrag) return;
+  if (busy || projectOrderSavePending || !start?.sourceEl?.isConnected || !projectTabsTrack?.contains(start.sourceEl) || !projectStrip) return;
+  const tab = start.sourceEl;
+  const rect = tab.getBoundingClientRect();
+  if (!rect.width) return;
+  const originalTabs = projectDragRemainingTabs();
+  const originalOrder = originalTabs.map((el) => el.dataset.projectRoot).filter(Boolean);
+  const placeholder = makeElement('div', 'project-tab-placeholder');
+  placeholder.setAttribute('aria-hidden', 'true');
+  placeholder.style.width = `${Math.max(1, rect.width)}px`;
+  tab.parentNode.insertBefore(placeholder, tab);
+  const ghost = tab.cloneNode(true);
+  ghost.classList.remove('is-drag-source');
+  ghost.classList.add('drag-ghost');
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.removeAttribute('role');
+  for (const button of ghost.querySelectorAll('button')) {
+    button.tabIndex = -1;
+    button.setAttribute('aria-hidden', 'true');
+  }
+  ghost.style.width = `${rect.width}px`;
+  ghost.style.height = `${rect.height}px`;
+  const stripRect = projectStrip.getBoundingClientRect();
+  ghost.style.left = `${rect.left - stripRect.left}px`;
+  ghost.style.top = `${rect.top - stripRect.top}px`;
+  tab.classList.add('is-drag-source');
+  projectStrip.appendChild(ghost);
+  projectStrip.classList.add('is-dragging');
+  projectStrip.classList.remove('is-drag-invalid');
+  document.documentElement.classList.add('is-project-dragging');
+  const drag = {
+    root: start.root || tab.dataset.projectRoot,
+    pointerId: start.pointerId,
+    pointerType: start.pointerType,
+    sourceEl: tab,
+    sourceButton: start.sourceButton,
+    placeholder,
+    ghost,
+    startX: start.startX,
+    startY: start.startY,
+    lastX: x,
+    lastY: y,
+    originalOrder,
+    originalTabs,
+    originalScroll: start.startScroll,
+    invalid: false,
+    observer: null,
+  };
+  projectDrag = drag;
+  observeProjectDragDom(drag);
+  updateProjectDragPosition(x, y);
+  updateProjectStripOverflow();
+}
+
+async function saveProjectDragOrder(root, nextOrder) {
+  if (projectOrderSavePending || busy) return;
+  projectOrderSavePending = true;
+  updateResetProjectOrderMenuItem();
+  try {
+    const result = await host.transport.saveProjectOrder(nextOrder);
+    if (!Array.isArray(result?.projectOrder)) {
+      throw new Error('服务端未返回有效的项目标签顺序。');
+    }
+    setProjectOrder(result.projectOrder);
+    ensureCurrentProjectTabVisible();
+    const confirmedTabs = visibleProjectTabs({
+      order: projectOrder,
+      recentWorkspaces,
+      currentRoot: snapshot?.root,
+    });
+    const movedKey = projectRootKey(root);
+    const position = confirmedTabs.findIndex((tab) => projectRootKey(tab.root) === movedKey);
+    if (position >= 0) {
+      const label = projectTabLabelText(confirmedTabs[position].root);
+      const message = `已将「${label}」移到第 ${position + 1} 位，共 ${confirmedTabs.length} 个项目`;
+      setNotice(`已将「${label}」移到第 ${position + 1} 位`);
+      announceProjectOrder(message);
+    }
+  } catch (error) {
+    renderProjectTabs();
+    ensureCurrentProjectTabVisible();
+    const detail = error instanceof Error ? error.message : String(error);
+    setNotice(detail ? `保存顺序失败，已恢复原顺序：${detail}` : '保存顺序失败，已恢复原顺序', true);
+    announceProjectOrder('保存顺序失败，已恢复原顺序');
+  } finally {
+    projectOrderSavePending = false;
+    updateResetProjectOrderMenuItem();
+  }
+}
+
+function finishProjectDragAt(x, y) {
+  if (!projectDrag) return;
+  const drag = projectDrag;
+  if (!projectDragDomIsConsistent(drag)) {
+    cancelProjectDrag(true, { pointerStillDown: true });
+    return;
+  }
+  updateProjectDragPosition(x, y);
+  const commit = !drag.invalid && isPointerInsideProjectViewport(x, y);
+  const step = commit ? moveProjectTabToIndex(drag.originalOrder, drag.root, projectPlaceholderIndex(drag.placeholder)) : null;
+  projectDrag = null;
+  cleanupProjectDragDom(drag);
+  markProjectClickSuppressed(PROJECT_CLICK_SUPPRESS_MS);
+  updateProjectStripOverflow();
+  if (!commit) {
+    setNotice('已取消顺序调整，顺序未变');
+    announceProjectOrder('已取消顺序调整，顺序未变');
+    return;
+  }
+  if (!step || !step.changed) return;
+  void saveProjectDragOrder(drag.root, step.order);
+}
+
+function handleProjectTabDragStart(event) {
+  if (event.target instanceof Element && projectTabsTrack?.contains(event.target)) event.preventDefault();
+}
+
+function handleProjectTabContextMenu(event) {
+  if (projectDrag || (projectDragCandidate && projectDragCandidate.pointerType === 'touch')) event.preventDefault();
+}
+
+function handleProjectTabPointerDown(event) {
+  if (event.isPrimary === false) return;
+  if (event.button !== 0) return;
+  if (projectDrag || projectDragCandidate) return;
+  if (busy || projectOrderSavePending) return;
+  const nameButton = event.target instanceof Element ? event.target.closest('.project-tab-name') : null;
+  if (!nameButton || !projectTabsTrack?.contains(nameButton)) return;
+  const tab = nameButton.closest('.project-tab');
+  if (!tab || tab.classList.contains('is-drag-source')) return;
+  const root = nameButton.dataset.projectRoot || tab.dataset.projectRoot;
+  if (!root) return;
+  const pointerType = event.pointerType || 'mouse';
+  if (pointerType !== 'mouse' && pointerType !== 'pen' && pointerType !== 'touch') return;
+  if (projectSuppressedClickPointerId !== null && projectSuppressedClickPointerId !== event.pointerId) {
+    projectSuppressedClickPointerId = null;
+  }
+  const sourceButton = nameButton;
+  const candidate = {
+    pointerId: event.pointerId,
+    pointerType,
+    sourceEl: tab,
+    sourceButton,
+    root,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
+    startScroll: projectTabsViewport?.scrollLeft ?? 0,
+    mode: 'pending',
+    longPressTimer: null,
+  };
+  projectDragCandidate = candidate;
+  try { sourceButton.setPointerCapture(event.pointerId); } catch {}
+  if (pointerType === 'touch') {
+    candidate.longPressTimer = window.setTimeout(() => {
+      if (projectDragCandidate !== candidate || projectDrag) return;
+      candidate.longPressTimer = null;
+      projectDragCandidate = null;
+      activateProjectDrag(candidate, candidate.lastX, candidate.lastY);
+    }, PROJECT_TOUCH_LONG_PRESS_MS);
+  }
+}
+
+function handleProjectTabPointerMove(event) {
+  if (projectDrag) {
+    if (event.pointerId !== projectDrag.pointerId) return;
+    if (event.cancelable) event.preventDefault();
+    if (!projectDragDomIsConsistent(projectDrag)) {
+      cancelProjectDrag(true, { pointerStillDown: true });
+      return;
+    }
+    updateProjectDragPosition(event.clientX, event.clientY);
+    return;
+  }
+  if (!projectDragCandidate || event.pointerId !== projectDragCandidate.pointerId) return;
+  const candidate = projectDragCandidate;
+  candidate.lastX = event.clientX;
+  candidate.lastY = event.clientY;
+  const dx = event.clientX - candidate.startX;
+  const dy = event.clientY - candidate.startY;
+  if (candidate.pointerType === 'touch') {
+    if (candidate.mode === 'pending' && Math.hypot(dx, dy) > PROJECT_DRAG_THRESHOLD_PX) {
+      if (candidate.longPressTimer) {
+        window.clearTimeout(candidate.longPressTimer);
+        candidate.longPressTimer = null;
+      }
+      candidate.mode = Math.abs(dx) >= Math.abs(dy) ? 'swipe' : 'abort';
+    }
+    return;
+  }
+  if (candidate.mode === 'pending' && Math.hypot(dx, dy) > PROJECT_DRAG_THRESHOLD_PX) {
+    projectDragCandidate = null;
+    if (event.cancelable) event.preventDefault();
+    activateProjectDrag(candidate, event.clientX, event.clientY);
+  }
+}
+
+function handleProjectTabPointerUp(event) {
+  if (Number.isFinite(event.pointerId) && projectSuppressedClickPointerId === event.pointerId) {
+    markProjectClickSuppressed(PROJECT_CLICK_SUPPRESS_MS);
+    projectSuppressedClickPointerId = null;
+  }
+  if (projectDrag) {
+    if (event.pointerId !== projectDrag.pointerId) return;
+    finishProjectDragAt(event.clientX, event.clientY);
+    return;
+  }
+  if (!projectDragCandidate || event.pointerId !== projectDragCandidate.pointerId) return;
+  const c = dropProjectDragCandidate();
+  if (c) {
+    if (c.pointerType === 'touch' && (c.mode === 'swipe' || c.mode === 'abort')) {
+      markProjectClickSuppressed(PROJECT_TOUCH_SWIPE_SUPPRESS_MS);
+    }
+  }
+}
+
+function handleProjectTabPointerCancel(event) {
+  if (projectDrag && event.pointerId === projectDrag.pointerId) {
+    cancelProjectDrag(true, { pointerStillDown: false });
+    return;
+  }
+  if (!projectDragCandidate || event.pointerId !== projectDragCandidate.pointerId) return;
+  const c = dropProjectDragCandidate();
+  if (c && c.pointerType === 'touch') markProjectClickSuppressed(PROJECT_TOUCH_SWIPE_SUPPRESS_MS);
+}
+
+function handleProjectTabLostPointerCapture(event) {
+  if (projectDrag && event.pointerId === projectDrag.pointerId) {
+    cancelProjectDrag(true, { pointerStillDown: false });
+    return;
+  }
+  if (!projectDragCandidate || event.pointerId !== projectDragCandidate.pointerId) return;
+  const c = dropProjectDragCandidate();
+  if (c && c.pointerType === 'touch') markProjectClickSuppressed(PROJECT_TOUCH_SWIPE_SUPPRESS_MS);
+}
+
+function handleProjectTouchMove(event) {
+  if (projectDrag && projectDrag.pointerType === 'touch') event.preventDefault();
+}
+
+function handleProjectTabClickCapture(event) {
+  if (performance.now() < projectClickSuppressUntil || projectDrag) {
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    return;
+  }
 }
 
 function closeEntryChooser(restoreFocus = false) {
@@ -3617,6 +4025,10 @@ let recentWorkspaces = [];
 let projectOrder = [];
 let projectOrderSavePending = false;
 let announcerFrame = 0;
+let projectDragCandidate = null;
+let projectDrag = null;
+let projectClickSuppressUntil = 0;
+let projectSuppressedClickPointerId = null;
 let recentWorkspacesRequestId = 0;
 const removingRecentKeys = new Set();
 let browserParentPath = null;
@@ -3867,14 +4279,24 @@ updateResponsiveView();
 directoryActionsToggle?.addEventListener('click', () => toggleDirectoryMenu(directoryActionsToggle));
 openProjectDirectoryButton?.addEventListener('click', () => void openSelectedDirectory());
 resetProjectOrderButton?.addEventListener('click', () => {
-  if (projectOrderSavePending || busy) return;
+  if (projectOrderSavePending || busy || projectDrag || projectDragCandidate) return;
   closeActionDirectoryMenu(true);
   void resetProjectOrderToDefault();
 });
 projectTabsTrack?.addEventListener('keydown', handleProjectTabKeyDown);
+projectTabsTrack?.addEventListener('pointerdown', handleProjectTabPointerDown);
+projectTabsTrack?.addEventListener('dragstart', handleProjectTabDragStart);
+projectTabsTrack?.addEventListener('contextmenu', handleProjectTabContextMenu);
+projectTabsTrack?.addEventListener('click', handleProjectTabClickCapture, { capture: true });
+window.addEventListener('pointermove', handleProjectTabPointerMove, { passive: false });
+window.addEventListener('pointerup', handleProjectTabPointerUp);
+window.addEventListener('pointercancel', handleProjectTabPointerCancel);
+window.addEventListener('lostpointercapture', handleProjectTabLostPointerCapture, true);
+window.addEventListener('touchmove', handleProjectTouchMove, { passive: false });
 stripLeftArrow?.addEventListener('click', () => scrollProjectTabsByOneTab(-1));
 stripRightArrow?.addEventListener('click', () => scrollProjectTabsByOneTab(1));
 projectTabsViewport?.addEventListener('scroll', updateProjectStripOverflow, { passive: true });
+projectTabsViewport?.addEventListener('scroll', refreshProjectDragPosition, { passive: true });
 projectTabsViewport?.addEventListener('wheel', handleProjectTabsViewportWheel, { passive: false });
 window.addEventListener('resize', scheduleProjectStripLayoutRefresh, { passive: true });
 if (typeof window.ResizeObserver === 'function' && projectTabsViewport) {
@@ -4002,6 +4424,15 @@ document.addEventListener('pointerdown', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
+    if (projectDrag) {
+      event.preventDefault();
+      cancelProjectDrag(true, { pointerStillDown: true });
+      return;
+    } else if (projectDragCandidate) {
+      event.preventDefault();
+      dropProjectDragCandidate();
+      return;
+    }
     if (!skillDetail.hidden) {
       event.preventDefault();
       closeSkillDetail();

@@ -118,8 +118,9 @@ test('B stamp CSS: hard-edged tabs, current solid accent, hover lift, focus ring
   const motion = stylesSource.slice(stylesSource.indexOf('@media (prefers-reduced-motion: reduce)'));
   assert.match(motion, /\.project-tab, \.project-tab-name, \.project-tab-remove \{ transition: none; \}/);
   assert.match(motion, /\.project-tabs-viewport \{ scroll-behavior: auto; \}/);
-  // 没有拖拽浮层或拖拽源样式；06 只为占位预留窄栏上限，08 再补拖拽本体。
-  assert.doesNotMatch(stylesSource, /drag-ghost|is-drag-source/);
+  // 06 只为占位预留窄栏上限；08 补上拖动占位、浮起克隆与源位隐藏。
+  assert.match(stylesSource, /\.project-tab\.is-drag-source \{ display: none !important; \}/);
+  assert.match(stylesSource, /\.drag-ghost \{/);
 });
 
 test('ticket 05: renderProjectTabs emits a sibling native × only for history tabs, in name → × → next name Tab order, disabled only while pending', () => {
@@ -474,4 +475,214 @@ test('resetProjectOrderToDefault shares the pending-save discipline with reorder
   assert.match(closeBody, /if \(restoreFocus\) \(directoryMenuTrigger \|\| directoryActionsToggle\)\.focus\(\);/);
   assert.match(clientSource, /else if \(!directoryMenu\.hidden\) \{\s*event\.preventDefault\(\);\s*closeActionDirectoryMenu\(true\);/);
   assert.match(clientSource, /!directoryMenu\.hidden\s*&& !directoryMenu\.contains\(target\)\s*&& !directoryActionsToggle\?\.contains\(target\)/);
+});
+
+test('ticket 08: pointer drag constants, model helpers and event wiring cover mouse/pen threshold and touch long press', () => {
+  assert.match(clientSource, /import \{ moveProjectTabToIndex, projectDragInsertionIndex \} from '\.\/project-tabs\.mjs';/);
+  assert.match(clientSource, /const PROJECT_DRAG_THRESHOLD_PX = 6;/);
+  assert.match(clientSource, /const PROJECT_TOUCH_LONG_PRESS_MS = 450;/);
+  assert.match(clientSource, /const PROJECT_CLICK_SUPPRESS_MS = 350;/);
+  assert.match(clientSource, /const PROJECT_TOUCH_SWIPE_SUPPRESS_MS = 500;/);
+  assert.match(clientSource, /const PROJECT_DRAG_VIEWPORT_SLOP_X = 2;/);
+  assert.match(clientSource, /const PROJECT_DRAG_VIEWPORT_SLOP_Y = 8;/);
+  assert.match(clientSource, /let projectDragCandidate = null;/);
+  assert.match(clientSource, /let projectDrag = null;/);
+  assert.match(clientSource, /projectTabsTrack\?\.addEventListener\('pointerdown', handleProjectTabPointerDown\);/);
+  assert.match(clientSource, /projectTabsTrack\?\.addEventListener\('dragstart', handleProjectTabDragStart\);/);
+  assert.match(clientSource, /projectTabsTrack\?\.addEventListener\('contextmenu', handleProjectTabContextMenu\);/);
+  assert.match(clientSource, /projectTabsTrack\?\.addEventListener\('click', handleProjectTabClickCapture, \{ capture: true \}\);/);
+  assert.match(clientSource, /window\.addEventListener\('pointermove', handleProjectTabPointerMove, \{ passive: false \}\);/);
+  assert.match(clientSource, /window\.addEventListener\('pointerup', handleProjectTabPointerUp\);/);
+  assert.match(clientSource, /window\.addEventListener\('pointercancel', handleProjectTabPointerCancel\);/);
+  assert.match(clientSource, /window\.addEventListener\('lostpointercapture', handleProjectTabLostPointerCapture, true\);/);
+  assert.match(clientSource, /window\.addEventListener\('touchmove', handleProjectTouchMove, \{ passive: false \}\);/);
+  assert.match(clientSource, /projectTabsViewport\?\.addEventListener\('scroll', refreshProjectDragPosition, \{ passive: true \}\);/);
+
+  const downBody = functionBody(clientSource, 'handleProjectTabPointerDown');
+  assert.match(downBody, /if \(event\.isPrimary === false\) return;/);
+  assert.match(downBody, /if \(event\.button !== 0\) return;/);
+  assert.match(downBody, /if \(projectDrag \|\| projectDragCandidate\) return;/);
+  assert.match(downBody, /if \(busy \|\| projectOrderSavePending\) return;/);
+  assert.match(downBody, /const nameButton = event\.target instanceof Element \? event\.target\.closest\('\.project-tab-name'\) : null;/);
+  assert.match(downBody, /if \(!nameButton \|\| !projectTabsTrack\?\.contains\(nameButton\)\) return;/);
+  assert.match(downBody, /sourceButton\.setPointerCapture\(event\.pointerId\)/);
+  assert.match(downBody, /projectDragCandidate = candidate;/);
+  assert.match(downBody, /if \(pointerType === 'touch'\) \{[\s\S]*?window\.setTimeout\([\s\S]*?activateProjectDrag\(candidate, candidate\.lastX, candidate\.lastY\);[\s\S]*?\}, PROJECT_TOUCH_LONG_PRESS_MS\);/);
+  assert.doesNotMatch(downBody, /preventDefault|vibrate|navigator\./);
+
+  const moveBody = functionBody(clientSource, 'handleProjectTabPointerMove');
+  assert.match(moveBody, /Math\.hypot\(dx, dy\) > PROJECT_DRAG_THRESHOLD_PX/);
+  assert.match(moveBody, /Math\.abs\(dx\) >= Math\.abs\(dy\) \? 'swipe' : 'abort'/);
+  assert.match(moveBody, /if \((?:candidate|c)\.mode === 'pending'/);
+  assert.doesNotMatch(moveBody, /vibrate|scrollLeft\s*=|autoScroll|setInterval/);
+  const touchMoveBody = functionBody(clientSource, 'handleProjectTouchMove');
+  assert.match(touchMoveBody, /if \(projectDrag && projectDrag\.pointerType === 'touch'\) event\.preventDefault\(\);/);
+  assert.doesNotMatch(touchMoveBody, /projectDragCandidate.*preventDefault/, 'touch movement before long-press activation stays native so horizontal swipe scrolls');
+});
+
+test('ticket 08: drag activation lifts a hidden source into a same-width placeholder and an aria-hidden floating clone', () => {
+  const body = functionBody(clientSource, 'activateProjectDrag');
+  assert.match(body, /if \(projectDrag\) return;/);
+  assert.match(body, /const originalTabs = projectDragRemainingTabs\(\);\s*const originalOrder = originalTabs\.map\(\(el\) => el\.dataset\.projectRoot\)\.filter\(Boolean\);/);
+  assert.match(body, /const placeholder = makeElement\('div', 'project-tab-placeholder'\);/);
+  assert.match(body, /placeholder\.style\.width = `\$\{Math\.max\(1, rect\.width\)\}px`;/);
+  assert.match(body, /tab\.parentNode\.insertBefore\(placeholder, tab\);/);
+  assert.match(body, /const ghost = tab\.cloneNode\(true\);/);
+  assert.match(body, /ghost\.classList\.add\('drag-ghost'\);/);
+  assert.match(body, /ghost\.setAttribute\('aria-hidden', 'true'\);/);
+  assert.match(body, /ghost\.removeAttribute\('role'\);/);
+  assert.match(body, /ghost\.style\.width = `\$\{rect\.width\}px`;/);
+  assert.match(body, /ghost\.style\.height = `\$\{rect\.height\}px`;/);
+  assert.match(body, /ghost\.style\.left = `\$\{rect\.left - stripRect\.left\}px`;/);
+  assert.match(body, /ghost\.style\.top = `\$\{rect\.top - stripRect\.top\}px`;/);
+  assert.match(body, /tab\.classList\.add\('is-drag-source'\);/);
+  assert.match(body, /projectStrip\.appendChild\(ghost\);/);
+  assert.match(body, /projectStrip\.classList\.add\('is-dragging'\);/);
+  assert.match(body, /document\.documentElement\.classList\.add\('is-project-dragging'\);/);
+  assert.match(body, /observeProjectDragDom\(drag\);/);
+  assert.doesNotMatch(body, /setInterval|autoScroll|scrollBy|scrollLeft\s*=|vibrate/);
+
+  const updateBody = functionBody(clientSource, 'updateProjectDragPosition');
+  assert.match(updateBody, /drag\.ghost\.style\.setProperty\('--dx', `\$\{dx\}px`\);/);
+  assert.match(updateBody, /drag\.ghost\.style\.setProperty\('--dy', `\$\{dy\}px`\);/);
+  assert.match(updateBody, /const inside = isPointerInsideProjectViewport\(x, y\);/);
+  assert.match(updateBody, /projectStrip\.classList\.toggle\('is-drag-invalid', drag\.invalid\);/);
+  assert.match(updateBody, /if \(!inside\) return;\s*placeProjectPlaceholderAt\(x\);/);
+
+  const insideBody = functionBody(clientSource, 'isPointerInsideProjectViewport');
+  assert.match(insideBody, /projectTabsViewport\.getBoundingClientRect\(\)/);
+  assert.match(insideBody, /x >= r\.left - PROJECT_DRAG_VIEWPORT_SLOP_X && x <= r\.right \+ PROJECT_DRAG_VIEWPORT_SLOP_X/);
+  assert.match(insideBody, /y >= r\.top - PROJECT_DRAG_VIEWPORT_SLOP_Y && y <= r\.bottom \+ PROJECT_DRAG_VIEWPORT_SLOP_Y/);
+
+  const placeBody = functionBody(clientSource, 'placeProjectPlaceholderAt');
+  assert.match(placeBody, /const remaining = projectDragRemainingTabs\(\);/);
+  assert.match(placeBody, /projectDragInsertionIndex\(rects, x\)/);
+  assert.match(placeBody, /projectTabsTrack\.insertBefore\(placeholder, remaining\[index\]\)/);
+  assert.match(placeBody, /projectTabsTrack\.appendChild\(placeholder\)/);
+});
+
+test('ticket 08: drag keeps live geometry, wheel scrolling and external DOM safety without auto-scroll', () => {
+  const wheelBody = functionBody(clientSource, 'handleProjectTabsViewportWheel');
+  assert.match(wheelBody, /refreshProjectDragPosition\(\);/);
+  const refreshBody = functionBody(clientSource, 'refreshProjectDragPosition');
+  assert.match(refreshBody, /if \(!projectDrag\) return;/);
+  assert.match(refreshBody, /if \(!projectDragDomIsConsistent\(projectDrag\)\) \{\s*cancelProjectDrag\(true, \{ pointerStillDown: true \}\);\s*return;\s*\}/);
+  assert.match(refreshBody, /updateProjectDragPosition\(projectDrag\.lastX, projectDrag\.lastY\);/);
+  const scheduleBody = functionBody(clientSource, 'scheduleProjectStripLayoutRefresh');
+  assert.match(scheduleBody, /if \(projectDrag\) refreshProjectDragPosition\(\);\s*else ensureCurrentProjectTabVisible\(\);/);
+  const consistentBody = functionBody(clientSource, 'projectDragDomIsConsistent');
+  assert.match(consistentBody, /!drag\.placeholder\.isConnected \|\| !drag\.sourceEl\.isConnected/);
+  assert.match(consistentBody, /for \(const tab of drag\.originalTabs\)/);
+  assert.match(consistentBody, /currentTabs\.length !== drag\.originalTabs\.length/);
+  const observerBody = functionBody(clientSource, 'observeProjectDragDom');
+  assert.match(observerBody, /new window\.MutationObserver\(/);
+  assert.match(observerBody, /if \(projectDrag !== drag\) return;/);
+  assert.match(observerBody, /if \(!projectDragDomIsConsistent\(drag\)\) cancelProjectDrag\(true, \{ pointerStillDown: true \}\);/);
+  assert.match(observerBody, /observe\(projectTabsTrack, \{ childList: true \}\)/);
+  assert.doesNotMatch(observerBody, /saveProjectOrder|scrollLeft|scrollBy/);
+});
+
+test('ticket 08: finish/cancel paths restore DOM, suppress the trailing click, and only valid changed drops save', () => {
+  const finishBody = functionBody(clientSource, 'finishProjectDragAt');
+  assert.match(finishBody, /if \(!projectDragDomIsConsistent\(drag\)\) \{\s*cancelProjectDrag\(true, \{ pointerStillDown: true \}\);\s*return;\s*\}/);
+  assert.match(finishBody, /updateProjectDragPosition\(x, y\);/);
+  assert.match(finishBody, /const commit = !drag\.invalid && isPointerInsideProjectViewport\(x, y\);/);
+  assert.match(finishBody, /const step = commit \? moveProjectTabToIndex\(drag\.originalOrder, drag\.root, projectPlaceholderIndex\(drag\.placeholder\)\) : null;/);
+  assert.match(finishBody, /cleanupProjectDragDom\(drag\);/);
+  assert.match(finishBody, /markProjectClickSuppressed\(PROJECT_CLICK_SUPPRESS_MS\);/);
+  assert.match(finishBody, /if \(!commit\) \{[\s\S]*?setNotice\('已取消顺序调整，顺序未变'\);\s*announceProjectOrder\('已取消顺序调整，顺序未变'\);\s*return;\s*\}/);
+  assert.match(finishBody, /if \(!step \|\| !step\.changed\) return;/);
+  assert.match(finishBody, /void saveProjectDragOrder\(drag\.root, step\.order\);/);
+  assert.match(finishBody, /projectDrag = null;/);
+  assert.ok(finishBody.indexOf('cleanupProjectDragDom(drag);') < finishBody.indexOf('void saveProjectDragOrder'), 'DOM cleanup precedes the save request');
+  assert.doesNotMatch(finishBody, /selectRoot|switchWorkspaceRoot|syncUrlRoot|setRecentWorkspaces|renderSnapshot|refresh\(/);
+
+  const indexBody = functionBody(clientSource, 'projectPlaceholderIndex');
+  assert.match(indexBody, /\[\.\.\.projectTabsTrack\.children\]/);
+  assert.match(indexBody, /children\.indexOf\(placeholder\)/);
+  assert.match(indexBody, /el\.classList\.contains\('project-tab'\) && !el\.classList\.contains\('is-drag-source'\)/);
+
+  const cancelBody = functionBody(clientSource, 'cancelProjectDrag');
+  assert.match(cancelBody, /const drag = projectDrag;\s*projectDrag = null;\s*cleanupProjectDragDom\(drag\);/);
+  assert.match(cancelBody, /markProjectClickSuppressedUntilPointerUp/);
+  assert.match(cancelBody, /if \(announce\) \{[\s\S]*?setNotice\('已取消顺序调整，顺序未变'\);\s*announceProjectOrder\('已取消顺序调整，顺序未变'\);/);
+  assert.doesNotMatch(cancelBody, /saveProjectOrder|setProjectOrder|renderProjectTabs/);
+
+  const cleanupBody = functionBody(clientSource, 'cleanupProjectDragDom');
+  assert.match(cleanupBody, /drag\.ghost\?\.remove\(\);/);
+  assert.match(cleanupBody, /drag\.placeholder\?\.remove\(\);/);
+  assert.match(cleanupBody, /drag\.sourceEl\?\.classList\.remove\('is-drag-source'\);/);
+  assert.match(cleanupBody, /projectStrip\?\.classList\.remove\('is-dragging', 'is-drag-invalid'\);/);
+  assert.match(cleanupBody, /document\.documentElement\.classList\.remove\('is-project-dragging'\);/);
+  assert.match(cleanupBody, /drag\.observer\?\.disconnect\(\);/);
+  assert.match(cleanupBody, /releaseProjectPointerCapture\(drag\.pointerId, drag\.sourceButton\);/);
+
+  const pointerCancelBody = functionBody(clientSource, 'handleProjectTabPointerCancel');
+  assert.match(pointerCancelBody, /cancelProjectDrag\(true, \{ pointerStillDown: false \}\);/);
+  const lostBody = functionBody(clientSource, 'handleProjectTabLostPointerCapture');
+  assert.match(lostBody, /cancelProjectDrag\(true, \{ pointerStillDown: false \}\);/);
+  const dropBody = functionBody(clientSource, 'dropProjectDragCandidate');
+  assert.match(dropBody, /window\.clearTimeout\(candidate\.longPressTimer\);/);
+  assert.match(dropBody, /releaseProjectPointerCapture\(candidate\.pointerId, candidate\.sourceButton\);/);
+  assert.match(dropBody, /projectDragCandidate = null;/);
+  const upBody = functionBody(clientSource, 'handleProjectTabPointerUp');
+  assert.match(upBody, /finishProjectDragAt\(event\.clientX, event\.clientY\);/);
+  assert.match(upBody, /if \(c\.pointerType === 'touch' && \(c\.mode === 'swipe' \|\| c\.mode === 'abort'\)\) \{\s*markProjectClickSuppressed\(PROJECT_TOUCH_SWIPE_SUPPRESS_MS\);\s*\}/);
+
+  const clickBody = functionBody(clientSource, 'handleProjectTabClickCapture');
+  assert.match(clickBody, /if \(performance\.now\(\) < projectClickSuppressUntil \|\| projectDrag\) \{/);
+  assert.match(clickBody, /event\.preventDefault\(\);\s*event\.stopPropagation\(\);\s*event\.stopImmediatePropagation\(\);\s*return;/);
+
+  const renderBody = functionBody(clientSource, 'renderProjectTabs');
+  assert.match(renderBody, /if \(projectDrag\) cancelProjectDrag\(true, \{ pointerStillDown: true \}\);\s*if \(projectDragCandidate\) dropProjectDragCandidate\(\);/);
+});
+
+test('ticket 08: drag save uses only the existing complete save contract, is save-first, rolls back failures, and announces results', () => {
+  const body = functionBody(clientSource, 'saveProjectDragOrder');
+  assert.match(body, /if \(projectOrderSavePending \|\| busy\) return;/);
+  assert.match(body, /projectOrderSavePending = true;/);
+  assert.match(body, /const result = await host\.transport\.saveProjectOrder\(nextOrder\);/);
+  assert.equal((body.match(/host\.transport\.saveProjectOrder/g) || []).length, 1);
+  assert.match(body, /if \(!Array\.isArray\(result\?\.projectOrder\)\) \{/);
+  assert.ok(body.indexOf('await host.transport.saveProjectOrder(nextOrder)') < body.indexOf('setProjectOrder(result.projectOrder)'), 'only the server response confirms the new order');
+  assert.match(body, /setProjectOrder\(result\.projectOrder\);/);
+  assert.match(body, /ensureCurrentProjectTabVisible\(\);/);
+  assert.match(body, /const message = `已将「\$\{label\}」移到第 \$\{position \+ 1\} 位，共 \$\{confirmedTabs\.length\} 个项目`;/);
+  assert.match(body, /announceProjectOrder\(message\);/);
+  const catchPart = body.slice(body.indexOf('} catch (error) {'), body.indexOf('} finally {'));
+  assert.match(catchPart, /renderProjectTabs\(\);/);
+  assert.match(catchPart, /ensureCurrentProjectTabVisible\(\);/);
+  assert.match(catchPart, /setNotice\(detail \? `保存顺序失败，已恢复原顺序：\$\{detail\}` : '保存顺序失败，已恢复原顺序', true\);/);
+  assert.match(catchPart, /announceProjectOrder\('保存顺序失败，已恢复原顺序'\);/);
+  assert.doesNotMatch(catchPart, /setProjectOrder\(/);
+  assert.match(body.slice(body.indexOf('} finally {')), /projectOrderSavePending = false;\s*updateResetProjectOrderMenuItem\(\);/);
+  for (const forbidden of ['selectRoot', 'switchWorkspaceRoot', 'syncUrlRoot', 'setRecentWorkspaces', 'renderSnapshot', 'transport.refresh', 'removeRecentWorkspace']) {
+    assert.equal(body.includes(forbidden), false, `drag save must not call ${forbidden}`);
+  }
+  assert.match(clientSource, /if \(projectDrag \|\| projectDragCandidate\) return;\s*const tabs = visibleProjectTabs/);
+  assert.match(clientSource, /if \(projectOrderSavePending \|\| busy \|\| projectDrag \|\| projectDragCandidate\) return;/);
+});
+
+test('ticket 08: Escape cancels an active drag/candidate before other overlays; drag blocks keyboard reorder; CSS covers B visuals, themes, forced colors and reduced motion', () => {
+  const esc = clientSource.slice(clientSource.indexOf("document.addEventListener('keydown'"), clientSource.indexOf("document.addEventListener('keydown'") + 900);
+  assert.match(esc, /if \(event\.key === 'Escape'\) \{[\s\S]*?if \(projectDrag\) \{[\s\S]*?cancelProjectDrag\(true, \{ pointerStillDown: true \}\);[\s\S]*?return;[\s\S]*?\} else if \(projectDragCandidate\) \{[\s\S]*?dropProjectDragCandidate\(\);[\s\S]*?return;[\s\S]*?\}/);
+  assert.ok(esc.indexOf('projectDrag') < esc.indexOf('!skillDetail.hidden'), 'Escape cancels a drag before closing overlays');
+
+  assert.match(stylesSource, /\.project-tab-name \{[\s\S]*?touch-action: pan-x;[\s\S]*?\}/);
+  assert.match(stylesSource, /\.project-tab\.is-drag-source \{ display: none !important; \}/);
+  assert.match(stylesSource, /\.project-tab-placeholder \{[^}]*flex: 0 0 auto;[^}]*max-width: var\(--tab-max-wide\);[^}]*height: var\(--tab-height\);[^}]*border: 2px dashed var\(--accent-line\);[^}]*border-radius: var\(--radius-sm\);[^}]*background: transparent;[^}]*\}/s);
+  assert.match(stylesSource, /\.drag-ghost \{[^}]*position: absolute;[^}]*z-index: 60;[^}]*pointer-events: none;[^}]*will-change: transform;[^}]*\}/s);
+  assert.match(stylesSource, /\.project-strip \.drag-ghost\.project-tab \{[^}]*transform: translate\(var\(--dx, 0px\), var\(--dy, 0px\)\) translate\(-3px, -5px\) !important;[^}]*box-shadow: 6px 7px 0 var\(--shadow\) !important;[^}]*\}/s);
+  assert.match(stylesSource, /\.drag-ghost \.project-tab-remove \{ pointer-events: none; \}/);
+  assert.match(stylesSource, /\.project-strip\.is-dragging,[\s\S]{0,120}?cursor: grabbing !important;/);
+  assert.match(stylesSource, /\.project-strip\.is-drag-invalid \.drag-ghost \{ opacity: \.55; \}/);
+  assert.match(stylesSource, /\.project-strip\.is-drag-invalid \.project-tab-placeholder \{[^}]*border-color: var\(--danger\);[^}]*background: var\(--danger-bg\);[^}]*\}/s);
+  const motion = stylesSource.slice(stylesSource.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(motion, /\.drag-ghost \{ transition: none; \}/);
+  const forced = stylesSource.slice(stylesSource.indexOf('@media (forced-colors: active)'));
+  assert.match(forced, /\.project-tab-placeholder \{[^}]*border-color: Highlight;[^}]*background: transparent;[^}]*\}/s);
+  assert.match(forced, /\.drag-ghost \{ box-shadow: none !important; \}/);
+  assert.match(forced, /\.project-strip\.is-drag-invalid \.drag-ghost \{ opacity: \.55; \}/);
+  assert.match(forced, /\.project-strip\.is-drag-invalid \.project-tab-placeholder \{[^}]*border-color: GrayText;[^}]*\}/s);
+  assert.match(forced, /\.project-strip \.drag-ghost\.project-tab \{[^}]*outline: 2px solid Highlight;[^}]*\}/s);
 });
