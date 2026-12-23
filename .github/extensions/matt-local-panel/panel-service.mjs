@@ -600,6 +600,7 @@ export async function createPanelService({
   openFile = openMarkdownInVSCode,
   writeClipboard = writeSystemClipboard,
   dataDirectory,
+  codexInstallDirectory,
   env = process.env,
   promptConfigDirectory,
   promptDefaultsDirectory,
@@ -634,7 +635,17 @@ export async function createPanelService({
   const resolvedDataDirectory = resolvePanelDataDirectory({
     dataDirectory,
     env,
+    requireExplicit: Boolean(codexInstallDirectory),
   });
+
+  if (codexInstallDirectory) {
+    const cache = await fs.realpath(codexInstallDirectory);
+    if (isWithin(cache, resolvedDataDirectory)) throw new Error('Codex 面板数据目录必须位于安装目录之外。');
+    await fs.mkdir(resolvedDataDirectory, { recursive: true });
+    const actualDirectory = await fs.realpath(resolvedDataDirectory);
+    if (isWithin(cache, actualDirectory)) throw new Error('Codex 面板数据目录不能指向安装目录。');
+    await fs.access(actualDirectory, fsConstants.R_OK | fsConstants.W_OK);
+  }
 
   if (promptConfigDirectory !== undefined) assertNonEmptyDirectory(promptConfigDirectory, 'promptConfigDirectory');
   if (promptDefaultsDirectory !== undefined) assertNonEmptyDirectory(promptDefaultsDirectory, 'promptDefaultsDirectory');

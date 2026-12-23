@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline';
 import { readFileSync, realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
 import { createIssueTools } from './tools.mjs';
@@ -253,6 +253,7 @@ export function createMcpSession({
         ...(codexPlugin ? {} : { sessionWorkingDirectory: root }),
         pluginUi,
         ...(dataDirectory !== undefined ? { dataDirectory } : {}),
+        ...(codexPlugin ? { codexInstallDirectory: path.dirname(path.dirname(fileURLToPath(import.meta.url))) } : {}),
         env,
         ...panelServiceOptions,
       }).then((service) => {

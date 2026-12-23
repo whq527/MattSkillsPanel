@@ -1126,16 +1126,17 @@ test('MCP write tools write strictly to configured dataDirectory or MATT_PANEL_D
   const wsA = await createScratchWorkspace(t, 'persist-a');
   const wsB = await createScratchWorkspace(t, 'persist-b');
   const installDir = await createTempDir(t, 'matt-ro-install-');
-  const configuredDataDir = path.join(await createTempDir(t, 'matt-cfg-data-'), 'plugin-data');
-  const envOverrideDir = path.join(await createTempDir(t, 'matt-env-data-'), 'shared-data');
+  const configuredDataDir = path.join(await createTempDir(t, 'matt-cfg-data-'), 'plugin data');
+  const envOverrideDir = path.join(await createTempDir(t, 'matt-env-data-'), 'shared data');
 
   const defaultsJson = await readFile(path.join(extensionDirectory, PROMPT_DEFAULTS_FILENAME), 'utf8');
   await writeFile(path.join(installDir, PROMPT_DEFAULTS_FILENAME), defaultsJson, 'utf8');
 
   const runWriteSequence = async ({ dataDirectory, env, customLine }) => {
     const session = createMcpSession({
-      root: wsA,
+      root: installDir,
       dataDirectory,
+      codexPlugin: true,
       enableUi: true,
       env,
       panelServiceOptions: { promptDefaultsDirectory: installDir },
@@ -1143,8 +1144,8 @@ test('MCP write tools write strictly to configured dataDirectory or MATT_PANEL_D
     t.after(() => session.dispose());
 
     let id = 1;
-    const call = async (name, args = {}) => {
-      const response = await session.dispatchMessage({
+    const call = async (name, args = {}, peer = session) => {
+      const response = await peer.dispatchMessage({
         jsonrpc: '2.0',
         id: id++,
         method: 'tools/call',
@@ -1156,11 +1157,29 @@ test('MCP write tools write strictly to configured dataDirectory or MATT_PANEL_D
 
     await call('panel_select_root', { instanceId: 'v1', root: wsA });
     await call('panel_select_root', { instanceId: 'v1', root: wsB });
-    await call('panel_remove_recent_workspace', { instanceId: 'v1', root: wsA });
+    const order = await call('panel_save_project_order', { instanceId: 'v1', projectOrder: [wsA, wsB] });
+    const switched = await call('panel_select_root', { instanceId: 'v1', root: wsA });
+    assert.deepEqual(switched.projectOrder, order.projectOrder);
     const tpl = await call('panel_get_prompt_templates');
     const target = tpl.items.find((item) => item.id === 'setupRun');
     await call('panel_save_prompt_template', { id: target.id, text: `${target.text}\n${customLine}` });
     await call('panel_save_ui_preferences', { theme: 'dark', baseFontSize: 16 });
+    const restoredData = env[DATA_DIRECTORY_ENV_VAR] ?? dataDirectory;
+    const otherHost = createMcpSession({ root: wsA, dataDirectory: restoredData, enableUi: true, env: {} });
+    t.after(() => otherHost.dispose());
+    const reloaded = createMcpSession({ codexPlugin: true, dataDirectory, enableUi: true, env });
+    t.after(() => reloaded.dispose());
+    for (const peer of [otherHost, reloaded]) {
+      const view = await call('panel_get_session', { instanceId: 'reopened' }, peer);
+      assert.equal(view.root.toLowerCase(), wsA.toLowerCase());
+      assert.deepEqual(view.projectOrder, order.projectOrder);
+      assert.deepEqual(view.recentWorkspaces, switched.recentWorkspaces);
+      const prefs = await call('panel_get_ui_preferences', {}, peer);
+      assert.equal(prefs.theme, 'dark');
+      assert.equal(prefs.baseFontSize, 16);
+      const templates = await call('panel_get_prompt_templates', {}, peer);
+      assert.ok(templates.items.find((item) => item.id === target.id).text.includes(customLine));
+    }
     return { tplFilePath: tpl.filePath };
   };
 
@@ -1172,7 +1191,7 @@ test('MCP write tools write strictly to configured dataDirectory or MATT_PANEL_D
   });
   assert.equal(resCfg.tplFilePath, path.resolve(configuredDataDir, PROMPT_CONFIGURATION_FILENAME));
 
-  for (const filename of [PROMPT_CONFIGURATION_FILENAME, RECENT_WORKSPACES_FILENAME, UI_PREFERENCES_FILENAME]) {
+  for (const filename of [PROMPT_CONFIGURATION_FILENAME, RECENT_WORKSPACES_FILENAME, UI_PREFERENCES_FILENAME, PROJECT_ORDER_FILENAME]) {
     assert.equal(await fileExists(path.join(configuredDataDir, filename)), true, `expected ${filename} in dataDirectory`);
     assert.equal(await fileExists(path.join(wsA, filename)), false, `must not write ${filename} to wsA`);
     assert.equal(await fileExists(path.join(wsB, filename)), false, `must not write ${filename} to wsB`);
@@ -1187,7 +1206,7 @@ test('MCP write tools write strictly to configured dataDirectory or MATT_PANEL_D
   });
   assert.equal(resEnv.tplFilePath, path.resolve(envOverrideDir, PROMPT_CONFIGURATION_FILENAME));
 
-  for (const filename of [PROMPT_CONFIGURATION_FILENAME, RECENT_WORKSPACES_FILENAME, UI_PREFERENCES_FILENAME]) {
+  for (const filename of [PROMPT_CONFIGURATION_FILENAME, RECENT_WORKSPACES_FILENAME, UI_PREFERENCES_FILENAME, PROJECT_ORDER_FILENAME]) {
     assert.equal(await fileExists(path.join(envOverrideDir, filename)), true, `expected ${filename} in envOverrideDir`);
     assert.equal(await fileExists(path.join(wsA, filename)), false, `must not write ${filename} to wsA`);
     assert.equal(await fileExists(path.join(wsB, filename)), false, `must not write ${filename} to wsB`);
@@ -1200,6 +1219,19 @@ test('MCP write tools write strictly to configured dataDirectory or MATT_PANEL_D
   assert.match(cfgTemplates.overrides.setupRun, /写入插件数据目录/);
   assert.doesNotMatch(cfgTemplates.overrides.setupRun, /写入环境变量覆盖目录/);
   assert.match(envTemplates.overrides.setupRun, /写入环境变量覆盖目录/);
+});
+
+test('Codex missing data directory fails the panel lazily while explicit-root ticket tools keep working', async (t) => {
+  const root = await createScratchWorkspace(t, 'codex-no-data');
+  const session = createMcpSession({ codexPlugin: true, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  const call = async (name, args) => (await session.dispatchMessage({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+  })).result;
+  const panel = await call('panel_get_session', { instanceId: 'data-error' });
+  assert.equal(panel.isError, true);
+  assert.match(panel.structuredContent.error, /MATT_PANEL_DATA_DIR.*--data-dir/);
+  assert.equal((await call('issue_list', { root })).isError, false);
 });
 
 test('app-only clipboard, file URI resolution, and UI preferences tools enforce contracts and persist across restarts', async (t) => {
