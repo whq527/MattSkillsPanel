@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { parse as parseToml } from 'smol-toml';
 import { checkGlobalMcpConflict, syncCodexPlugin } from './sync-codex-plugin.mjs';
 import { buildCodexPlugin } from './build-codex-plugin.mjs';
 
@@ -102,6 +103,55 @@ test('same marketplace registration in another TOML style is preserved; wrong so
     await fs.writeFile(configFile, `[marketplaces.'mine']\nsource_type = "local"\nsource = ${JSON.stringify(path.join(root, 'wrong'))}\n`);
     await assert.rejects(syncCodexPlugin({ userProfileDir: profile, configFile, marketplaceFile: path.join(root, 'market.json'), build: async () => { throw new Error('build must not start'); } }), /different source/);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('sync preserves additions made during the build and extends an inline marketplace table', async (t) => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'matt concurrent profile '));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const configFile = path.join(profile, 'config.toml');
+  const marketplaceFile = path.join(profile, 'marketplace.json');
+  const inline = 'marketplaces = { other = { source_type = "local", source = "elsewhere" } }\n';
+  const other = { name: 'other-plugin', source: { source: 'local', path: './other' } };
+  await fs.writeFile(configFile, inline);
+  await fs.writeFile(marketplaceFile, '{"name":"mine","plugins":[]}');
+  const synced = await syncCodexPlugin({
+    userProfileDir: profile, configFile, marketplaceFile, outDir: path.join(profile, 'build'),
+    build: async (options) => {
+      const built = await buildCodexPlugin(options);
+      await fs.appendFile(configFile, '# Added during build\n[ui]\ncolor = "blue"\n');
+      await fs.writeFile(marketplaceFile, JSON.stringify({ name: 'mine', plugins: [other] }));
+      return built;
+    },
+  });
+  assert.equal(synced.registered, true);
+  const contents = await fs.readFile(configFile, 'utf8');
+  const parsed = parseToml(contents);
+  assert.equal(parsed.marketplaces.other.source, 'elsewhere');
+  assert.equal(parsed.marketplaces.mine.source, profile);
+  assert.ok(contents.endsWith('# Added during build\n[ui]\ncolor = "blue"\n'));
+  const market = JSON.parse(await fs.readFile(marketplaceFile, 'utf8'));
+  assert.deepEqual(market.plugins[0], other);
+  assert.equal(market.plugins[1].name, 'matt-panel');
+});
+
+test('a matt registration activated during build prevents publication', async (t) => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'matt late conflict profile '));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const configFile = path.join(profile, 'config.toml');
+  const marketplaceFile = path.join(profile, 'marketplace.json');
+  const targetDir = path.join(profile, 'personal source');
+  const conflict = '[mcp_servers.matt]\ncommand = "node"\n';
+  await assert.rejects(syncCodexPlugin({
+    userProfileDir: profile, configFile, marketplaceFile, targetDir, outDir: path.join(profile, 'build'),
+    build: async (options) => {
+      const built = await buildCodexPlugin(options);
+      await fs.writeFile(configFile, conflict);
+      return built;
+    },
+  }), /disable it and retry/);
+  assert.equal(await fs.readFile(configFile, 'utf8'), conflict);
+  await assert.rejects(fs.stat(targetDir), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(marketplaceFile), { code: 'ENOENT' });
 });
 
 test('global matt conflict stops before build and writes', async () => {
