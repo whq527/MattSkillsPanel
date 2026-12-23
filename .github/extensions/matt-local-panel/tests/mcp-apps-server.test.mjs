@@ -10,6 +10,7 @@ import { createPanelServer } from '../server.mjs';
 import { DATA_DIRECTORY_ENV_VAR } from '../data-directory.mjs';
 import { PROMPT_CONFIGURATION_FILENAME, PROMPT_DEFAULTS_FILENAME } from '../prompt-templates.mjs';
 import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
+import { PROJECT_ORDER_FILENAME } from '../project-order.mjs';
 import { SKILLS_DIRECTORY_ENV_VAR } from '../skills.mjs';
 import { UI_PREFERENCES_FILENAME } from '../ui-preferences.mjs';
 
@@ -970,15 +971,79 @@ test('app-only MCP tools match HTTP API semantics across search, handoff, prompt
   assert.deepEqual(mcpRecent.structuredContent, httpRecent.body);
   assert.equal(mcpRecent.structuredContent.workspaces.length, 2);
 
-  const mcpRemoved = await callTool('panel_remove_recent_workspace', { root: wsA });
+  const mcpRemoved = await callTool('panel_remove_recent_workspace', { instanceId: 'view-1', root: wsA });
   const httpRemoved = await httpPost('/api/recent-workspaces/remove', { root: wsA });
   assert.equal(mcpRemoved.isError, false);
   assert.deepEqual(mcpRemoved.structuredContent, httpRemoved.body);
   assert.equal(mcpRemoved.structuredContent.workspaces.some((item) => item.toLowerCase() === wsA.toLowerCase()), false);
 
-  const mcpBadRemove = await callTool('panel_remove_recent_workspace', { root: '   ' });
+  const mcpBadRemove = await callTool('panel_remove_recent_workspace', { instanceId: 'view-1', root: '   ' });
   assert.equal(mcpBadRemove.isError, true);
   assert.equal(mcpBadRemove.structuredContent.status, 400);
+});
+
+test('panel_remove_recent_workspace requires the view instanceId and keeps the view current project in order until it switches', async (t) => {
+  const wsA = await createScratchWorkspace(t, 'remove-a');
+  const wsB = await createScratchWorkspace(t, 'remove-b');
+  const dataDir = await createTempDir(t, 'matt-mcp-remove-data-');
+  const session = createMcpSession({ root: wsA, dataDirectory: dataDir, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+
+  let rpcId = 1;
+  const call = async (name, args = {}) => {
+    const res = await session.dispatchMessage({
+      jsonrpc: '2.0',
+      id: rpcId++,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    });
+    assert.equal(res.error, undefined, `${name} should not return a JSON-RPC error`);
+    return res.result;
+  };
+
+  const listed = await session.dispatchMessage({ jsonrpc: '2.0', id: rpcId++, method: 'tools/list' });
+  const removeTool = listed.result.tools.find((tool) => tool.name === 'panel_remove_recent_workspace');
+  assert.ok(removeTool.inputSchema.required.includes('instanceId'), '移除工具必须显式要求 instanceId');
+  assert.ok(removeTool.inputSchema.required.includes('root'));
+  assert.deepEqual(removeTool._meta, { ui: { visibility: ['app'] } });
+
+  const selectedA = await call('panel_select_root', { instanceId: 'view-remove', root: wsA });
+  assert.equal(selectedA.isError, false);
+  const selectedB = await call('panel_select_root', { instanceId: 'view-remove', root: wsB });
+  assert.equal(selectedB.isError, false);
+  assert.deepEqual(selectedB.structuredContent.recentWorkspaces, [wsB, wsA]);
+  assert.deepEqual(selectedB.structuredContent.projectOrder, [wsB, wsA]);
+
+  // 缺少实例标识：400，历史与顺序都不变。
+  const missingInstance = await call('panel_remove_recent_workspace', { root: wsA });
+  assert.equal(missingInstance.isError, true);
+  assert.equal(missingInstance.structuredContent.status, 400);
+  const afterMissing = await call('panel_list_recent_workspaces');
+  assert.deepEqual(afterMissing.structuredContent.workspaces, [wsB, wsA]);
+  assert.deepEqual(JSON.parse(await readFile(path.join(dataDir, PROJECT_ORDER_FILENAME), 'utf8')), [wsB, wsA]);
+
+  // 非当前项（该视图当前 B）：立即离开历史与顺序。
+  const removedA = await call('panel_remove_recent_workspace', { instanceId: 'view-remove', root: wsA });
+  assert.equal(removedA.isError, false);
+  assert.deepEqual(removedA.structuredContent.workspaces, [wsB]);
+  assert.deepEqual(removedA.structuredContent.projectOrder, [wsB]);
+
+  // 当前项 B：历史删掉，但该视图的候选/顺序原位保留（标签保留、× 消失）。
+  const removedCurrent = await call('panel_remove_recent_workspace', { instanceId: 'view-remove', root: wsB });
+  assert.equal(removedCurrent.isError, false);
+  assert.deepEqual(removedCurrent.structuredContent.workspaces, []);
+  assert.deepEqual(removedCurrent.structuredContent.projectOrder, [wsB]);
+  const whileCurrent = await call('panel_get_session', { instanceId: 'view-remove' });
+  assert.equal(whileCurrent.structuredContent.root, wsB);
+  assert.deepEqual(whileCurrent.structuredContent.recentWorkspaces, []);
+  assert.deepEqual(whileCurrent.structuredContent.projectOrder, [wsB]);
+
+  // 手动切走后旧当前才离开顺序；再选回 A 按新项排第一。
+  const switched = await call('panel_select_root', { instanceId: 'view-remove', root: wsA });
+  assert.equal(switched.isError, false);
+  assert.deepEqual(switched.structuredContent.recentWorkspaces, [wsA]);
+  assert.deepEqual(switched.structuredContent.projectOrder, [wsA]);
+  assert.deepEqual(JSON.parse(await readFile(path.join(dataDir, PROJECT_ORDER_FILENAME), 'utf8')), [wsA]);
 });
 
 test('MCP write tools write strictly to configured dataDirectory or MATT_PANEL_DATA_DIR and never pollute workspace or read-only installDir', async (t) => {
@@ -1015,7 +1080,7 @@ test('MCP write tools write strictly to configured dataDirectory or MATT_PANEL_D
 
     await call('panel_select_root', { instanceId: 'v1', root: wsA });
     await call('panel_select_root', { instanceId: 'v1', root: wsB });
-    await call('panel_remove_recent_workspace', { root: wsA });
+    await call('panel_remove_recent_workspace', { instanceId: 'v1', root: wsA });
     const tpl = await call('panel_get_prompt_templates');
     const target = tpl.items.find((item) => item.id === 'setupRun');
     await call('panel_save_prompt_template', { id: target.id, text: `${target.text}\n${customLine}` });

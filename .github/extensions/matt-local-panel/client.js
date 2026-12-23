@@ -856,9 +856,9 @@ function setProjectOrder(list) {
 // 顺序本身不在这里改：点击已有标签、切换回旧项目都不重排，新项目由服务端排第一。
 function renderProjectTabs() {
   if (!projectTabsTrack) return;
-  const focusedTab = projectTabsTrack.contains(document.activeElement)
-    ? document.activeElement.closest('.project-tab-name')?.dataset.projectRoot ?? null
-    : null;
+  const activeElement = projectTabsTrack.contains(document.activeElement) ? document.activeElement : null;
+  const focusedTab = activeElement?.closest('.project-tab-name')?.dataset.projectRoot ?? null;
+  const focusedRemove = activeElement?.closest('.project-tab-remove')?.dataset.projectRoot ?? null;
   const tabs = visibleProjectTabs({
     order: projectOrder,
     recentWorkspaces,
@@ -885,11 +885,30 @@ function renderProjectTabs() {
     nameButton.append(label);
     nameButton.addEventListener('click', () => selectProjectTab(tab.root));
     item.append(nameButton);
+    // 只有确实还在最近历史里的标签才带原生 ×；它是名称按钮的兄弟，不嵌套、不触发切换或拖动。
+    if (tab.inHistory) {
+      const removeButton = makeElement('button', 'project-tab-remove', '×');
+      removeButton.type = 'button';
+      removeButton.title = tab.root;
+      removeButton.dataset.projectRoot = tab.root;
+      removeButton.setAttribute('aria-label', `从最近工作区移除「${tab.label}」`);
+      removeButton.disabled = removingRecentKeys.has(recentWorkspaceKey(tab.root));
+      removeButton.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void removeRecentRoot(tab.root, removeButton);
+      });
+      item.append(removeButton);
+    }
     return item;
   }));
   if (focusedTab) {
     [...projectTabsTrack.querySelectorAll('.project-tab-name')]
       .find((button) => button.dataset.projectRoot === focusedTab)
+      ?.focus({ preventScroll: true });
+  } else if (focusedRemove) {
+    [...projectTabsTrack.querySelectorAll('.project-tab-remove')]
+      .find((button) => button.dataset.projectRoot === focusedRemove)
       ?.focus({ preventScroll: true });
   }
 }
@@ -3370,15 +3389,32 @@ async function refreshRecentWorkspaces() {
 async function removeRecentRoot(root, removeButton) {
   const key = recentWorkspaceKey(root);
   if (!key || removingRecentKeys.has(key)) return;
+  // 是否当前项目在发起时确定：当前项被移除后仍保持当前，只从最近历史消失。
+  const wasCurrent = projectRootKey(root) === projectRootKey(snapshot?.root);
   removingRecentKeys.add(key);
   if (removeButton) removeButton.disabled = true;
   try {
     const result = await host.transport.removeRecentWorkspace(root);
     setRecentWorkspaces(result.workspaces);
     if (Array.isArray(result.projectOrder)) setProjectOrder(result.projectOrder);
-    if (result.projectOrderError) appendProjectOrderError(result);
+    const message = wasCurrent
+      ? `已从最近工作区移除「${workspaceLabel(root)}」，当前项目仍保留到切换后`
+      : `已从最近工作区移除「${workspaceLabel(root)}」`;
+    setNotice(message);
+    if (pathDialog.open) setBrowserStatus(message);
+    if (result.projectOrderError) {
+      appendProjectOrderError(result);
+      if (pathDialog.open) setBrowserStatus(notice.textContent, true);
+    }
   } catch (error) {
-    if (removeButton && removeButton.isConnected) removeButton.disabled = false;
+    removingRecentKeys.delete(key);
+    if (removeButton && removeButton.isConnected) {
+      removeButton.disabled = false;
+    } else {
+      // 请求期间发生过重绘（切换/其他移除成功）：按当前状态把仍存在的对应按钮恢复可用。
+      renderProjectTabs();
+      renderRecentRoots();
+    }
     const message = `移除最近目录失败：${error.message}`;
     setBrowserStatus(message, true);
     setNotice(message, true);

@@ -1368,13 +1368,25 @@ export async function createPanelService({
     listRecentWorkspaces: async () => ({
       workspaces: await loadRecentWorkspaces(effectiveRecentWorkspacesDir),
     }),
-    removeRecentWorkspace: async (root) => {
+    removeRecentWorkspace: async (root, rawInstanceId) => {
       if (typeof root !== 'string' || !root.trim()) {
         throw new RequestError(400, '工作区目录路径无效。');
       }
-      return {
-        workspaces: await deleteRecentWorkspace(effectiveRecentWorkspacesDir, root),
-      };
+      const instance = resolveExistingInstance(rawInstanceId);
+      return enqueueOn(instance, async () => {
+        const workspaces = await deleteRecentWorkspace(effectiveRecentWorkspacesDir, root);
+        // 按发起实例的当前项目重新规范顺序：被删项若是当前项目，仍因当前身份留在候选与原位；
+        // 否则离开候选并尽量写回。顺序清理失败只给非阻塞 projectOrderError，不撤销已成功的移除。
+        const { order, projectOrderError } = await resolveProjectOrder(effectiveProjectOrderDir, {
+          recent: workspaces,
+          currentRoot: instance.root,
+        });
+        return {
+          workspaces,
+          projectOrder: order,
+          ...(projectOrderError ? { projectOrderError } : {}),
+        };
+      });
     },
     getUiPreferences: async () => loadUiPreferences(effectiveUiPreferencesDir),
     saveUiPreferences: async (patch) => {

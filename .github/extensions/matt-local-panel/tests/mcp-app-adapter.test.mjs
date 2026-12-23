@@ -799,6 +799,17 @@ test('MCP App adapter covers full-parity search, handoff, prompt templates, skil
   const recentAfterRemove = await host.transport.removeRecentWorkspace(wsA);
   assert.equal(recentAfterRemove.workspaces.length, 1);
   assert.equal(recentAfterRemove.workspaces[0].toLowerCase(), wsB.toLowerCase());
+  assert.deepEqual(
+    recentAfterRemove.projectOrder.map((item) => item.toLowerCase()),
+    [wsB.toLowerCase()],
+    '移除响应同时返回按实例上下文规范化的 projectOrder',
+  );
+  const removeCall = [...client.callLog].reverse().find((entry) => entry.name === 'panel_remove_recent_workspace');
+  assert.deepEqual(
+    removeCall.arguments,
+    { root: wsA, instanceId: adapter.instanceId },
+    'MCP App 适配器必须把视图实例标识传给移除工具',
+  );
 
   // 6) Instance expiration auto-recovery also works seamlessly for search, getHandoff, and openWorkspace.
   await host.transport.selectRoot(wsA);

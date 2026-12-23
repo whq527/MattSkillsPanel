@@ -599,16 +599,18 @@ export function createPanelMcpTools({ getPanelService }) {
       parameters: {
         type: 'object',
         additionalProperties: false,
-        required: ['root'],
+        required: ['root', 'instanceId'],
         properties: {
           root: { type: 'string', description: '要移除的工作区目录路径。' },
+          instanceId: { type: 'string', description: '发起移除的视图实例标识；用于判断被删项是否该视图的当前项目。' },
         },
       },
       _meta: APP_ONLY_META,
       rawResult: true,
       handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
         const service = await getPanelService();
-        return service.removeRecentWorkspace(args.root);
+        return service.removeRecentWorkspace(args.root, instanceId);
       }),
     },
     {

@@ -223,6 +223,7 @@ test('createPanelService exposes all core panel operations without HTTP transpor
   assert.ok(recentAfterSelect.workspaces.includes(root));
   const recentAfterRemove = await service.removeRecentWorkspace(root);
   assert.equal(recentAfterRemove.workspaces.includes(root), false);
+  assert.deepEqual(recentAfterRemove.projectOrder, [selected.root], '默认实例的当前项目被移除后仍留在候选与原位');
 
   // UI preferences read & write
   assert.deepEqual(await service.getUiPreferences(), DEFAULT_UI_PREFERENCES);
