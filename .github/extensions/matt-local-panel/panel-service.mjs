@@ -21,6 +21,8 @@ import { loadSkillCatalog, loadSkillBody, probeSkillEnvironment } from './skills
 import { countFeatureResearchDocs, discoverProjectDocs, readProjectDoc, resolveProjectDocFile } from './project-docs.mjs';
 import { countBodyHits, hasSearchTerms, searchableMarkdownText, splitSearchTerms } from './card-search.mjs';
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace as deleteRecentWorkspace } from './recent-workspaces.mjs';
+import { resolveProjectOrder } from './project-order.mjs';
+import { projectRootKey } from './project-tabs.mjs';
 import { resolvePanelDataDirectory } from './data-directory.mjs';
 import { loadUiPreferences, saveUiPreferences as persistUiPreferences } from './ui-preferences.mjs';
 import { writeSystemClipboard } from './system-clipboard.mjs';
@@ -646,6 +648,8 @@ export async function createPanelService({
     ?? (promptConfigDirectory !== undefined ? promptConfigDirectory : extensionDirectory);
   const effectiveRecentWorkspacesDir = recentWorkspacesDirectory ?? resolvedDataDirectory;
   const effectiveUiPreferencesDir = uiPreferencesDirectory ?? resolvedDataDirectory;
+  // 项目标签顺序独立保存在面板数据目录的 project-order.json，和最近历史是两份数据。
+  const effectiveProjectOrderDir = resolvedDataDirectory;
 
   const promptConfiguration = await loadPromptConfiguration(effectivePromptConfigDir, {
     defaultsDirectory: effectivePromptDefaultsDir,
@@ -763,11 +767,15 @@ export async function createPanelService({
   };
 
   const applySessionWorkspace = (instance, workingDirectory) => enqueueOn(instance, async () => {
+    const finish = async () => ({
+      ...renderSnapshot(instance),
+      ...(await orderFieldsForInstance(instance)),
+    });
     resetWorkspaceState(instance);
 
     if (typeof workingDirectory !== 'string' || !workingDirectory.trim()) {
       instance.workspaceMessage = 'SDK 未提供当前会话工作目录（session.workingDirectory）；可手动选择并确认目录，包括空项目。';
-      return renderSnapshot(instance);
+      return finish();
     }
 
     let root;
@@ -775,7 +783,7 @@ export async function createPanelService({
       root = await validateWorkspaceRoot(workingDirectory);
     } catch (error) {
       instance.workspaceMessage = `当前会话工作目录不可用：${error.message} 可手动选择并确认目录，包括空项目。`;
-      return renderSnapshot(instance);
+      return finish();
     }
 
     instance.refreshRoot = root;
@@ -784,7 +792,7 @@ export async function createPanelService({
       scanned = await scanWorkspace(root);
     } catch (error) {
       instance.workspaceMessage = `无法安全读取当前会话工作目录下的 .scratch：${error.message} 可手动选择并确认目录，包括空项目。`;
-      return renderSnapshot(instance);
+      return finish();
     }
 
     const scratchError = scanned.result.errors.find((item) => item.relativePath === '.scratch');
@@ -792,7 +800,7 @@ export async function createPanelService({
       instance.workspaceMessage = scratchError
         ? `无法安全使用当前会话工作目录下的 .scratch：${scratchError.reason} 可手动选择并确认目录，包括空项目。`
         : '当前会话工作目录下不存在 .scratch；可手动选择并确认目录，包括空项目。';
-      return renderSnapshot(instance);
+      return finish();
     }
 
     instance.root = root;
@@ -800,7 +808,8 @@ export async function createPanelService({
     instance.internals = scanned.internals;
     instance.bodies = scanned.bodies;
     instance.workspaceSource = 'automatic';
-    return renderSnapshot(instance);
+    await recordAutoDiscoveredRootSafely(root);
+    return finish();
   });
 
   const applyScannedWorkspace = (instance, root, scanned, workspaceSource) => {
@@ -821,6 +830,32 @@ export async function createPanelService({
     }
   };
 
+  // 每次会话读取/视图初始化/成功选择都重新读盘并按本次视图上下文规范化顺序；
+  // 顺序写盘失败只回传非阻塞 projectOrderError，响应里的 projectOrder 仍是本次可显示的规范投影。
+  const orderFieldsForRoot = async (currentRoot) => {
+    const recentWorkspaces = await loadRecentWorkspaces(effectiveRecentWorkspacesDir);
+    const { order, projectOrderError } = await resolveProjectOrder(effectiveProjectOrderDir, {
+      recent: recentWorkspaces,
+      currentRoot,
+    });
+    return {
+      recentWorkspaces,
+      projectOrder: order,
+      ...(projectOrderError ? { projectOrderError } : {}),
+    };
+  };
+  const orderFieldsForInstance = (instance) => orderFieldsForRoot(instance.root);
+
+  // 自动发现并确认的当前项目（如会话 cwd）也要落盘进最近历史，否则切走后无法再切回；
+  // 已在历史里的不动：自动发现不是一次点击，不改写最近历史已有的先后。
+  const recordAutoDiscoveredRootSafely = async (root) => {
+    const key = projectRootKey(root);
+    if (!key) return;
+    const recent = await loadRecentWorkspaces(effectiveRecentWorkspacesDir);
+    if (recent.some((item) => projectRootKey(item) === key)) return;
+    await recordRecentWorkspaceSafely(root);
+  };
+
   const setSessionWorkspace = (workingDirectory) => {
     defaultWorkingDirectory = workingDirectory;
     return applySessionWorkspace(defaultInstance, workingDirectory);
@@ -830,13 +865,14 @@ export async function createPanelService({
     if (hasExplicitRoot) {
       const root = await validateWorkspaceRoot(requestedRoot);
       const scanned = await scanWorkspace(root);
-      const recentWorkspaces = recordExplicit ? await recordRecentWorkspaceSafely(root) : undefined;
+      if (recordExplicit) await recordRecentWorkspaceSafely(root);
+      const orderFields = await orderFieldsForRoot(root);
       return {
         root,
         scanned,
         workspaceSource: 'explicit',
         workspaceMessage: null,
-        ...(recentWorkspaces !== undefined ? { recentWorkspaces } : {}),
+        ...(recordExplicit ? orderFields : {}),
       };
     }
 
@@ -845,11 +881,13 @@ export async function createPanelService({
         const cwdRoot = await validateWorkspaceRoot(defaultWorkingDirectory);
         const scanned = await scanWorkspace(cwdRoot);
         if (scanned.result.scratchPresent) {
+          await recordAutoDiscoveredRootSafely(cwdRoot);
           return {
             root: cwdRoot,
             scanned,
             workspaceSource: 'cwd',
             workspaceMessage: null,
+            ...(await orderFieldsForRoot(cwdRoot)),
           };
         }
       } catch {
@@ -867,6 +905,7 @@ export async function createPanelService({
           scanned,
           workspaceSource: 'recent',
           workspaceMessage: null,
+          ...(await orderFieldsForRoot(recentRoot)),
         };
       } catch {
         // 不可访问的历史工作区自动跳过。
@@ -895,8 +934,9 @@ export async function createPanelService({
 
     const { instance, created } = getOrCreateTabInstance(instanceId);
     if (!created && !hasExplicitRoot) {
-      return enqueueOn(instance, () => ({
+      return enqueueOn(instance, async () => ({
         ...renderSnapshot(instance),
+        ...(await orderFieldsForInstance(instance)),
         instanceId,
         needsWorkspaceSelection: !instance.root,
       }));
@@ -915,11 +955,12 @@ export async function createPanelService({
         instance.workspaceSource = 'empty';
         instance.workspaceMessage = resolved.workspaceMessage;
       }
+      if (instance.root) await recordAutoDiscoveredRootSafely(instance.root);
       return {
         ...renderSnapshot(instance),
+        ...(await orderFieldsForInstance(instance)),
         instanceId,
         needsWorkspaceSelection: !instance.root,
-        ...(resolved.recentWorkspaces !== undefined ? { recentWorkspaces: resolved.recentWorkspaces } : {}),
       };
     });
   };
@@ -973,12 +1014,18 @@ export async function createPanelService({
     getSession: async (rawInstanceId) => {
       const instanceId = normalizeInstanceId(rawInstanceId);
       if (!instanceId) {
-        return enqueueOn(defaultInstance, () => renderSnapshot(defaultInstance));
+        return enqueueOn(defaultInstance, async () => ({
+          ...renderSnapshot(defaultInstance),
+          ...(await orderFieldsForInstance(defaultInstance)),
+        }));
       }
       const { instance, created } = getOrCreateTabInstance(instanceId);
       return created
         ? applySessionWorkspace(instance, defaultWorkingDirectory)
-        : enqueueOn(instance, () => renderSnapshot(instance));
+        : enqueueOn(instance, async () => ({
+          ...renderSnapshot(instance),
+          ...(await orderFieldsForInstance(instance)),
+        }));
     },
     resolveStartupWorkspace,
     openViewSession,
@@ -996,8 +1043,8 @@ export async function createPanelService({
         instance.refreshRoot = root;
         const scanned = await scanWorkspace(root);
         applyScannedWorkspace(instance, root, scanned, 'manual');
-        const recentWorkspaces = await recordRecentWorkspaceSafely(root);
-        return { ...renderSnapshot(instance), recentWorkspaces };
+        await recordRecentWorkspaceSafely(root);
+        return { ...renderSnapshot(instance), ...(await orderFieldsForInstance(instance)) };
       });
     },
     refresh: async (rawInstanceId) => {

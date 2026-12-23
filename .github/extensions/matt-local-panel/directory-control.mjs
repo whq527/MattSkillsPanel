@@ -1,5 +1,5 @@
-// 目录控制区的状态：项目名按钮同时承担「显示项目名」和「展开历史项目」两件事，
-// 没有项目时它显示状态提示；右侧文件夹按钮的可用性与文案都跟着当前目录走。
+// 目录操作的可用状态：项目标签条已取代旧的「项目名 + ▾」历史下拉与独立文件夹按钮，
+// 只把「打开当前项目目录」收进首个菜单；它的可用性与文案仍跟着当前目录走。
 // 这里只算状态，不碰 DOM，便于直接验证「有没有目录」这条最容易回归的分支。
 
 export const NO_WORKSPACE_LABEL = '未选择项目';
@@ -16,18 +16,14 @@ export function directoryControlState(root) {
   if (!trimmed) {
     return {
       projectLabel: NO_WORKSPACE_LABEL,
-      switchTitle: '切换历史项目；未选择目录时可先手动选择项目目录',
-      switchAriaLabel: '切换历史项目',
       openAvailable: false,
-      openTitle: '尚未选择项目目录',
-      openAriaLabel: '尚未选择项目目录',
+      openTitle: '尚未选择项目目录，暂不可打开',
+      openAriaLabel: '打开当前项目目录（不可用：尚未选择项目目录）',
     };
   }
   const label = workspaceLabel(trimmed);
   return {
     projectLabel: label,
-    switchTitle: `切换历史项目（当前：${trimmed}）`,
-    switchAriaLabel: `切换历史项目；当前项目 ${label}`,
     openAvailable: true,
     openTitle: `在文件资源管理器中打开项目目录：${trimmed}`,
     openAriaLabel: `在文件资源管理器中打开项目目录：${label}`,

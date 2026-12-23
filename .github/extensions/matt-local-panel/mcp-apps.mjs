@@ -332,6 +332,9 @@ export function createPanelMcpTools({ getPanelService }) {
               scratchPresent: result.scratchPresent,
               counts,
               needsWorkspaceSelection: false,
+              ...(Array.isArray(resolved.recentWorkspaces) ? { recentWorkspaces: resolved.recentWorkspaces } : {}),
+              ...(Array.isArray(resolved.projectOrder) ? { projectOrder: resolved.projectOrder } : {}),
+              ...(resolved.projectOrderError ? { projectOrderError: resolved.projectOrderError } : {}),
             },
             isError: false,
           };

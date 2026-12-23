@@ -23,6 +23,7 @@ import {
   planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
 import { directoryControlState, workspaceLabel } from './directory-control.mjs';
+import { NO_PROJECT_LABEL, projectRootKey, visibleProjectTabs } from './project-tabs.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
   FONT_SIZE_SPECS,
@@ -49,11 +50,9 @@ const FONT_SIZE_SAVE_DEBOUNCE_MS = 200;
 const fontSizeSaveDebounces = [];
 
 const directoryActionsToggle = document.getElementById('directory-actions-toggle');
-const directorySwitchButton = document.getElementById('directory-switch');
-const directoryOpenButton = document.getElementById('directory-open');
-const directoryName = document.getElementById('directory-name');
+const openProjectDirectoryButton = document.getElementById('open-project-directory');
 const directoryMenu = document.getElementById('directory-menu');
-const recentWorkspacesMenu = document.getElementById('recent-workspaces-menu');
+const projectTabsTrack = document.getElementById('project-tabs-track');
 const manualRootButton = document.getElementById('manual-root');
 const initializeButton = document.getElementById('initialize-project');
 const refreshButton = document.getElementById('refresh-workspace');
@@ -206,7 +205,6 @@ let previewRequest = 0;
 let selectedPreviewMarkdown = null;
 let busy = false;
 let directoryMenuTrigger = null;
-let recentWorkspacesMenuOpen = false;
 let entryChooserOpen = false;
 const SKILL_DEFAULT_LANGUAGE = 'zh';
 let activeSkillDetail = null;
@@ -734,6 +732,14 @@ function setNotice(message, isError = false) {
   notice.classList.toggle('error', isError);
 }
 
+// 顺序写盘失败是非阻塞错误：主操作（选择/恢复）已经成功，把它附在既有提示之后，不撤销已渲染的快照。
+function appendProjectOrderError(result) {
+  const message = typeof result?.projectOrderError === 'string' ? result.projectOrderError.trim() : '';
+  if (!message) return;
+  const previous = notice.textContent.trim();
+  setNotice(previous ? `${previous} ${message}` : message, true);
+}
+
 function applyFontSizeDom(spec, fontSize) {
   const preference = FONT_SIZE_PREFERENCES.find((item) => item.id === spec.id);
   if (!preference) return;
@@ -798,19 +804,18 @@ function updateDirectoryButton(nextSnapshot = snapshot) {
   const state = directoryControlState(root);
   document.title = formatDocumentTitle(root);
   refreshButton.disabled = false;
-  directoryName.textContent = state.projectLabel;
-  directorySwitchButton.title = state.switchTitle;
-  directorySwitchButton.setAttribute('aria-label', state.switchAriaLabel);
   // 用 aria-disabled 而不是 disabled：按钮仍可聚焦，点击时能提示该怎么先选目录。
-  directoryOpenButton.toggleAttribute('aria-disabled', !state.openAvailable);
-  directoryOpenButton.title = state.openTitle;
-  directoryOpenButton.setAttribute('aria-label', state.openAriaLabel);
+  openProjectDirectoryButton?.toggleAttribute('aria-disabled', !state.openAvailable);
+  if (openProjectDirectoryButton) {
+    openProjectDirectoryButton.title = state.openTitle;
+    openProjectDirectoryButton.setAttribute('aria-label', state.openAriaLabel);
+  }
   refreshButton.title = state.openAvailable
     ? `重新扫描当前选中目录：${root}`
     : (nextSnapshot?.refreshAvailable
       ? '重新检查当前会话项目是否已初始化'
       : '重新检查；未识别目录时请先手动选择项目目录');
-  renderRecentWorkspacesMenu();
+  renderProjectTabs();
 }
 
 function closeActionDirectoryMenu(restoreFocus = false) {
@@ -821,19 +826,8 @@ function closeActionDirectoryMenu(restoreFocus = false) {
   directoryMenuTrigger = null;
 }
 
-function closeRecentWorkspacesMenu(restoreFocus = false) {
-  if (!recentWorkspacesMenu || recentWorkspacesMenu.hidden) return;
-  recentWorkspacesMenu.hidden = true;
-  recentWorkspacesMenuOpen = false;
-  directorySwitchButton.setAttribute('aria-expanded', 'false');
-  if (restoreFocus) directorySwitchButton.focus();
-}
-
 function closeDirectoryMenu(restoreFocus = false) {
-  const actionWasOpen = !directoryMenu.hidden;
-  const recentWasOpen = Boolean(recentWorkspacesMenu && !recentWorkspacesMenu.hidden);
-  if (actionWasOpen) closeActionDirectoryMenu(restoreFocus);
-  if (recentWasOpen) closeRecentWorkspacesMenu(restoreFocus && !actionWasOpen);
+  if (!directoryMenu.hidden) closeActionDirectoryMenu(restoreFocus);
 }
 
 function toggleDirectoryMenu(trigger) {
@@ -841,29 +835,70 @@ function toggleDirectoryMenu(trigger) {
     closeActionDirectoryMenu(true);
     return;
   }
-  closeRecentWorkspacesMenu(false);
+  closeActionDirectoryMenu(false);
   closeEntryChooser(false);
+  // 打开菜单前按当前目录刷新「打开当前项目目录」的可用性与说明。
+  updateDirectoryButton();
   directoryMenuTrigger = trigger;
   directoryMenu.hidden = false;
   directoryActionsToggle?.setAttribute('aria-expanded', String(trigger === directoryActionsToggle));
   manualRootButton.focus();
 }
 
-function toggleRecentWorkspacesMenu() {
-  if (!recentWorkspacesMenu) return;
-  if (recentWorkspacesMenuOpen) {
-    closeRecentWorkspacesMenu(true);
+function setProjectOrder(list) {
+  projectOrder = Array.isArray(list)
+    ? list.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
+    : [];
+  renderProjectTabs();
+}
+
+// 项目标签条只读 projectOrder（服务端规范化后的顺序）来排；最近历史与当前项目只决定谁有资格显示。
+// 顺序本身不在这里改：点击已有标签、切换回旧项目都不重排，新项目由服务端排第一。
+function renderProjectTabs() {
+  if (!projectTabsTrack) return;
+  const focusedTab = projectTabsTrack.contains(document.activeElement)
+    ? document.activeElement.closest('.project-tab-name')?.dataset.projectRoot ?? null
+    : null;
+  const tabs = visibleProjectTabs({
+    order: projectOrder,
+    recentWorkspaces,
+    currentRoot: snapshot?.root,
+  });
+  if (!tabs.length) {
+    const empty = makeElement('span', 'project-strip-empty', NO_PROJECT_LABEL);
+    empty.title = '尚未选择项目；请从首个菜单选择项目目录';
+    projectTabsTrack.replaceChildren(empty);
     return;
   }
-  closeActionDirectoryMenu(false);
-  closeEntryChooser(false);
-  renderRecentWorkspacesMenu();
-  recentWorkspacesMenu.hidden = false;
-  recentWorkspacesMenuOpen = true;
-  directorySwitchButton.setAttribute('aria-expanded', 'true');
-  const firstItem = recentWorkspacesMenu.querySelector('[role="menuitem"]');
-  if (firstItem) firstItem.focus();
-  void refreshRecentWorkspaces();
+  projectTabsTrack.replaceChildren(...tabs.map((tab) => {
+    const item = makeElement('div', tab.current ? 'project-tab is-current' : 'project-tab');
+    item.setAttribute('role', 'listitem');
+    item.dataset.projectRoot = tab.root;
+    const nameButton = makeElement('button', 'project-tab-name');
+    nameButton.type = 'button';
+    nameButton.title = tab.root;
+    nameButton.dataset.projectRoot = tab.root;
+    nameButton.setAttribute('aria-keyshortcuts', 'Shift+ArrowLeft Shift+ArrowRight');
+    if (tab.current) nameButton.setAttribute('aria-current', 'true');
+    const label = makeElement('span', 'project-tab-label');
+    label.append(makeElement('span', 'project-tab-name-text', tab.label));
+    nameButton.append(label);
+    nameButton.addEventListener('click', () => selectProjectTab(tab.root));
+    item.append(nameButton);
+    return item;
+  }));
+  if (focusedTab) {
+    [...projectTabsTrack.querySelectorAll('.project-tab-name')]
+      .find((button) => button.dataset.projectRoot === focusedTab)
+      ?.focus({ preventScroll: true });
+  }
+}
+
+function selectProjectTab(root) {
+  if (busy) return;
+  // 当前项目标签直接点击：无操作，不发选择请求、不重扫、不写历史或顺序。
+  if (projectRootKey(root) === projectRootKey(snapshot?.root)) return;
+  switchWorkspaceRoot(root, { source: 'tab' });
 }
 
 function closeEntryChooser(restoreFocus = false) {
@@ -3132,14 +3167,13 @@ async function copyShortcut(kind, extra = {}) {
 async function openSelectedDirectory() {
   if (busy) return;
   if (!snapshot?.root) {
-    setNotice('尚未选择项目目录；请先点击项目名展开历史项目，或用左侧图标手动选择目录。', true);
+    closeDirectoryMenu(false);
+    setNotice('尚未选择项目目录；请先从首个菜单选择项目目录，再打开当前项目目录。', true);
     return;
   }
   closeDirectoryMenu(false);
   await withBusy([
     directoryActionsToggle,
-    directorySwitchButton,
-    directoryOpenButton,
     refreshButton,
     manualRootButton,
     initializeButton,
@@ -3179,8 +3213,6 @@ async function refreshWorkspace() {
     await withBusy([
       refreshButton,
       directoryActionsToggle,
-      directorySwitchButton,
-      directoryOpenButton,
       manualRootButton,
       initializeButton,
       requirementButton,
@@ -3246,6 +3278,8 @@ function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
   preview.replaceChildren(makeElement('p', 'empty-note', source === 'recent' ? '正在切换历史项目目录…' : '等待手动确认的目录…'));
   setNotice(source === 'recent'
     ? `正在切换到历史项目：${trimmed}`
+    : source === 'tab'
+      ? `正在切换到项目标签：${trimmed}`
     : '正在检查你手动输入的目录；不会推测工作区路径。');
   void withBusy([
     browseRootButton,
@@ -3253,8 +3287,6 @@ function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
     cancelRootButton,
     closePathDialogButton,
     directoryActionsToggle,
-    directorySwitchButton,
-    directoryOpenButton,
     refreshButton,
     manualRootButton,
     initializeButton,
@@ -3266,17 +3298,23 @@ function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
       const result = await host.transport.selectRoot(trimmed);
       if (loadSeq !== workspaceLoadSeq) return;
       if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
+      if (Array.isArray(result.projectOrder)) setProjectOrder(result.projectOrder);
       syncUrlRoot(result.root);
       renderSnapshot(result);
       if (source === 'recent') {
         setNotice(result.errors.length
           ? '已切换历史项目；扫描存在读取错误，请查看错误列表。'
           : '已切换到历史项目并只读扫描。');
+      } else if (source === 'tab') {
+        setNotice(result.errors.length
+          ? '已切换项目标签；扫描存在读取错误，请查看错误列表。'
+          : '已切换到所选项目标签并只读扫描。');
       } else {
         setNotice(result.errors.length
           ? '目录已确认；扫描存在读取错误，请查看错误列表。'
           : '目录已由你手动确认并只读扫描。');
       }
+      appendProjectOrderError(result);
     } catch (error) {
       if (loadSeq !== workspaceLoadSeq) return;
       syncUrlRoot(null);
@@ -3298,6 +3336,7 @@ rootForm.addEventListener('submit', (event) => {
 });
 
 let recentWorkspaces = [];
+let projectOrder = [];
 let recentWorkspacesRequestId = 0;
 const removingRecentKeys = new Set();
 let browserParentPath = null;
@@ -3313,54 +3352,7 @@ function setRecentWorkspaces(list) {
     ? list.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
     : [];
   renderRecentRoots();
-  renderRecentWorkspacesMenu();
-}
-
-function renderRecentWorkspacesMenu() {
-  if (!recentWorkspacesMenu) return;
-  if (!recentWorkspaces.length) {
-    recentWorkspacesMenu.replaceChildren(
-      makeElement('p', 'menu-empty', '暂无历史项目，可点击左侧图标手动选择目录。'),
-    );
-    return;
-  }
-  const currentKey = recentWorkspaceKey(snapshot?.root);
-  const items = recentWorkspaces.map((item) => {
-    const isCurrent = Boolean(currentKey && currentKey === recentWorkspaceKey(item));
-    const button = makeElement(
-      'button',
-      isCurrent ? 'menu-action recent-workspace-item is-current' : 'menu-action recent-workspace-item',
-    );
-    button.type = 'button';
-    button.setAttribute('role', 'menuitem');
-    button.title = item;
-    if (isCurrent) button.setAttribute('aria-current', 'true');
-
-    const header = makeElement('span', 'recent-workspace-header');
-    header.append(makeElement('span', 'recent-workspace-name', workspaceLabel(item)));
-    if (isCurrent) header.append(makeElement('span', 'recent-workspace-badge', '当前'));
-
-    const pathLine = makeElement('span', 'recent-workspace-path', item);
-    button.append(header, pathLine);
-    button.addEventListener('click', () => {
-      closeRecentWorkspacesMenu(false);
-      switchWorkspaceRoot(item, { source: 'recent' });
-    });
-    const row = makeElement('div', 'recent-workspace-row');
-    const removeButton = makeElement('button', 'recent-workspace-remove', '×');
-    removeButton.type = 'button';
-    removeButton.setAttribute('role', 'menuitem');
-    removeButton.title = `移除 ${item}`;
-    removeButton.setAttribute('aria-label', `移除最近目录：${workspaceLabel(item)}`);
-    removeButton.disabled = removingRecentKeys.has(recentWorkspaceKey(item));
-    removeButton.addEventListener('click', (event) => {
-      event.stopPropagation();
-      void removeRecentRoot(item, removeButton);
-    });
-    row.append(button, removeButton);
-    return row;
-  });
-  recentWorkspacesMenu.replaceChildren(...items);
+  renderProjectTabs();
 }
 
 async function refreshRecentWorkspaces() {
@@ -3383,6 +3375,8 @@ async function removeRecentRoot(root, removeButton) {
   try {
     const result = await host.transport.removeRecentWorkspace(root);
     setRecentWorkspaces(result.workspaces);
+    if (Array.isArray(result.projectOrder)) setProjectOrder(result.projectOrder);
+    if (result.projectOrderError) appendProjectOrderError(result);
   } catch (error) {
     if (removeButton && removeButton.isConnected) removeButton.disabled = false;
     const message = `移除最近目录失败：${error.message}`;
@@ -3572,8 +3566,7 @@ syncSearchControls();
 updateResponsiveView();
 
 directoryActionsToggle?.addEventListener('click', () => toggleDirectoryMenu(directoryActionsToggle));
-directorySwitchButton.addEventListener('click', () => toggleRecentWorkspacesMenu());
-directoryOpenButton.addEventListener('click', () => void openSelectedDirectory());
+openProjectDirectoryButton?.addEventListener('click', () => void openSelectedDirectory());
 manualRootButton.addEventListener('click', () => showPathDialog());
 initializeButton.addEventListener('click', () => {
   closeDirectoryMenu(true);
@@ -3685,12 +3678,6 @@ document.addEventListener('pointerdown', (event) => {
     && !directoryActionsToggle?.contains(target)) {
     closeActionDirectoryMenu(false);
   }
-  if (recentWorkspacesMenu
-    && !recentWorkspacesMenu.hidden
-    && !recentWorkspacesMenu.contains(target)
-    && !directorySwitchButton.contains(target)) {
-    closeRecentWorkspacesMenu(false);
-  }
   if (entryChooserOpen
     && !entryChooser.contains(target)
     && !requirementButton.contains(target)) {
@@ -3712,9 +3699,6 @@ document.addEventListener('keydown', (event) => {
     } else if (entryChooserOpen) {
       event.preventDefault();
       closeEntryChooser(true);
-    } else if (recentWorkspacesMenuOpen) {
-      event.preventDefault();
-      closeRecentWorkspacesMenu(true);
     } else if (!directoryMenu.hidden) {
       event.preventDefault();
       closeActionDirectoryMenu(true);
@@ -3928,11 +3912,13 @@ async function applyExternalRoot(nextRoot) {
       resetWorkspaceSelectionState();
     }
     if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
+    if (Array.isArray(result.projectOrder)) setProjectOrder(result.projectOrder);
     syncUrlRoot(result.root);
     renderSnapshot(result);
     setNotice(result.errors.length
       ? '已切换到指定目录；扫描存在读取错误，请查看错误列表。'
       : '已切换到指定目录并只读扫描。');
+    appendProjectOrderError(result);
   } catch (error) {
     if (loadSeq !== workspaceLoadSeq) return;
     setNotice(error instanceof Error ? error.message : String(error), true);
@@ -3954,12 +3940,14 @@ async function restoreSessionState() {
       if (loadSeq !== workspaceLoadSeq) return;
       promptConfiguration = restored.promptTemplates || null;
       if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
+      if (Array.isArray(restored.projectOrder)) setProjectOrder(restored.projectOrder);
       syncUrlRoot(restored.root);
       renderSnapshot(restored);
       setNotice(restored.errors.length
         ? '已按 URL 指定的目录只读加载；扫描存在读取错误，请查看错误列表。'
         : '已按 URL 指定的目录只读加载。');
       if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
+      appendProjectOrderError(restored);
     } catch (error) {
       if (loadSeq !== workspaceLoadSeq) return;
       renderSnapshot(null);
@@ -3975,6 +3963,7 @@ async function restoreSessionState() {
     if (loadSeq !== workspaceLoadSeq) return;
     promptConfiguration = restored.promptTemplates || null;
     if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
+    if (Array.isArray(restored.projectOrder)) setProjectOrder(restored.projectOrder);
     if (restored.root) {
       renderSnapshot(restored);
       if (restored.workspaceSource === 'automatic' || restored.workspaceSource === 'cwd') {
@@ -3999,6 +3988,7 @@ async function restoreSessionState() {
       setNotice(restored.workspaceMessage || '请手动选择并确认目录，包括空项目。');
     }
     if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
+    appendProjectOrderError(restored);
   } catch (error) {
     if (loadSeq !== workspaceLoadSeq) return;
     setNotice(error.message, true);
