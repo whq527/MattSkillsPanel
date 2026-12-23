@@ -18,7 +18,7 @@ function functionBody(text, name) {
 
 test('client keeps projectOrder in its own state, imports the shared tab model, and does not keep the old dropdown state', () => {
   assert.match(clientSource, /\nlet projectOrder = \[\];/);
-  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, shouldShowResetProjectOrder, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
+  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
   assert.match(clientSource, /import \{ directoryControlState, workspaceLabel \} from '\.\/directory-control\.mjs';/);
   assert.doesNotMatch(clientSource, /recentWorkspacesMenuOpen|recentWorkspacesMenu\b|directorySwitchButton|directoryOpenButton|directoryName\b/);
   assert.doesNotMatch(clientSource, /renderRecentWorkspacesMenu|toggleRecentWorkspacesMenu|closeRecentWorkspacesMenu/);
@@ -29,7 +29,7 @@ test('client keeps projectOrder in its own state, imports the shared tab model, 
 
 test('renderProjectTabs trusts projectOrder/candidates only, labels the current tab with aria-current, and emits no later-ticket controls', () => {
   const body = functionBody(clientSource, 'renderProjectTabs');
-  assert.match(body, /visibleProjectTabs\(\{\s*order: projectOrder,\s*recentWorkspaces,\s*currentRoot: snapshot\?\.root,\s*\}\)/);
+  assert.match(body, /visibleProjectTabs\(tabOrderContext\(\)\)/);
   assert.match(body, /tab\.current \? 'project-tab is-current' : 'project-tab'/);
   assert.match(body, /nameButton\.title = tab\.root;/);
   assert.match(body, /if \(tab\.current\) nameButton\.setAttribute\('aria-current', 'true'\);/);
@@ -57,21 +57,20 @@ test('clicking the current tab is an early no-op; another tab reuses switchWorks
 
 test('successful select-root, URL/external root, restore-session and remove histories all adopt projectOrder or a non-blocking projectOrderError', () => {
   const switchBody = functionBody(clientSource, 'switchWorkspaceRoot');
-  assert.match(switchBody, /if \(Array\.isArray\(result\.recentWorkspaces\)\) setRecentWorkspaces\(result\.recentWorkspaces\);/);
-  assert.match(switchBody, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
-  assert.ok(switchBody.indexOf('setProjectOrder(result.projectOrder)') < switchBody.indexOf('renderSnapshot(result)'), 'order is adopted before tabs render the new snapshot');
+  assert.match(switchBody, /adoptProjectOrderFields\(result\);/);
+  assert.ok(switchBody.indexOf('adoptProjectOrderFields(result)') < switchBody.indexOf('renderSnapshot(result)'), 'order and recent membership are adopted before tabs render the new snapshot');
   assert.match(switchBody, /appendProjectOrderError\(result\);/, 'select-root success path surfaces write failures after the notice');
 
   const externalBody = functionBody(clientSource, 'applyExternalRoot');
-  assert.match(externalBody, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
+  assert.match(externalBody, /adoptProjectOrderFields\(result\);/);
   assert.match(externalBody, /appendProjectOrderError\(result\);/);
 
   const restoreBody = functionBody(clientSource, 'restoreSessionState');
-  assert.equal((restoreBody.match(/if \(Array\.isArray\(restored\.projectOrder\)\) setProjectOrder\(restored\.projectOrder\);/g) || []).length, 2, 'URL path + getSession path both adopt projectOrder');
+  assert.equal((restoreBody.match(/adoptProjectOrderFields\(restored\);/g) || []).length, 2, 'URL path + getSession path both adopt order and recent membership');
   assert.equal((restoreBody.match(/appendProjectOrderError\(restored\);/g) || []).length, 2);
 
   const removeBody = functionBody(clientSource, 'removeRecentRoot');
-  assert.match(removeBody, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
+  assert.match(removeBody, /adoptProjectOrderFields\(\{ recentWorkspaces: result\.workspaces, projectOrder: result\.projectOrder \}\);/);
   assert.match(removeBody, /if \(result\.projectOrderError\) \{[\s\S]*?appendProjectOrderError\(result\);/);
 
   const helper = functionBody(clientSource, 'appendProjectOrderError');
@@ -131,7 +130,7 @@ test('ticket 05: renderProjectTabs emits a sibling native × only for history ta
   assert.match(body, /removeButton\.title = tab\.root;/);
   assert.match(body, /removeButton\.dataset\.projectRoot = tab\.root;/);
   assert.match(body, /removeButton\.setAttribute\('aria-label', `从最近工作区移除「\$\{tab\.display\}」`\);/);
-  assert.match(body, /removeButton\.disabled = removingRecentKeys\.has\(recentWorkspaceKey\(tab\.root\)\);/);
+  assert.match(body, /removeButton\.disabled = removingRecentKeys\.has\(projectRootKey\(tab\.root\)\);/);
   assert.match(body, /event\.preventDefault\(\);\s*event\.stopPropagation\(\);\s*void removeRecentRoot\(tab\.root, removeButton\);/);
   const appendName = body.indexOf('item.append(nameButton);');
   const appendRemove = body.indexOf('item.append(removeButton);');
@@ -143,10 +142,10 @@ test('ticket 05: renderProjectTabs emits a sibling native × only for history ta
 test('ticket 05: removeRecentRoot applies server results only after success, shares exact notices, and reports in the open dialog', () => {
   const body = functionBody(clientSource, 'removeRecentRoot');
   const awaitCall = body.indexOf('const result = await host.transport.removeRecentWorkspace(root);');
-  const applyRecent = body.indexOf('setRecentWorkspaces(result.workspaces);');
-  assert.ok(awaitCall >= 0 && applyRecent > awaitCall, 'no optimistic removal: recent history changes only after the response');
-  assert.equal((body.match(/setRecentWorkspaces\(/g) || []).length, 1);
-  assert.match(body, /if \(Array\.isArray\(result\.projectOrder\)\) setProjectOrder\(result\.projectOrder\);/);
+  const applyResponse = body.indexOf('adoptProjectOrderFields({ recentWorkspaces: result.workspaces, projectOrder: result.projectOrder });');
+  assert.ok(awaitCall >= 0 && applyResponse > awaitCall, 'no optimistic removal: recent history and order change only after the response');
+  assert.equal((body.match(/setRecentWorkspaces\(/g) || []).length, 0, 'response adoption goes through the single atomic helper');
+  assert.match(body, /adoptProjectOrderFields\(\{ recentWorkspaces: result\.workspaces, projectOrder: result\.projectOrder \}\);/);
   assert.match(body, /const removedLabel = projectTabLabelText\(root\);/);
   assert.match(body, /已从最近工作区移除「\$\{removedLabel\}」/);
   assert.match(body, /当前项目仍保留到切换后/);
@@ -189,7 +188,7 @@ test('ticket 05: B × CSS: always-visible 28px native button, low emphasis → d
 });
 
 test('ticket 07: keyboard reorder listener fires only for Shift+ArrowLeft/Right on a focused project name button and never for Space/other modifiers/IME', () => {
-  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, shouldShowResetProjectOrder, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
+  assert.match(clientSource, /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/);
   assert.match(clientSource, /const reorderAnnouncer = document\.getElementById\('reorder-announcer'\);/);
   assert.match(clientSource, /projectTabsTrack\?\.addEventListener\('keydown', handleProjectTabKeyDown\);/);
 
@@ -205,30 +204,22 @@ test('ticket 07: keyboard reorder listener fires only for Shift+ArrowLeft/Right 
 
 test('ticket 07: keyboard move is save-first, boundary no-op without request, never switches/rescans/rewrites history/URL, and updates confirmed order only from the response', () => {
   const body = functionBody(clientSource, 'moveProjectTabWithKeyboard');
-  assert.match(body, /if \(busy \|\| projectOrderSavePending\) return;/);
-  assert.match(
-    body,
-    /const tabs = visibleProjectTabs\(\{\s*order: projectOrder,\s*recentWorkspaces,\s*currentRoot: snapshot\?\.root,\s*\}\);/,
-  );
+  assert.match(body, /if \(projectDrag \|\| projectDragCandidate\) return;/);
+  assert.match(body, /const tabs = visibleProjectTabs\(tabOrderContext\(\)\);/);
   assert.match(body, /const step = moveProjectTabStep\(tabs\.map\(\(tab\) => tab\.root\), root, delta\);/);
   assert.ok(
     body.indexOf('if (!step) return;') > body.indexOf('moveProjectTabStep('),
     'boundary/unknown tabs return before any pending flag or save request',
   );
   const boundaryReturn = body.indexOf('if (!step) return;');
-  const saveCall = body.indexOf('await host.transport.saveProjectOrder(step.order)');
-  const confirmedApply = body.indexOf('setProjectOrder(result.projectOrder)');
+  const saveCall = body.indexOf('await commitProjectOrder(() => host.transport.saveProjectOrder(step.order), {');
   assert.ok(saveCall > boundaryReturn, 'only non-boundary moves send the complete next order');
-  assert.ok(confirmedApply > saveCall, 'confirmed order is replaced only after save resolves');
-  assert.match(body, /if \(!Array\.isArray\(result\?\.projectOrder\)\) \{/);
   const beforeSave = body.slice(0, saveCall);
-  assert.doesNotMatch(beforeSave, /setProjectOrder\(|renderProjectTabs\(|setRecentWorkspaces\(|syncUrlRoot\(|switchWorkspaceRoot\(|selectRoot\(|refresh\(/, 'no optimistic reorder or unrelated state mutation before confirmation');
-  const afterSave = body.slice(saveCall);
+  assert.doesNotMatch(beforeSave, /setProjectOrder\(|adoptProjectOrderFields\(|renderProjectTabs\(|setRecentWorkspaces\(|syncUrlRoot\(|switchWorkspaceRoot\(|selectRoot\(|refresh\(/, 'no optimistic reorder or unrelated state mutation before confirmation');
   for (const forbidden of ['switchWorkspaceRoot', 'selectRoot', 'transport.refresh', 'setRecentWorkspaces', 'syncUrlRoot', 'resetWorkspaceSelectionState', 'renderSnapshot', 'openWorkspace']) {
     assert.equal(body.includes(forbidden), false, `keyboard reorder must not call ${forbidden}`);
   }
-  assert.match(body.slice(boundaryReturn, saveCall), /projectOrderSavePending = true;/);
-  assert.match(afterSave, /finally \{\s*projectOrderSavePending = false;\s*\}/);
+  assert.equal((body.match(/await commitProjectOrder\(/g) || []).length, 1, 'the shared helper owns pending lock, validation, adoption and cleanup');
 });
 
 test('ticket 07: success and failure restore focus and visibility on the moved tab and announce the exact polite/repeatable copy', () => {
@@ -236,13 +227,17 @@ test('ticket 07: success and failure restore focus and visibility on the moved t
   assert.match(moveBody, /const movedRoot = step\.order\[step\.index\];/);
   assert.match(moveBody, /const label = projectTabLabelText\(movedRoot\);/);
   assert.match(moveBody, /const message = `已将「\$\{label\}」向\$\{direction\}移动一位，现在第 \$\{position \+ 1\} 位，共 \$\{confirmedTabs\.length\} 个项目`;/);
+  assert.match(moveBody, /setNotice\(`已将「\$\{label\}」向\$\{direction\}移动一位`\);/);
   assert.match(moveBody, /announceProjectOrder\(message\);/);
-  assert.match(moveBody, /catch \(error\) \{/);
+  assert.match(moveBody, /onFailure: \(_error, detail\) => \{/);
+  assert.match(moveBody, /const confirmedTabs = visibleProjectTabs\(tabOrderContext\(\)\);/);
   assert.match(moveBody, /renderProjectTabs\(\);\s*focusProjectTabName\(movedRoot\);\s*ensureProjectTabVisible\(movedRoot\);/);
   assert.match(moveBody, /setNotice\(detail \? `保存顺序失败，已恢复原顺序：\$\{detail\}` : '保存顺序失败，已恢复原顺序', true\);/);
   assert.match(moveBody, /announceProjectOrder\('保存顺序失败，已恢复原顺序'\);/);
-  const successPart = moveBody.slice(moveBody.indexOf('setProjectOrder(result.projectOrder)'), moveBody.indexOf('} catch (error) {'));
+  const successPart = moveBody.slice(moveBody.indexOf('onSuccess:'), moveBody.indexOf('onFailure:'));
   assert.match(successPart, /focusProjectTabName\(movedRoot\);\s*ensureProjectTabVisible\(movedRoot\);/);
+  const failurePart = moveBody.slice(moveBody.indexOf('onFailure:'));
+  assert.doesNotMatch(failurePart, /setProjectOrder\(|setRecentWorkspaces\(/, 'failure keeps confirmed order and candidate membership');
 
   const announceBody = functionBody(clientSource, 'announceProjectOrder');
   assert.match(announceBody, /if \(announcerFrame\) cancelAnimationFrame\(announcerFrame\);/);
@@ -306,7 +301,7 @@ test('ticket 06: two native 28×28 arrows flank the strip inside #project-strip 
 
 test('ticket 06: renderProjectTabs draws the parent hint only from the model, keeps the full root title, and reuses the visible-current path after every draw', () => {
   const body = functionBody(clientSource, 'renderProjectTabs');
-  assert.match(body, /const tabs = visibleProjectTabs\(\{\s*order: projectOrder,\s*recentWorkspaces,\s*currentRoot: snapshot\?\.root,\s*\}\);/);
+  assert.match(body, /const tabs = visibleProjectTabs\(tabOrderContext\(\)\);/);
   assert.match(body, /label\.append\(nameText\);/);
   assert.match(body, /if \(tab\.parent\) label\.append\(makeElement\('span', 'project-tab-parent', `· \$\{tab\.parent\}`\)\);/);
   assert.match(body, /nameButton\.title = tab\.root;/);
@@ -430,14 +425,12 @@ test('first menu ends with a hidden 恢复默认顺序 menuitem whose visibility
   assert.match(clientSource, /const resetProjectOrderButton = document\.getElementById\('reset-project-order'\);/);
   assert.match(
     clientSource,
-    /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, shouldShowResetProjectOrder, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/,
+    /import \{ moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs \} from '\.\/project-tabs\.mjs';/,
   );
 
   const updateBody = functionBody(clientSource, 'updateResetProjectOrderMenuItem');
-  assert.match(updateBody, /shouldShowResetProjectOrder\(\{/);
-  assert.match(updateBody, /order: projectOrder,/);
-  assert.match(updateBody, /recentWorkspaces,/);
-  assert.match(updateBody, /currentRoot: snapshot\?\.root,/);
+  assert.match(updateBody, /shouldShowResetProjectOrder\(tabOrderContext\(\)\)/);
+  assert.match(updateBody, /resetProjectOrderButton\.hidden = !shouldShowResetProjectOrder\(tabOrderContext\(\)\);/);
   assert.match(updateBody, /resetProjectOrderButton\.hidden = !shouldShowResetProjectOrder\(/);
   assert.match(updateBody, /resetProjectOrderButton\.disabled = projectOrderSavePending;/);
 
@@ -450,26 +443,39 @@ test('first menu ends with a hidden 恢复默认顺序 menuitem whose visibility
   assert.match(setRecentBody, /renderProjectTabs\(\);/);
 });
 
-test('resetProjectOrderToDefault shares the pending-save discipline with reorders, adopts only the server order, announces success, keeps the current tab visible and reports failures', () => {
+test('resetProjectOrderToDefault shares commitProjectOrder with reorders, adopts only the server response, announces success, keeps the current tab visible and reports failures', () => {
   const body = functionBody(clientSource, 'resetProjectOrderToDefault');
-  assert.match(body, /^\s*(?:async )?function resetProjectOrderToDefault\(\) \{\s*if \(busy \|\| projectOrderSavePending\) return;\s*projectOrderSavePending = true;/);
-  assert.match(body, /await host\.transport\.resetProjectOrder\(\);/);
-  assert.match(body, /if \(!Array\.isArray\(result\?\.projectOrder\)\) \{/);
-  assert.match(body, /setProjectOrder\(result\.projectOrder\);/);
-  assert.match(body, /ensureCurrentProjectTabVisible\(\);/);
-  assert.match(body, /setNotice\('已恢复默认顺序'\);/);
-  assert.ok(body.indexOf('resetProjectOrder()') < body.indexOf('setProjectOrder(result.projectOrder)'), 'no optimistic order update before the server responds');
-  assert.match(body, /setNotice\('已恢复默认顺序'\);/);
+  assert.match(body, /await commitProjectOrder\(\(\) => host\.transport\.resetProjectOrder\(\), \{/);
+  assert.equal((body.match(/host\.transport\.resetProjectOrder\(/g) || []).length, 1);
+  assert.doesNotMatch(body, /\bsetProjectOrder\(|setRecentWorkspaces\(|projectOrderSavePending = (?:true|false)|updateResetProjectOrderMenuItem\(/, 'the helper owns the pending flag, menu refresh, validation and adoption');
 
-  const catchPart = body.slice(body.indexOf('} catch (error) {'), body.indexOf('} finally {'));
-  assert.match(catchPart, /setNotice\(detail \? `恢复默认顺序失败：\$\{detail\}` : '恢复默认顺序失败', true\);/);
-  assert.doesNotMatch(catchPart, /setProjectOrder\(|已恢复默认顺序/, 'failures neither adopt a new order nor show the success text');
-  const finallyPart = body.slice(body.indexOf('} finally {'));
-  assert.match(finallyPart, /projectOrderSavePending = false;/);
-  assert.match(finallyPart, /updateResetProjectOrderMenuItem\(\);/);
+  const successPart = body.slice(body.indexOf('onSuccess:'), body.indexOf('onFailure:'));
+  assert.match(successPart, /ensureCurrentProjectTabVisible\(\);/);
+  assert.match(successPart, /setNotice\('已恢复默认顺序'\);/);
+  const failurePart = body.slice(body.indexOf('onFailure:'), body.lastIndexOf('});'));
+  assert.match(failurePart, /setNotice\(detail \? `恢复默认顺序失败：\$\{detail\}` : '恢复默认顺序失败', true\);/);
+  assert.doesNotMatch(failurePart, /setProjectOrder\(|setRecentWorkspaces\(|已恢复默认顺序/, 'failures neither adopt a new order/history nor show the success text');
 
-  const moveBody = functionBody(clientSource, 'moveProjectTabWithKeyboard');
-  assert.match(moveBody, /if \(busy \|\| projectOrderSavePending\) return;/, 'keyboard reorder and reset mutually exclude each other');
+  const helper = functionBody(clientSource, 'commitProjectOrder');
+  assert.match(helper, /if \(busy \|\| projectOrderSavePending\) return false;/);
+  assert.match(helper, /projectOrderSavePending = true;/);
+  assert.match(helper, /updateResetProjectOrderMenuItem\(\);/);
+  assert.match(helper, /const result = await request\(\);/);
+  assert.match(helper, /if \(!Array\.isArray\(result\?\.projectOrder\)\) \{\s*throw new Error\('服务端未返回有效的项目标签顺序。'\);\s*\}/);
+  assert.ok(helper.indexOf('updateResetProjectOrderMenuItem();') < helper.indexOf('const result = await request();'), 'pending state disables reset before the request resolves');
+  assert.ok(helper.indexOf('await request()') < helper.indexOf('adoptProjectOrderFields(result)'), 'no optimistic order or membership update before the response');
+  assert.match(helper, /adoptProjectOrderFields\(result\);\s*onSuccess\?\.\(result\);/);
+  assert.match(helper, /onFailure\?\.\(error, detail\);/);
+  assert.match(helper, /finally \{\s*projectOrderSavePending = false;\s*updateResetProjectOrderMenuItem\(\);\s*\}/);
+  const catchPart = helper.slice(helper.indexOf('} catch'), helper.indexOf('} finally'));
+  assert.doesNotMatch(catchPart, /adoptProjectOrderFields\(|setProjectOrder\(|setRecentWorkspaces\(/, 'failure keeps previous state');
+
+  for (const name of ['resetProjectOrderToDefault', 'moveProjectTabWithKeyboard', 'saveProjectDragOrder']) {
+    assert.match(functionBody(clientSource, name), /commitProjectOrder\(/, `${name} shares the save/reset commit discipline`);
+  }
+  assert.match(functionBody(clientSource, 'resetProjectOrderToDefault'), /host\.transport\.resetProjectOrder\(/);
+  assert.match(functionBody(clientSource, 'moveProjectTabWithKeyboard'), /host\.transport\.saveProjectOrder\(step\.order\)/);
+  assert.match(functionBody(clientSource, 'saveProjectDragOrder'), /host\.transport\.saveProjectOrder\(nextOrder\)/);
   assert.match(clientSource, /resetProjectOrderButton\?\.addEventListener\('click', \(\) => \{[\s\S]{0,160}closeActionDirectoryMenu\(true\);[\s\S]{0,120}void resetProjectOrderToDefault\(\);[\s\S]{0,40}\}\);/);
   const closeBody = functionBody(clientSource, 'closeActionDirectoryMenu');
   assert.match(closeBody, /if \(restoreFocus\) \(directoryMenuTrigger \|\| directoryActionsToggle\)\.focus\(\);/);
@@ -639,23 +645,20 @@ test('ticket 08: finish/cancel paths restore DOM, suppress the trailing click, a
 
 test('ticket 08: drag save uses only the existing complete save contract, is save-first, rolls back failures, and announces results', () => {
   const body = functionBody(clientSource, 'saveProjectDragOrder');
-  assert.match(body, /if \(projectOrderSavePending \|\| busy\) return;/);
-  assert.match(body, /projectOrderSavePending = true;/);
-  assert.match(body, /const result = await host\.transport\.saveProjectOrder\(nextOrder\);/);
+  assert.match(body, /await commitProjectOrder\(\(\) => host\.transport\.saveProjectOrder\(nextOrder\), \{/);
   assert.equal((body.match(/host\.transport\.saveProjectOrder/g) || []).length, 1);
-  assert.match(body, /if \(!Array\.isArray\(result\?\.projectOrder\)\) \{/);
-  assert.ok(body.indexOf('await host.transport.saveProjectOrder(nextOrder)') < body.indexOf('setProjectOrder(result.projectOrder)'), 'only the server response confirms the new order');
-  assert.match(body, /setProjectOrder\(result\.projectOrder\);/);
-  assert.match(body, /ensureCurrentProjectTabVisible\(\);/);
-  assert.match(body, /const message = `已将「\$\{label\}」移到第 \$\{position \+ 1\} 位，共 \$\{confirmedTabs\.length\} 个项目`;/);
-  assert.match(body, /announceProjectOrder\(message\);/);
-  const catchPart = body.slice(body.indexOf('} catch (error) {'), body.indexOf('} finally {'));
-  assert.match(catchPart, /renderProjectTabs\(\);/);
-  assert.match(catchPart, /ensureCurrentProjectTabVisible\(\);/);
-  assert.match(catchPart, /setNotice\(detail \? `保存顺序失败，已恢复原顺序：\$\{detail\}` : '保存顺序失败，已恢复原顺序', true\);/);
-  assert.match(catchPart, /announceProjectOrder\('保存顺序失败，已恢复原顺序'\);/);
-  assert.doesNotMatch(catchPart, /setProjectOrder\(/);
-  assert.match(body.slice(body.indexOf('} finally {')), /projectOrderSavePending = false;\s*updateResetProjectOrderMenuItem\(\);/);
+  assert.doesNotMatch(body, /projectOrderSavePending|setProjectOrder\(|setRecentWorkspaces\(/, 'shared helper owns pending lock, validation and adoption');
+  const successPart = body.slice(body.indexOf('onSuccess:'), body.indexOf('onFailure:'));
+  assert.match(successPart, /ensureCurrentProjectTabVisible\(\);/);
+  assert.match(successPart, /const confirmedTabs = visibleProjectTabs\(tabOrderContext\(\)\);/);
+  assert.match(successPart, /const message = `已将「\$\{label\}」移到第 \$\{position \+ 1\} 位，共 \$\{confirmedTabs\.length\} 个项目`;/);
+  assert.match(successPart, /setNotice\(`已将「\$\{label\}」移到第 \$\{position \+ 1\} 位`\);/);
+  assert.match(successPart, /announceProjectOrder\(message\);/);
+  const failurePart = body.slice(body.indexOf('onFailure:'));
+  assert.match(failurePart, /renderProjectTabs\(\);\s*ensureCurrentProjectTabVisible\(\);/);
+  assert.match(failurePart, /setNotice\(detail \? `保存顺序失败，已恢复原顺序：\$\{detail\}` : '保存顺序失败，已恢复原顺序', true\);/);
+  assert.match(failurePart, /announceProjectOrder\('保存顺序失败，已恢复原顺序'\);/);
+  assert.doesNotMatch(failurePart, /setProjectOrder\(|setRecentWorkspaces\(/);
   for (const forbidden of ['selectRoot', 'switchWorkspaceRoot', 'syncUrlRoot', 'setRecentWorkspaces', 'renderSnapshot', 'transport.refresh', 'removeRecentWorkspace']) {
     assert.equal(body.includes(forbidden), false, `drag save must not call ${forbidden}`);
   }
@@ -685,4 +688,75 @@ test('ticket 08: Escape cancels an active drag/candidate before other overlays; 
   assert.match(forced, /\.project-strip\.is-drag-invalid \.drag-ghost \{ opacity: \.55; \}/);
   assert.match(forced, /\.project-strip\.is-drag-invalid \.project-tab-placeholder \{[^}]*border-color: GrayText;[^}]*\}/s);
   assert.match(forced, /\.project-strip \.drag-ghost\.project-tab \{[^}]*outline: 2px solid Highlight;[^}]*\}/s);
+});
+
+test('save/reset responses adopt fresh recent membership before rendering the server order, so projects created in another tab appear immediately', () => {
+  const adopt = functionBody(clientSource, 'adoptProjectOrderFields');
+  assert.match(adopt, /const hasRecent = Array\.isArray\(payload\?\.recentWorkspaces\);/);
+  assert.match(adopt, /const hasOrder = Array\.isArray\(payload\?\.projectOrder\);/);
+  assert.match(adopt, /if \(hasRecent\) applyRecentWorkspaces\(payload\.recentWorkspaces\);/);
+  assert.match(adopt, /if \(hasOrder\) projectOrder = sanitizeProjectOrder\(payload\.projectOrder\);/);
+  assert.match(adopt, /if \(hasRecent\) renderRecentRoots\(\);\s*renderProjectTabs\(\);/);
+  assert.ok(
+    adopt.indexOf('applyRecentWorkspaces(payload.recentWorkspaces)')
+      < adopt.indexOf('projectOrder = sanitizeProjectOrder(payload.projectOrder)')
+      && adopt.indexOf('projectOrder = sanitizeProjectOrder(payload.projectOrder)')
+      < adopt.indexOf('renderRecentRoots();'),
+    'both state fields are updated before the single render of the complete list',
+  );
+  assert.equal((adopt.match(/renderProjectTabs\(\);/g) || []).length, 1, 'no intermediate render under the old order can start a reverse scroll animation');
+  assert.doesNotMatch(adopt, /setRecentWorkspaces\(|setProjectOrder\(/, 'setters would render an intermediate stale-order view');
+  const setRecent = functionBody(clientSource, 'setRecentWorkspaces');
+  assert.match(setRecent, /applyRecentWorkspaces\(list\);\s*renderRecentRoots\(\);\s*renderProjectTabs\(\);/);
+  const applyRecent = functionBody(clientSource, 'applyRecentWorkspaces');
+  assert.match(applyRecent, /recentWorkspacesRequestId \+= 1;/);
+  assert.match(applyRecent, /recentWorkspaces = Array\.isArray\(list\)/);
+
+  const helper = functionBody(clientSource, 'commitProjectOrder');
+  assert.ok(helper.indexOf('adoptProjectOrderFields(result);') < helper.indexOf('onSuccess?.(result);'), 'adoption happens only after the success response is accepted and before callers announce success');
+  const beforeResponse = helper.slice(0, helper.indexOf('const result = await request();'));
+  assert.doesNotMatch(beforeResponse, /adoptProjectOrderFields\(|applyRecentWorkspaces\(|setRecentWorkspaces\(|setProjectOrder\(/, 'no optimistic membership or order update');
+
+  for (const name of ['resetProjectOrderToDefault', 'moveProjectTabWithKeyboard', 'saveProjectDragOrder']) {
+    assert.match(functionBody(clientSource, name), /commitProjectOrder\(/, `${name} adopts membership through the shared helper`);
+  }
+  assert.equal((functionBody(clientSource, 'restoreSessionState').match(/adoptProjectOrderFields\(restored\);/g) || []).length, 2, 'both session restore paths adopt both fields');
+  for (const name of ['switchWorkspaceRoot', 'applyExternalRoot']) {
+    assert.match(functionBody(clientSource, name), /adoptProjectOrderFields\(result\);/, `${name} adopts both fields from the response`);
+  }
+  assert.match(functionBody(clientSource, 'removeRecentRoot'), /adoptProjectOrderFields\(\{ recentWorkspaces: result\.workspaces, projectOrder: result\.projectOrder \}\);/);
+  assert.doesNotMatch(clientSource, /setProjectOrder\(result\.projectOrder\)|setProjectOrder\(restored\.projectOrder\)/, 'no response handler bypasses the shared adoption helper');
+});
+
+test('tab order consumers share tabOrderContext and setProjectOrder uses the shared sanitizeProjectOrder contract', () => {
+  const context = functionBody(clientSource, 'tabOrderContext');
+  assert.match(context, /return \{\s*order: projectOrder,\s*recentWorkspaces,\s*currentRoot: snapshot\?\.root,\s*\};/);
+  for (const name of ['renderProjectTabs', 'updateResetProjectOrderMenuItem', 'moveProjectTabWithKeyboard', 'saveProjectDragOrder']) {
+    const body = functionBody(clientSource, name);
+    assert.doesNotMatch(body, /currentRoot: snapshot\?\.root/, `${name} does not rebuild the order context fields inline`);
+  }
+  assert.equal((functionBody(clientSource, 'renderProjectTabs').match(/tabOrderContext\(\)/g) || []).length, 1);
+  assert.equal((functionBody(clientSource, 'updateResetProjectOrderMenuItem').match(/shouldShowResetProjectOrder\(tabOrderContext\(\)\)/g) || []).length, 1);
+  assert.equal((functionBody(clientSource, 'moveProjectTabWithKeyboard').match(/tabOrderContext\(\)/g) || []).length, 2, 'move and confirmed-result reads share the same bundle');
+  assert.equal((functionBody(clientSource, 'saveProjectDragOrder').match(/tabOrderContext\(\)/g) || []).length, 1);
+
+  const setOrder = functionBody(clientSource, 'setProjectOrder');
+  assert.match(setOrder, /projectOrder = sanitizeProjectOrder\(list\);/);
+  assert.match(setOrder, /renderProjectTabs\(\);/);
+  assert.doesNotMatch(setOrder, /\.trim\(|\.filter\(|\.toLowerCase\(|\.toLocaleLowerCase\(|new Set\(/, 'sanitization stays in the shared browser-safe model');
+});
+
+test('removal pending state uses the shared case-sensitive project identity on POSIX and keeps Windows/drive-letter behavior', () => {
+  assert.doesNotMatch(clientSource, /recentWorkspaceKey/, 'the lowercasing removal key is removed');
+  const render = functionBody(clientSource, 'renderProjectTabs');
+  assert.match(render, /removeButton\.disabled = removingRecentKeys\.has\(projectRootKey\(tab\.root\)\);/);
+  const pills = functionBody(clientSource, 'renderRecentRoots');
+  assert.match(pills, /removeButton\.disabled = removingRecentKeys\.has\(projectRootKey\(item\)\);/);
+  const remove = functionBody(clientSource, 'removeRecentRoot');
+  assert.match(remove, /const key = projectRootKey\(root\);/);
+  assert.match(remove, /removingRecentKeys\.add\(key\);/);
+  assert.match(remove, /removingRecentKeys\.delete\(key\);/);
+  for (const body of [render, pills, remove]) {
+    assert.doesNotMatch(body, /toLowerCase\(|toLocaleLowerCase\(/, 'pending keys must not lowercase POSIX paths');
+  }
 });

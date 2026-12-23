@@ -1,30 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { NO_WORKSPACE_LABEL, workspaceLabel } from '../directory-control.mjs';
 import {
   NO_PROJECT_LABEL,
+  includesProjectRoot,
   moveProjectTabToIndex,
   moveProjectTabStep,
   projectDragInsertionIndex,
   projectTabLabelModels,
   projectCandidates,
   projectDefaultOrder,
-  projectFolderName,
   projectRootKey,
   sanitizeProjectOrder,
   shouldShowResetProjectOrder,
   visibleProjectTabs,
 } from '../project-tabs.mjs';
 
-test('projectFolderName uses the last path segment across Windows/POSIX separators and trailing separators', () => {
-  assert.equal(projectFolderName('E:\\ai\\MattSkillsPanel'), 'MattSkillsPanel');
-  assert.equal(projectFolderName('E:\\ai\\MattSkillsPanel\\'), 'MattSkillsPanel');
-  assert.equal(projectFolderName('E:/ai/MattSkillsPanel/'), 'MattSkillsPanel');
-  assert.equal(projectFolderName('/home/dev/repo/'), 'repo');
-  assert.equal(projectFolderName('  /home/dev/repo  '), 'repo');
-  assert.equal(projectFolderName('/'), '/');
-  assert.equal(projectFolderName('C:\\'), 'C:');
-  assert.equal(projectFolderName('   '), NO_PROJECT_LABEL);
-  assert.equal(projectFolderName(null), NO_PROJECT_LABEL);
+test('project-tabs reuses the directory-control label instead of duplicating folder-name rules', async () => {
+  assert.equal(NO_PROJECT_LABEL, NO_WORKSPACE_LABEL);
+  assert.equal(workspaceLabel('E:\\ai\\MattSkillsPanel\\'), 'MattSkillsPanel');
+  assert.equal(workspaceLabel('/home/dev/repo/'), 'repo');
+  assert.equal(workspaceLabel('/'), '/');
+  assert.equal(workspaceLabel('C:\\'), 'C:');
+  assert.equal(workspaceLabel('   '), NO_PROJECT_LABEL);
+  const module = await import('../project-tabs.mjs');
+  assert.equal('projectFolderName' in module, false, '不再导出与 workspaceLabel 重复的 projectFolderName');
+});
+
+test('includesProjectRoot matches roots by path identity across platforms', () => {
+  assert.equal(includesProjectRoot(['D:\\Work\\Alpha'], '  d:\\work\\alpha  ', 'win32'), true);
+  assert.equal(includesProjectRoot(['/srv/App'], '/srv/app', 'linux'), false);
+  assert.equal(includesProjectRoot(['/srv/App', '/srv/app'], '/srv/app', 'linux'), true);
+  assert.equal(includesProjectRoot(['C:/Repos/App'], 'c:/repos/app', 'linux'), true);
+  assert.equal(includesProjectRoot(['/srv/a'], '', 'linux'), false);
 });
 
 test('projectRootKey matches recent-history identity: Windows/drive-letter paths case-insensitive, other platforms case-sensitive', () => {

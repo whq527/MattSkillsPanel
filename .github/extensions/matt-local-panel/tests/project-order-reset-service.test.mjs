@@ -1,102 +1,25 @@
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { createPanelServer } from '../server.mjs';
 import { PROJECT_ORDER_FILENAME } from '../project-order.mjs';
 import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
-
-async function makeTempDir(t, prefix) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-async function makeWorkspace(t, prefix, feature = 'demo') {
-  const raw = await mkdtemp(path.join(os.tmpdir(), prefix));
-  t.after(() => rm(raw, { recursive: true, force: true }));
-  const root = await realpath(raw);
-  await mkdir(path.join(root, '.scratch', feature, 'issues'), { recursive: true });
-  await writeFile(path.join(root, '.scratch', feature, 'spec.md'), `# ${feature}\n\nStatus: open\n`, 'utf8');
-  await writeFile(
-    path.join(root, '.scratch', feature, 'issues', '01-sample.md'),
-    '# 1: Sample\n\nType: task\nStatus: ready-for-agent\n\nbody\n',
-    'utf8',
-  );
-  return root;
-}
-
-function apiHeaders(origin, instanceId) {
-  const headers = {
-    'Content-Type': 'application/json',
-    Origin: origin,
-    'Sec-Fetch-Site': 'same-origin',
-  };
-  if (instanceId !== undefined) headers['X-Panel-Instance'] = instanceId;
-  return headers;
-}
-
-async function postApi(url, pathname, body, instanceId) {
-  const origin = new URL(url).origin;
-  const response = await fetch(new URL(pathname, url), {
-    method: 'POST',
-    headers: apiHeaders(origin, instanceId),
-    body: JSON.stringify(body),
-  });
-  return { status: response.status, json: await response.json() };
-}
-
-async function getApi(url, pathname, instanceId) {
-  const headers = {};
-  if (instanceId !== undefined) headers['X-Panel-Instance'] = instanceId;
-  const response = await fetch(new URL(pathname, url), { headers });
-  return { status: response.status, json: await response.json() };
-}
-
-async function readJson(filePath) {
-  return JSON.parse(await readFile(filePath, 'utf8'));
-}
-
-async function orderOnDisk(dir) {
-  return readJson(path.join(dir, PROJECT_ORDER_FILENAME));
-}
-
-async function recentOnDisk(dir) {
-  return readJson(path.join(dir, RECENT_WORKSPACES_FILENAME));
-}
-
-async function leftoverTemps(dir) {
-  return (await readdir(dir)).filter((name) => name.startsWith('.project-order-') && name.endsWith('.tmp'));
-}
-
-function rawRequest(url, { method = 'POST', pathname, headers = {}, body = '' }) {
-  const target = new URL(url);
-  return new Promise((resolve, reject) => {
-    const request = http.request({
-      host: target.hostname,
-      port: target.port,
-      method,
-      path: pathname,
-      headers,
-    }, (response) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try { json = JSON.parse(text); } catch { /* keep raw text */ }
-        resolve({ status: response.statusCode, text, json });
-      });
-    });
-    request.on('error', reject);
-    request.end(body);
-  });
-}
+import {
+  getApi,
+  leftoverTemps,
+  makeTempDir,
+  makeWorkspace,
+  orderOnDisk,
+  postApi,
+  rawRequest,
+  recentOnDisk,
+} from './panel-http-harness.mjs';
 
 function withoutOrderFields(payload) {
-  const { projectOrder: _order, projectOrderError: _error, ...rest } = payload;
+  const {
+    projectOrder: _order, projectOrderError: _error, recentWorkspaces: _recent, ...rest
+  } = payload;
   return rest;
 }
 
@@ -132,7 +55,10 @@ test('HTTP reset derives the default from the latest on-disk recent history, ove
 
     const reset = await postApi(server.url, '/api/project-order/reset', {}, 'tab-a');
     assert.equal(reset.status, 200);
-    assert.deepEqual(reset.json, { projectOrder: [rootD, rootC, rootB, rootA] });
+    assert.deepEqual(reset.json, {
+      projectOrder: [rootD, rootC, rootB, rootA],
+      recentWorkspaces: [rootD, rootC, rootB, rootA],
+    });
     assert.deepEqual(await orderOnDisk(dataDir), [rootD, rootC, rootB, rootA], 'overwritten with the default built from the latest recent history');
     assert.equal(await readFile(path.join(dataDir, RECENT_WORKSPACES_FILENAME), 'utf8'), recentBefore, 'reset never rewrites recent history');
     assert.deepEqual(await recentOnDisk(dataDir), [rootD, rootC, rootB, rootA]);
@@ -145,6 +71,7 @@ test('HTTP reset derives the default from the latest on-disk recent history, ove
     assert.equal(afterSession.status, 200);
     assert.equal(afterSession.json.root, rootA);
     assert.deepEqual(afterSession.json.projectOrder, [rootD, rootC, rootB, rootA]);
+    assert.deepEqual(afterSession.json.recentWorkspaces, beforeSession.json.recentWorkspaces);
     assert.equal('projectOrderError' in afterSession.json, false);
     assert.deepEqual(withoutOrderFields(afterSession.json), withoutOrderFields(beforeSession.json));
 
@@ -215,10 +142,10 @@ test('HTTP reset on empty candidates and on an already-default order is idempote
 
     const emptyFirst = await postApi(server.url, '/api/project-order/reset', {}, 'tab-empty');
     assert.equal(emptyFirst.status, 200);
-    assert.deepEqual(emptyFirst.json, { projectOrder: [] });
+    assert.deepEqual(emptyFirst.json, { projectOrder: [], recentWorkspaces: [] });
     const emptySecond = await postApi(server.url, '/api/project-order/reset', {}, 'tab-empty');
     assert.equal(emptySecond.status, 200);
-    assert.deepEqual(emptySecond.json, { projectOrder: [] });
+    assert.deepEqual(emptySecond.json, { projectOrder: [], recentWorkspaces: [] });
     assert.equal((await readdir(dataDir)).includes(PROJECT_ORDER_FILENAME), false, 'empty reset does not create an order file');
 
     const selected = await postApi(server.url, '/api/select-root', { root: rootA }, 'tab-1');
@@ -227,7 +154,7 @@ test('HTTP reset on empty candidates and on an already-default order is idempote
     const before = await readFile(path.join(dataDir, PROJECT_ORDER_FILENAME), 'utf8');
     const equalReset = await postApi(server.url, '/api/project-order/reset', {}, 'tab-1');
     assert.equal(equalReset.status, 200);
-    assert.deepEqual(equalReset.json, { projectOrder: [rootA] });
+    assert.deepEqual(equalReset.json, { projectOrder: [rootA], recentWorkspaces: [rootA] });
     assert.equal(await readFile(path.join(dataDir, PROJECT_ORDER_FILENAME), 'utf8'), before, 'equal reset leaves the file untouched');
 
     const recentBefore = await readFile(path.join(dataDir, RECENT_WORKSPACES_FILENAME), 'utf8');
@@ -322,7 +249,7 @@ test('HTTP reset on a read-only confirmed order file fails as a request error an
   }
 });
 
-test('HTTP reset enforces same-origin, same-site and local host guards and rejects invalid requests without touching the order file', async (t) => {
+test('HTTP reset enforces same-origin, same-site and local host guards, requires instance context and rejects invalid requests without touching the order file', async (t) => {
   const dataDir = await makeTempDir(t, 'matt-reset-sec-data-');
   const rootA = await makeWorkspace(t, 'matt-reset-sec-a-');
   const rootB = await makeWorkspace(t, 'matt-reset-sec-b-');
@@ -402,10 +329,19 @@ test('HTTP reset enforces same-origin, same-site and local host guards and rejec
 
     assert.equal(await readFile(path.join(dataDir, PROJECT_ORDER_FILENAME), 'utf8'), before, 'rejected requests never change or delete the order file');
 
-    // Legacy callers without an instance header use the default instance (current root empty): default is recent history.
-    const legacy = await postApi(server.url, '/api/project-order/reset', {});
-    assert.equal(legacy.status, 200);
-    assert.deepEqual(legacy.json.projectOrder, [rootB, rootA]);
+    // 缺少或空白实例头一律 400，绝不落到默认实例；被拒请求不改文件。
+    for (const missing of [undefined, '']) {
+      const missingHeader = await postApi(server.url, '/api/project-order/reset', {}, missing);
+      assert.equal(missingHeader.status, 400, `missing/blank instance header (${JSON.stringify(missing)})`);
+      assert.equal(typeof missingHeader.json.error, 'string');
+      assert.equal('projectOrder' in missingHeader.json, false);
+    }
+    assert.equal(await readFile(path.join(dataDir, PROJECT_ORDER_FILENAME), 'utf8'), before, '缺少实例头的恢复默认不改顺序文件');
+
+    const valid = await postApi(server.url, '/api/project-order/reset', {}, 'tab-1');
+    assert.equal(valid.status, 200);
+    assert.deepEqual(valid.json.projectOrder, [rootB, rootA]);
+    assert.deepEqual(valid.json.recentWorkspaces, [rootB, rootA]);
     assert.deepEqual(await orderOnDisk(dataDir), [rootB, rootA]);
   } finally {
     await server.close();

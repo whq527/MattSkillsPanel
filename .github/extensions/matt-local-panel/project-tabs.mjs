@@ -2,7 +2,9 @@
 // 服务端顺序存储与浏览器标签条共用同一份身份口径，避免 Windows/带盘符大小写规则漂移。
 // 本模块不依赖 node: 或 DOM，可直接被浏览器与 Node 测试同时加载。
 
-export const NO_PROJECT_LABEL = '未选择项目';
+import { NO_WORKSPACE_LABEL, workspaceLabel } from './directory-control.mjs';
+
+export { NO_WORKSPACE_LABEL as NO_PROJECT_LABEL };
 
 function detectPlatform() {
   const fromProcess = typeof globalThis.process?.platform === 'string' ? globalThis.process.platform : '';
@@ -46,12 +48,11 @@ export function sanitizeProjectOrder(rawList, platform = detectPlatform()) {
   return result;
 }
 
-/** 标签默认显示的工作区根目录文件夹名，兼容 Windows 与 POSIX 分隔符、尾分隔符。 */
-export function projectFolderName(root) {
-  const normalized = normalizeProjectRoot(root);
-  if (!normalized) return NO_PROJECT_LABEL;
-  const parts = normalized.split(/[\\/]/).filter(Boolean);
-  return parts.at(-1) || normalized;
+/** 给定根目录列表（按路径身份比较）是否已包含某个根目录。 */
+export function includesProjectRoot(roots, root, platform = detectPlatform()) {
+  const key = projectRootKey(root, platform);
+  if (!key) return false;
+  return sanitizeProjectOrder(roots, platform).some((item) => projectRootKey(item, platform) === key);
 }
 
 function rootSeparator(root) {
@@ -66,7 +67,7 @@ function rootSeparator(root) {
 function describeRootSegments(root) {
   const normalized = normalizeProjectRoot(root);
   const parts = normalized ? normalized.split(/[\\/]+/).filter(Boolean) : [];
-  const name = parts.at(-1) || normalized;
+  const name = workspaceLabel(normalized);
   const parents = parts.length && name === parts.at(-1) ? parts.slice(0, -1) : [];
   return { name, parents, sep: rootSeparator(normalized) };
 }
@@ -185,8 +186,7 @@ export function projectDefaultOrder(recentWorkspaces = [], currentRoot = null, p
   const recent = sanitizeProjectOrder(recentWorkspaces, platform);
   const current = normalizeProjectRoot(currentRoot);
   if (!current) return recent;
-  const currentKey = projectRootKey(current, platform);
-  if (recent.some((root) => projectRootKey(root, platform) === currentKey)) return recent;
+  if (includesProjectRoot(recent, current, platform)) return recent;
   return sanitizeProjectOrder([current, ...recent], platform);
 }
 
@@ -215,17 +215,11 @@ export function shouldShowResetProjectOrder({
  */
 export function moveProjectTabStep(order, root, delta, platform = detectPlatform()) {
   if (delta !== -1 && delta !== 1) return null;
-  const list = sanitizeProjectOrder(order, platform);
-  const key = projectRootKey(root, platform);
-  if (!key) return null;
-  const previousIndex = list.findIndex((item) => projectRootKey(item, platform) === key);
-  if (previousIndex < 0) return null;
-  const index = previousIndex + delta;
-  if (index < 0 || index >= list.length) return null;
-  const next = [...list];
-  const [moved] = next.splice(previousIndex, 1);
-  next.splice(index, 0, moved);
-  return { order: next, previousIndex, index };
+  const moved = moveRoot(order, root, (fromIndex, length) => {
+    const index = fromIndex + delta;
+    return index < 0 || index >= length ? null : index;
+  }, platform);
+  return moved ? { order: moved.order, previousIndex: moved.fromIndex, index: moved.index } : null;
 }
 
 /**
@@ -249,16 +243,28 @@ export function projectDragInsertionIndex(rects, pointerX) {
  * 输入数组不被修改，保留各根路径的已存储写法。
  */
 export function moveProjectTabToIndex(order, root, targetIndex, platform = detectPlatform()) {
+  const rawIndex = Number(targetIndex);
+  if (!Number.isFinite(rawIndex)) return null;
+  const moved = moveRoot(order, root, (fromIndex, length) => Math.max(0, Math.min(length - 1, Math.trunc(rawIndex))), platform);
+  return moved
+    ? { order: moved.order, fromIndex: moved.fromIndex, index: moved.index, changed: moved.index !== moved.fromIndex }
+    : null;
+}
+
+/**
+ * 按路径身份定位 root 并移动到 insertAt(fromIndex, length) 给出的位置；
+ * root 未知/为空或 insertAt 返回 null 时返回 null（无操作），不修改输入数组。
+ */
+function moveRoot(order, root, insertAt, platform) {
   const list = sanitizeProjectOrder(order, platform);
   const key = projectRootKey(root, platform);
   if (!key) return null;
-  const rawIndex = Number(targetIndex);
-  if (!Number.isFinite(rawIndex)) return null;
   const fromIndex = list.findIndex((item) => projectRootKey(item, platform) === key);
   if (fromIndex < 0) return null;
-  const index = Math.max(0, Math.min(list.length - 1, Math.trunc(rawIndex)));
+  const index = insertAt(fromIndex, list.length);
+  if (!Number.isInteger(index) || index < 0 || index >= list.length) return null;
   const next = [...list];
   const [moved] = next.splice(fromIndex, 1);
   next.splice(index, 0, moved);
-  return { order: next, fromIndex, index, changed: index !== fromIndex };
+  return { order: next, fromIndex, index };
 }

@@ -6,14 +6,12 @@ import test from 'node:test';
 import {
   PROJECT_ORDER_FILENAME,
   defaultProjectOrder,
-  loadProjectOrder,
   normalizeProjectOrder,
   resetProjectOrder,
   resolveProjectOrder,
   sanitizeProjectOrder,
   saveProjectOrder,
   validateProjectOrderSubmission,
-  writeProjectOrder,
 } from '../project-order.mjs';
 
 async function makeTempDir(t, prefix) {
@@ -24,6 +22,14 @@ async function makeTempDir(t, prefix) {
 
 function orderFile(dir) {
   return path.join(dir, PROJECT_ORDER_FILENAME);
+}
+
+async function readStoredOrder(dir) {
+  return JSON.parse(await readFile(orderFile(dir), 'utf8'));
+}
+
+async function writeStoredOrder(dir, entries) {
+  await writeFile(orderFile(dir), `${JSON.stringify(entries, null, 2)}\n`, 'utf8');
 }
 
 async function leftoverTemps(dir) {
@@ -50,29 +56,44 @@ test('sanitizeProjectOrder trims, drops invalid entries, dedupes by platform ide
   assert.deepEqual(sanitizeProjectOrder('not-an-array', 'win32'), []);
 });
 
-test('loadProjectOrder treats missing, empty, corrupt and non-array files as no stored order', async (t) => {
+test('resolveProjectOrder treats missing, empty, corrupt and non-array files as no stored order and recovers with the default', async (t) => {
   const dir = await makeTempDir(t, 'matt-order-load-');
-  assert.deepEqual(await loadProjectOrder(dir, 'win32'), []);
+  assert.deepEqual(
+    await resolveProjectOrder(dir, { recent: ['D:\\A'], currentRoot: 'D:\\A', platform: 'win32' }),
+    { order: ['D:\\A'], projectOrderError: null },
+  );
 
   for (const contents of ['', '   ', '{corrupt', '{"order":["D:\\\\A"]}', '"D:\\\\A"', '42', 'null']) {
     await writeFile(orderFile(dir), contents, 'utf8');
-    assert.deepEqual(await loadProjectOrder(dir, 'win32'), [], `contents: ${contents}`);
+    const recovered = await resolveProjectOrder(dir, {
+      recent: ['D:\\A', 'D:\\B'],
+      currentRoot: 'D:\\A',
+      platform: 'win32',
+    });
+    assert.deepEqual(recovered, { order: ['D:\\A', 'D:\\B'], projectOrderError: null }, `contents: ${contents}`);
+    assert.deepEqual(await readStoredOrder(dir), ['D:\\A', 'D:\\B']);
   }
 
   await writeFile(orderFile(dir), JSON.stringify([' D:\\A ', 'd:\\a', 'D:\\B']), 'utf8');
-  assert.deepEqual(await loadProjectOrder(dir, 'win32'), ['D:\\A', 'D:\\B']);
+  const normalized = await resolveProjectOrder(dir, {
+    recent: ['D:\\A', 'D:\\B'],
+    currentRoot: 'D:\\A',
+    platform: 'win32',
+  });
+  assert.deepEqual(normalized, { order: ['D:\\A', 'D:\\B'], projectOrderError: null });
+  assert.deepEqual(await readStoredOrder(dir), ['D:\\A', 'D:\\B']);
 });
 
 test('normalizeProjectOrder seeds from recent history (newest first) and prepends a current root missing from history', () => {
   // 没有有效顺序：按最近历史最新在前建立种子。
   assert.deepEqual(
     normalizeProjectOrder({ stored: [], recent: ['D:\\B', 'D:\\A'], currentRoot: 'D:\\B', platform: 'win32' }),
-    { order: ['D:\\B', 'D:\\A'], valid: false },
+    { order: ['D:\\B', 'D:\\A'], usesStoredOrder: false },
   );
   // 当前项目不在最近历史里：补在最前。
   assert.deepEqual(
     normalizeProjectOrder({ stored: [], recent: ['D:\\B', 'D:\\A'], currentRoot: 'D:\\C', platform: 'win32' }),
-    { order: ['D:\\C', 'D:\\B', 'D:\\A'], valid: false },
+    { order: ['D:\\C', 'D:\\B', 'D:\\A'], usesStoredOrder: false },
   );
   // 损坏/对象等由读取层退化为 []，与空存储同一分支。
   assert.deepEqual(
@@ -82,52 +103,102 @@ test('normalizeProjectOrder seeds from recent history (newest first) and prepend
   // 与候选集完全无交集的存储顺序同样按无有效顺序处理。
   assert.deepEqual(
     normalizeProjectOrder({ stored: ['D:\\Gone'], recent: ['D:\\B'], currentRoot: 'D:\\B', platform: 'win32' }),
-    { order: ['D:\\B'], valid: false },
+    { order: ['D:\\B'], usesStoredOrder: false },
   );
   // 没有任何候选：不产生非空顺序。
-  assert.deepEqual(normalizeProjectOrder({ stored: ['D:\\Gone'], recent: [], currentRoot: null, platform: 'win32' }), { order: [], valid: false });
+  assert.deepEqual(
+    normalizeProjectOrder({ stored: ['D:\\Gone'], recent: [], currentRoot: null, platform: 'win32' }),
+    { order: [], usesStoredOrder: false },
+  );
 });
 
 test('normalizeProjectOrder keeps an established order on clicks, prepends newcomers and drops candidates that left', () => {
   // 普通点击已有项目：最近历史 [B, A] 置顶，但顺序原样保留。
   assert.deepEqual(
     normalizeProjectOrder({ stored: ['D:\\B', 'D:\\A'], recent: ['D:\\B', 'D:\\A'], currentRoot: 'D:\\A', platform: 'win32' }),
-    { order: ['D:\\B', 'D:\\A'], valid: true },
+    { order: ['D:\\B', 'D:\\A'], usesStoredOrder: true },
   );
   // 新项目（不在存储顺序里）排前，其余已存项目相对顺序不变。
   assert.deepEqual(
     normalizeProjectOrder({ stored: ['D:\\B', 'D:\\A'], recent: ['D:\\C', 'D:\\A', 'D:\\B'], currentRoot: 'D:\\C', platform: 'win32' }),
-    { order: ['D:\\C', 'D:\\B', 'D:\\A'], valid: true },
+    { order: ['D:\\C', 'D:\\B', 'D:\\A'], usesStoredOrder: true },
   );
   // 多个缺失项按最近历史从新到旧排在已存项之前。
   assert.deepEqual(
     normalizeProjectOrder({ stored: ['D:\\B'], recent: ['D:\\E', 'D:\\D', 'D:\\A', 'D:\\B'], currentRoot: 'D:\\A', platform: 'win32' }),
-    { order: ['D:\\E', 'D:\\D', 'D:\\A', 'D:\\B'], valid: true },
+    { order: ['D:\\E', 'D:\\D', 'D:\\A', 'D:\\B'], usesStoredOrder: true },
   );
   // 当前项目不在历史里但已在顺序中：原位保留，不被置前。
   assert.deepEqual(
     normalizeProjectOrder({ stored: ['D:\\B', 'D:\\C', 'D:\\A'], recent: ['D:\\B', 'D:\\A'], currentRoot: 'D:\\C', platform: 'win32' }),
-    { order: ['D:\\B', 'D:\\C', 'D:\\A'], valid: true },
+    { order: ['D:\\B', 'D:\\C', 'D:\\A'], usesStoredOrder: true },
   );
   // 当前项目不在历史里也不在顺序中：缺失项最前。
   assert.deepEqual(
     normalizeProjectOrder({ stored: ['D:\\B', 'D:\\A'], recent: ['D:\\A'], currentRoot: 'D:\\C', platform: 'win32' }),
-    { order: ['D:\\C', 'D:\\A'], valid: true },
+    { order: ['D:\\C', 'D:\\A'], usesStoredOrder: true },
   );
   // 候选离开（被移出历史且不是当前）：从投影与写回结果剔除。
   assert.deepEqual(
     normalizeProjectOrder({ stored: ['D:\\B', 'D:\\C', 'D:\\A'], recent: ['D:\\A', 'D:\\B'], currentRoot: 'D:\\B', platform: 'win32' }),
-    { order: ['D:\\B', 'D:\\A'], valid: true },
+    { order: ['D:\\B', 'D:\\A'], usesStoredOrder: true },
   );
   // 离开后重新进入：按新加入排最前，不恢复旧位置。
   assert.deepEqual(
     normalizeProjectOrder({ stored: ['D:\\B', 'D:\\A'], recent: ['D:\\C', 'D:\\A', 'D:\\B'], currentRoot: 'D:\\B', platform: 'win32' }),
-    { order: ['D:\\C', 'D:\\B', 'D:\\A'], valid: true },
+    { order: ['D:\\C', 'D:\\B', 'D:\\A'], usesStoredOrder: true },
   );
   // 大小写身份一致：存储里的写法按首次出现保留，不会重复补入。
   assert.deepEqual(
     normalizeProjectOrder({ stored: ['d:\\a', 'D:\\B'], recent: ['D:\\A', 'D:\\B'], currentRoot: 'D:\\A', platform: 'win32' }),
-    { order: ['d:\\a', 'D:\\B'], valid: true },
+    { order: ['d:\\a', 'D:\\B'], usesStoredOrder: true },
+  );
+});
+
+test('normalizeProjectOrder treats explicitly entered roots as newcomers even when a stale stored order still lists them', () => {
+  // 纯复现：B 被移出候选后清理写盘失败留下陈旧条目 ['C:','B:','A:']；再选 B 时按新加入排最前。
+  assert.deepEqual(
+    normalizeProjectOrder({
+      stored: ['C:', 'B:', 'A:'],
+      recent: ['B:', 'C:', 'A:'],
+      currentRoot: 'B:',
+      platform: 'win32',
+      enteredRoots: ['B:'],
+    }),
+    { order: ['B:', 'C:', 'A:'], usesStoredOrder: true },
+  );
+  // 点击已在候选集里的项目（没有根目录新进入）：顺序必须原样保留。
+  assert.deepEqual(
+    normalizeProjectOrder({
+      stored: ['C:', 'B:', 'A:'],
+      recent: ['B:', 'C:', 'A:'],
+      currentRoot: 'B:',
+      platform: 'win32',
+      enteredRoots: [],
+    }),
+    { order: ['C:', 'B:', 'A:'], usesStoredOrder: true },
+  );
+  // 重新进入的当前项目不在最近历史里、但陈旧存储仍列着它：按当前缺失项排最前，不沿用旧位置。
+  assert.deepEqual(
+    normalizeProjectOrder({
+      stored: ['D:\\C', 'D:\\B', 'D:\\A'],
+      recent: ['D:\\A', 'D:\\C'],
+      currentRoot: 'D:\\B',
+      platform: 'win32',
+      enteredRoots: ['d:\\b'],
+    }),
+    { order: ['D:\\B', 'D:\\C', 'D:\\A'], usesStoredOrder: true },
+  );
+  // 陈旧存储只含重新进入的项目：按默认种子返回，不把旧位置当作有效已确认顺序。
+  assert.deepEqual(
+    normalizeProjectOrder({
+      stored: ['/srv/b'],
+      recent: ['/srv/b', '/srv/a'],
+      currentRoot: '/srv/b',
+      platform: 'linux',
+      enteredRoots: ['/srv/b'],
+    }),
+    { order: ['/srv/b', '/srv/a'], usesStoredOrder: false },
   );
 });
 
@@ -189,6 +260,46 @@ test('resolveProjectOrder recovers from corrupt files and cleans stale non-candi
   assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['/srv/b', '/srv/a']);
 });
 
+test('resolveProjectOrder rewrites non-canonical project-order.json even when the sanitized order equals the normalized target', async (t) => {
+  const dir = await makeTempDir(t, 'matt-order-canonical-');
+  // 未 trim/含重复项/大小写变体的原始内容：清洗后是 ['D:\\B','D:\\A']，但文件与规范目标不同，必须写回。
+  await writeStoredOrder(dir, [' D:\\B ', 'd:\\b', 'D:\\A']);
+  const normalized = await resolveProjectOrder(dir, {
+    recent: ['D:\\B', 'D:\\A'],
+    currentRoot: 'D:\\B',
+    platform: 'win32',
+  });
+  assert.deepEqual(normalized, { order: ['D:\\B', 'D:\\A'], projectOrderError: null });
+  assert.equal(
+    await readFile(orderFile(dir), 'utf8'),
+    `${JSON.stringify(['D:\\B', 'D:\\A'], null, 2)}\n`,
+    '规范化结果与原始解析值不同必须写回规范 JSON',
+  );
+
+  // 已经逐项等于规范目标的已确认文件（即使格式紧凑）不重复写盘。
+  await writeFile(orderFile(dir), JSON.stringify(['D:\\B', 'D:\\A']), 'utf8');
+  const stable = await resolveProjectOrder(dir, {
+    recent: ['D:\\B', 'D:\\A'],
+    currentRoot: 'D:\\B',
+    platform: 'win32',
+  });
+  assert.deepEqual(stable, { order: ['D:\\B', 'D:\\A'], projectOrderError: null });
+  assert.equal(await readFile(orderFile(dir), 'utf8'), JSON.stringify(['D:\\B', 'D:\\A']), '已是规范顺序不写盘');
+});
+
+test('resolveProjectOrder respects enteredRoots against a stale readable file and projects the newcomer first', async (t) => {
+  const dir = await makeTempDir(t, 'matt-order-entered-');
+  await writeStoredOrder(dir, ['C:', 'B:', 'A:']);
+  const resolved = await resolveProjectOrder(dir, {
+    recent: ['B:', 'C:', 'A:'],
+    currentRoot: 'B:',
+    platform: 'win32',
+    enteredRoots: ['B:'],
+  });
+  assert.deepEqual(resolved, { order: ['B:', 'C:', 'A:'], projectOrderError: null });
+  assert.deepEqual(await readStoredOrder(dir), ['B:', 'C:', 'A:']);
+});
+
 test('concurrent resolve/write calls are serialized and never leave partial JSON or temp files', async (t) => {
   const dir = await makeTempDir(t, 'matt-order-concurrent-');
   const recent = Array.from({ length: 12 }, (_, index) => `D:\\Concurrent\\Repo-${index + 1}`);
@@ -197,13 +308,15 @@ test('concurrent resolve/write calls are serialized and never leave partial JSON
     currentRoot: root,
     platform: 'win32',
   })));
-  const loaded = await loadProjectOrder(dir, 'win32');
+  const loaded = await readStoredOrder(dir);
   assert.equal(new Set(loaded).size, loaded.length);
   assert.ok(loaded.length > 0 && loaded.length <= 12);
-  assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), loaded);
   assert.deepEqual(await leftoverTemps(dir), []);
 
-  const writes = Array.from({ length: 16 }, (_, index) => writeProjectOrder(dir, [`D:\\Write\\Repo-${index}`], 'win32'));
+  const writes = Array.from({ length: 16 }, (_, index) => {
+    const root = `D:\\Write\\Repo-${index}`;
+    return saveProjectOrder(dir, [root], { recent: [root], currentRoot: root, platform: 'win32' });
+  });
   await Promise.all(writes);
   assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['D:\\Write\\Repo-15']);
   assert.deepEqual(await leftoverTemps(dir), []);
@@ -248,6 +361,16 @@ test('a read-only valid order file rejects the candidate-change write but keeps 
   assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), ['D:\\B', 'D:\\A'], '磁盘仍是操作前已确认顺序');
   assert.deepEqual(await leftoverTemps(dir), []);
 
+  // 写盘失败时报告磁盘残留但已被本次有效投影剔除的旧条目（供服务层记住它离开过有效顺序）。
+  const dropped = await resolveProjectOrder(dir, {
+    recent: ['D:\\C', 'D:\\A'],
+    currentRoot: 'D:\\C',
+    platform: 'win32',
+  });
+  assert.deepEqual(dropped.order, ['D:\\C', 'D:\\A']);
+  assert.match(dropped.projectOrderError, /保存项目标签顺序失败/);
+  assert.deepEqual(dropped.staleStoredRoots, ['D:\\B'], 'B 已不在有效投影中，但只读旧文件仍残留其原位置');
+
   await chmod(orderFile(dir), 0o666);
   const recovered = await resolveProjectOrder(dir, {
     recent: ['D:\\C', 'D:\\B', 'D:\\A'],
@@ -260,7 +383,11 @@ test('a read-only valid order file rejects the candidate-change write but keeps 
 
 test('explicit save rejects non-arrays and non-string or blank entries without touching the confirmed file', async (t) => {
   const dir = await makeTempDir(t, 'matt-order-save-invalid-');
-  await writeProjectOrder(dir, ['/srv/confirmed-b', '/srv/confirmed-a'], 'linux');
+  await saveProjectOrder(dir, ['/srv/confirmed-b', '/srv/confirmed-a'], {
+    recent: ['/srv/confirmed-b', '/srv/confirmed-a'],
+    currentRoot: '/srv/confirmed-b',
+    platform: 'linux',
+  });
   const before = await readFile(orderFile(dir), 'utf8');
   for (const invalid of [undefined, null, 42, 'not-an-array', { order: ['/srv/a'] }, new Set(['/srv/a'])]) {
     assert.throws(() => validateProjectOrderSubmission(invalid, 'linux'), TypeError);
@@ -324,7 +451,11 @@ test('explicit save cleans, dedupes, normalizes against candidates and overwrite
 
 test('explicit save propagates real filesystem write failures, leaves prior confirmed content intact and cleans temp files', async (t) => {
   const dir = await makeTempDir(t, 'matt-order-save-fail-');
-  await writeProjectOrder(dir, ['/srv/b', '/srv/a'], 'linux');
+  await saveProjectOrder(dir, ['/srv/b', '/srv/a'], {
+    recent: ['/srv/b', '/srv/a'],
+    currentRoot: '/srv/b',
+    platform: 'linux',
+  });
   const before = await readFile(orderFile(dir), 'utf8');
   await rm(orderFile(dir));
   await mkdir(orderFile(dir));
@@ -356,13 +487,17 @@ test('concurrent explicit saves are serialized as complete atomic replacements',
   // 队列按调用顺序执行：最后提交的写入成为磁盘最终内容，且始终是完整合法 JSON。
   const last = [...candidates.slice(11 % candidates.length), ...candidates.slice(0, 11 % candidates.length)];
   assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), last);
-  assert.deepEqual(await loadProjectOrder(dir, 'linux'), last);
+  assert.deepEqual(await readStoredOrder(dir), last);
   assert.deepEqual(await leftoverTemps(dir), []);
 });
 
 test('explicit reset overwrites project-order.json with the default derived from recent history plus a missing current root', async (t) => {
   const dir = await makeTempDir(t, 'matt-order-reset-');
-  await writeProjectOrder(dir, ['/srv/c', '/srv/b', '/srv/a'], 'linux');
+  await saveProjectOrder(dir, ['/srv/c', '/srv/b', '/srv/a'], {
+    recent: ['/srv/c', '/srv/b', '/srv/a'],
+    currentRoot: '/srv/c',
+    platform: 'linux',
+  });
 
   const reset = await resetProjectOrder(dir, {
     recent: ['/srv/b', '/srv/a', '/srv/c'],
@@ -389,7 +524,7 @@ test('explicit reset is idempotent for empty candidates and when the stored orde
   assert.equal((await readdir(dir)).includes(PROJECT_ORDER_FILENAME), false, 'no order file is created for an empty candidate set');
 
   const order = ['/srv/a', '/srv/b'];
-  await writeProjectOrder(dir, order, 'linux');
+  await saveProjectOrder(dir, order, { recent: order, currentRoot: '/srv/a', platform: 'linux' });
   const before = await readFile(orderFile(dir), 'utf8');
   assert.deepEqual(
     await resetProjectOrder(dir, { recent: ['/srv/a', '/srv/b'], currentRoot: '/srv/a', platform: 'linux' }),
@@ -398,11 +533,27 @@ test('explicit reset is idempotent for empty candidates and when the stored orde
   assert.equal(await readFile(orderFile(dir), 'utf8'), before);
   assert.deepEqual(await resetProjectOrder(dir, { recent: [], currentRoot: null, platform: 'linux' }), []);
   assert.deepEqual(JSON.parse(await readFile(orderFile(dir), 'utf8')), [], 'empty reset keeps a valid array file instead of deleting it');
+
+  // 非规范文件（未 trim/重复/大小写变体）在恢复默认时按原始解析值比较并写回规范 JSON。
+  await writeStoredOrder(dir, [' /srv/a ', '/srv/a', '/srv/b']);
+  assert.deepEqual(
+    await resetProjectOrder(dir, { recent: ['/srv/a', '/srv/b'], currentRoot: '/srv/a', platform: 'linux' }),
+    ['/srv/a', '/srv/b'],
+  );
+  assert.equal(
+    await readFile(orderFile(dir), 'utf8'),
+    `${JSON.stringify(['/srv/a', '/srv/b'], null, 2)}\n`,
+    'reset rewrites non-canonical file contents',
+  );
 });
 
 test('explicit reset propagates real filesystem failures without leaving temp files or a half-written file', async (t) => {
   const dir = await makeTempDir(t, 'matt-order-reset-fail-');
-  await writeProjectOrder(dir, ['/srv/b', '/srv/a'], 'linux');
+  await saveProjectOrder(dir, ['/srv/b', '/srv/a'], {
+    recent: ['/srv/b', '/srv/a'],
+    currentRoot: '/srv/b',
+    platform: 'linux',
+  });
   const before = await readFile(orderFile(dir), 'utf8');
   await rm(orderFile(dir));
   await mkdir(orderFile(dir));

@@ -1452,7 +1452,7 @@ test('the skills entry ends the first-row right group; project tabs replace the 
   assert.ok(menuMarkup.indexOf('id="initialize-project"') < menuMarkup.indexOf('id="open-project-directory"'));
   // 交互接线：第一个菜单的打开项调用 openSelectedDirectory；标签渲染只读公开的纯模型与 projectOrder 状态。
   assert.match(client, /function renderProjectTabs\(/);
-  assert.match(client, /visibleProjectTabs\(\{/);
+  assert.match(client, /visibleProjectTabs\(tabOrderContext\(\)\)/);
   assert.match(client, /projectOrder/);
   assert.match(client, /function setProjectOrder\(/);
   assert.match(client, /function switchWorkspaceRoot\(/);

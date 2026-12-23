@@ -217,11 +217,19 @@ test('createPanelService exposes all core panel operations without HTTP transpor
   assert.equal(savedTemplate.config.overrides[targetTemplate.id], customized);
 
   // Recent workspaces record & remove
-  const selected = await service.selectRoot(root);
+  const selected = await service.selectRoot(root, 'tab-core');
   assert.ok(selected.recentWorkspaces.includes(root));
   const recentAfterSelect = await service.listRecentWorkspaces();
   assert.ok(recentAfterSelect.workspaces.includes(root));
-  const recentAfterRemove = await service.removeRecentWorkspace(root);
+  // 移除/保存/恢复默认在服务层同样必须带视图实例标识，缺失或空白是 400 且不改状态。
+  for (const [label, call] of [
+    ['removeRecentWorkspace', () => service.removeRecentWorkspace(root)],
+    ['saveProjectOrder', () => service.saveProjectOrder([root])],
+    ['resetProjectOrder', () => service.resetProjectOrder()],
+  ]) {
+    await assert.rejects(call, (error) => error.status === 400, `${label} 缺少实例标识为 400`);
+  }
+  const recentAfterRemove = await service.removeRecentWorkspace(root, 'tab-core');
   assert.equal(recentAfterRemove.workspaces.includes(root), false);
   assert.deepEqual(recentAfterRemove.projectOrder, [selected.root], '默认实例的当前项目被移除后仍留在候选与原位');
 
