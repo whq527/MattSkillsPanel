@@ -52,6 +52,9 @@ const fontSizeSaveDebounces = [];
 const directoryActionsToggle = document.getElementById('directory-actions-toggle');
 const openProjectDirectoryButton = document.getElementById('open-project-directory');
 const directoryMenu = document.getElementById('directory-menu');
+const projectStrip = document.getElementById('project-strip');
+const stripLeftArrow = document.getElementById('strip-left');
+const stripRightArrow = document.getElementById('strip-right');
 const projectTabsTrack = document.getElementById('project-tabs-track');
 const projectTabsViewport = document.getElementById('project-tabs-viewport');
 const manualRootButton = document.getElementById('manual-root');
@@ -854,6 +857,100 @@ function setProjectOrder(list) {
   renderProjectTabs();
 }
 
+// 溢出只看真实布局：视口内容比可视宽多出 1px 以上才算溢出。
+// data-overflow 同时决定箭头是否占位与窄栏单签上限；这些会反过来改变宽度，所以量到稳定为止，
+// 空态（没有任何标签）一律不显示箭头。
+function updateProjectStripOverflow() {
+  const viewport = projectTabsViewport;
+  const strip = projectStrip;
+  if (!viewport || !strip) return { overflow: false, max: 0 };
+  const hasTabs = Boolean(projectTabsTrack?.querySelector('.project-tab'));
+  let overflow = hasTabs && strip.dataset.overflow === 'true';
+  let max = 0;
+  if (hasTabs) {
+    for (let pass = 0; pass < 4; pass += 1) {
+      max = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+      const next = max > 1;
+      if (next === overflow) break;
+      overflow = next;
+      strip.dataset.overflow = overflow ? 'true' : 'false';
+    }
+  } else if (strip.dataset.overflow !== 'false') {
+    strip.dataset.overflow = 'false';
+  }
+  if (!hasTabs || !overflow) {
+    if (stripLeftArrow) stripLeftArrow.disabled = true;
+    if (stripRightArrow) stripRightArrow.disabled = true;
+    strip.dataset.overflow = 'false';
+    strip.dataset.canLeft = 'false';
+    strip.dataset.canRight = 'false';
+    return { overflow: false, max: 0 };
+  }
+  const scrollLeft = viewport.scrollLeft;
+  const canLeft = scrollLeft > 0.5;
+  const canRight = scrollLeft < max - 0.5;
+  if (stripLeftArrow) stripLeftArrow.disabled = !canLeft;
+  if (stripRightArrow) stripRightArrow.disabled = !canRight;
+  strip.dataset.canLeft = String(canLeft);
+  strip.dataset.canRight = String(canRight);
+  return { overflow: true, max };
+}
+
+// 箭头一步 = 第一个完整可见标签的宽 + 轨道实际列间距；没有完整标签时用首个标签宽。
+// 步长至少 24px，落点夹在可滚动范围内；只滚标签视口，不改当前项目或顺序。
+function scrollProjectTabsByOneTab(direction) {
+  const viewport = projectTabsViewport;
+  if (!viewport || !projectTabsTrack) return;
+  const max = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+  if (max <= 1) return;
+  const tabs = [...projectTabsTrack.querySelectorAll('.project-tab')];
+  if (!tabs.length) return;
+  const viewRect = viewport.getBoundingClientRect();
+  const fullyVisible = tabs.filter((tab) => {
+    const rect = tab.getBoundingClientRect();
+    return rect.width > 0 && rect.left >= viewRect.left - 1 && rect.right <= viewRect.right + 1;
+  });
+  const rawGap = Number.parseFloat(window.getComputedStyle(projectTabsTrack).columnGap || '0');
+  const gap = Number.isFinite(rawGap) ? rawGap : 0;
+  const reference = fullyVisible[0] || tabs[0];
+  const step = Math.max(24, reference.getBoundingClientRect().width + gap);
+  const current = viewport.scrollLeft;
+  const target = Math.max(0, Math.min(max, current + direction * step));
+  const delta = target - current;
+  if (Math.abs(delta) < 0.5) return;
+  viewport.scrollBy({ left: delta, behavior: projectReorderScrollBehavior() });
+  updateProjectStripOverflow();
+}
+
+// 只有确实溢出时才把纵向滚轮增量转换为标签条的横向滚动；横向触控板与未溢出时的页面纵滚保持原生。
+function handleProjectTabsViewportWheel(event) {
+  if (!projectTabsViewport || event.ctrlKey) return;
+  const max = projectTabsViewport.scrollWidth - projectTabsViewport.clientWidth;
+  if (max <= 1) return;
+  if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+  event.preventDefault();
+  const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? projectTabsViewport.clientWidth : 1;
+  projectTabsViewport.scrollLeft = Math.max(0, Math.min(max, projectTabsViewport.scrollLeft + event.deltaY * scale));
+  updateProjectStripOverflow();
+}
+
+let projectStripLayoutFrame = 0;
+// 尺寸、字体或箭头占位改变后按真实布局重算箭头，并让当前标签保持可见（只滚标签视口）。
+function scheduleProjectStripLayoutRefresh() {
+  if (projectStripLayoutFrame) return;
+  projectStripLayoutFrame = requestAnimationFrame(() => {
+    projectStripLayoutFrame = 0;
+    updateProjectStripOverflow();
+    ensureCurrentProjectTabVisible();
+  });
+}
+
+function ensureCurrentProjectTabVisible() {
+  const current = projectTabsTrack?.querySelector('.project-tab.is-current');
+  if (!current?.dataset.projectRoot) return;
+  ensureProjectTabVisible(current.dataset.projectRoot);
+}
+
 // 项目标签条只读 projectOrder（服务端规范化后的顺序）来排；最近历史与当前项目只决定谁有资格显示。
 // 顺序本身不在这里改：点击已有标签、切换回旧项目都不重排，新项目由服务端排第一。
 function renderProjectTabs() {
@@ -870,49 +967,54 @@ function renderProjectTabs() {
     const empty = makeElement('span', 'project-strip-empty', NO_PROJECT_LABEL);
     empty.title = '尚未选择项目；请从首个菜单选择项目目录';
     projectTabsTrack.replaceChildren(empty);
-    return;
-  }
-  projectTabsTrack.replaceChildren(...tabs.map((tab) => {
-    const item = makeElement('div', tab.current ? 'project-tab is-current' : 'project-tab');
-    item.setAttribute('role', 'listitem');
-    item.dataset.projectRoot = tab.root;
-    const nameButton = makeElement('button', 'project-tab-name');
-    nameButton.type = 'button';
-    nameButton.title = tab.root;
-    nameButton.dataset.projectRoot = tab.root;
-    nameButton.setAttribute('aria-keyshortcuts', 'Shift+ArrowLeft Shift+ArrowRight');
-    if (tab.current) nameButton.setAttribute('aria-current', 'true');
-    const label = makeElement('span', 'project-tab-label');
-    label.append(makeElement('span', 'project-tab-name-text', tab.label));
-    nameButton.append(label);
-    nameButton.addEventListener('click', () => selectProjectTab(tab.root));
-    item.append(nameButton);
-    // 只有确实还在最近历史里的标签才带原生 ×；它是名称按钮的兄弟，不嵌套、不触发切换或拖动。
-    if (tab.inHistory) {
-      const removeButton = makeElement('button', 'project-tab-remove', '×');
-      removeButton.type = 'button';
-      removeButton.title = tab.root;
-      removeButton.dataset.projectRoot = tab.root;
-      removeButton.setAttribute('aria-label', `从最近工作区移除「${tab.label}」`);
-      removeButton.disabled = removingRecentKeys.has(recentWorkspaceKey(tab.root));
-      removeButton.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        void removeRecentRoot(tab.root, removeButton);
-      });
-      item.append(removeButton);
+  } else {
+    projectTabsTrack.replaceChildren(...tabs.map((tab) => {
+      const item = makeElement('div', tab.current ? 'project-tab is-current' : 'project-tab');
+      item.setAttribute('role', 'listitem');
+      item.dataset.projectRoot = tab.root;
+      const nameButton = makeElement('button', 'project-tab-name');
+      nameButton.type = 'button';
+      nameButton.title = tab.root;
+      nameButton.dataset.projectRoot = tab.root;
+      nameButton.setAttribute('aria-keyshortcuts', 'Shift+ArrowLeft Shift+ArrowRight');
+      if (tab.current) nameButton.setAttribute('aria-current', 'true');
+      const label = makeElement('span', 'project-tab-label');
+      const nameText = makeElement('span', 'project-tab-name-text', tab.label);
+      label.append(nameText);
+      // 只有模型判定重名时才追加低强调的最短父目录链；完整路径始终留在 title 上。
+      if (tab.parent) label.append(makeElement('span', 'project-tab-parent', `· ${tab.parent}`));
+      nameButton.append(label);
+      nameButton.addEventListener('click', () => selectProjectTab(tab.root));
+      item.append(nameButton);
+      // 只有确实还在最近历史里的标签才带原生 ×；它是名称按钮的兄弟，不嵌套、不触发切换或拖动。
+      if (tab.inHistory) {
+        const removeButton = makeElement('button', 'project-tab-remove', '×');
+        removeButton.type = 'button';
+        removeButton.title = tab.root;
+        removeButton.dataset.projectRoot = tab.root;
+        removeButton.setAttribute('aria-label', `从最近工作区移除「${tab.display}」`);
+        removeButton.disabled = removingRecentKeys.has(recentWorkspaceKey(tab.root));
+        removeButton.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          void removeRecentRoot(tab.root, removeButton);
+        });
+        item.append(removeButton);
+      }
+      return item;
+    }));
+    if (focusedTab) {
+      [...projectTabsTrack.querySelectorAll('.project-tab-name')]
+        .find((button) => button.dataset.projectRoot === focusedTab)
+        ?.focus({ preventScroll: true });
+    } else if (focusedRemove) {
+      [...projectTabsTrack.querySelectorAll('.project-tab-remove')]
+        .find((button) => button.dataset.projectRoot === focusedRemove)
+        ?.focus({ preventScroll: true });
     }
-    return item;
-  }));
-  if (focusedTab) {
-    [...projectTabsTrack.querySelectorAll('.project-tab-name')]
-      .find((button) => button.dataset.projectRoot === focusedTab)
-      ?.focus({ preventScroll: true });
-  } else if (focusedRemove) {
-    [...projectTabsTrack.querySelectorAll('.project-tab-remove')]
-      .find((button) => button.dataset.projectRoot === focusedRemove)
-      ?.focus({ preventScroll: true });
   }
+  updateProjectStripOverflow();
+  ensureCurrentProjectTabVisible();
 }
 
 function selectProjectTab(root) {
@@ -3510,6 +3612,8 @@ async function refreshRecentWorkspaces() {
 async function removeRecentRoot(root, removeButton) {
   const key = recentWorkspaceKey(root);
   if (!key || removingRecentKeys.has(key)) return;
+  // 提示用标签上实际可见的名称（重名时含父目录短链），对话框胶囊与标签条共享同一文案。
+  const removedLabel = projectTabLabelText(root);
   // 是否当前项目在发起时确定：当前项被移除后仍保持当前，只从最近历史消失。
   const wasCurrent = projectRootKey(root) === projectRootKey(snapshot?.root);
   removingRecentKeys.add(key);
@@ -3519,8 +3623,8 @@ async function removeRecentRoot(root, removeButton) {
     setRecentWorkspaces(result.workspaces);
     if (Array.isArray(result.projectOrder)) setProjectOrder(result.projectOrder);
     const message = wasCurrent
-      ? `已从最近工作区移除「${workspaceLabel(root)}」，当前项目仍保留到切换后`
-      : `已从最近工作区移除「${workspaceLabel(root)}」`;
+      ? `已从最近工作区移除「${removedLabel}」，当前项目仍保留到切换后`
+      : `已从最近工作区移除「${removedLabel}」`;
     setNotice(message);
     if (pathDialog.open) setBrowserStatus(message);
     if (result.projectOrderError) {
@@ -3725,6 +3829,16 @@ updateResponsiveView();
 directoryActionsToggle?.addEventListener('click', () => toggleDirectoryMenu(directoryActionsToggle));
 openProjectDirectoryButton?.addEventListener('click', () => void openSelectedDirectory());
 projectTabsTrack?.addEventListener('keydown', handleProjectTabKeyDown);
+stripLeftArrow?.addEventListener('click', () => scrollProjectTabsByOneTab(-1));
+stripRightArrow?.addEventListener('click', () => scrollProjectTabsByOneTab(1));
+projectTabsViewport?.addEventListener('scroll', updateProjectStripOverflow, { passive: true });
+projectTabsViewport?.addEventListener('wheel', handleProjectTabsViewportWheel, { passive: false });
+window.addEventListener('resize', scheduleProjectStripLayoutRefresh, { passive: true });
+if (typeof window.ResizeObserver === 'function' && projectTabsViewport) {
+  const observer = new window.ResizeObserver(scheduleProjectStripLayoutRefresh);
+  observer.observe(projectTabsViewport);
+  if (projectTabsTrack) observer.observe(projectTabsTrack);
+}
 manualRootButton.addEventListener('click', () => showPathDialog());
 initializeButton.addEventListener('click', () => {
   closeDirectoryMenu(true);

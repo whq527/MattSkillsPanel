@@ -34,12 +34,18 @@
           </div>
         </div>
 
-        <div id="project-strip" class="project-strip">
+        <div id="project-strip" class="project-strip" data-overflow="false" data-can-left="false" data-can-right="false">
+          <button type="button" id="strip-left" class="strip-arrow strip-arrow-left" aria-label="向左滚动项目标签" title="向左滚动一个项目标签" disabled>
+            <svg aria-hidden="true" viewBox="0 0 16 16" focusable="false"><path d="M10 3.5 5.5 8 10 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
           <div id="project-tabs-viewport" class="project-tabs-viewport">
             <div id="project-tabs-track" class="project-tabs-track" role="list" aria-label="项目标签">
               <span class="project-strip-empty" title="尚未选择项目；请从首个菜单选择项目目录">未选择项目</span>
             </div>
           </div>
+          <button type="button" id="strip-right" class="strip-arrow strip-arrow-right" aria-label="向右滚动项目标签" title="向右滚动一个项目标签" disabled>
+            <svg aria-hidden="true" viewBox="0 0 16 16" focusable="false"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
         </div>
 
         <div class="toolbar-end">

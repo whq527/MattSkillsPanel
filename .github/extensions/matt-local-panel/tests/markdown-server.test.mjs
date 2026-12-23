@@ -1229,7 +1229,7 @@ test('two-row toolbar: row one holds the menu toggle, project tabs and right-end
   assert.match(styles, /\.toolbar-primary-row \{ flex-wrap: nowrap; gap: 8px; min-width: 0; \}/, '第一行不换行');
   assert.match(styles, /@media \(max-width: 440px\)[\s\S]*?\.toolbar-shortcuts-row \{\s*flex-wrap: nowrap;\s*gap: 4px;\s*\}/, '360–440px 第二行保持一行');
   assert.match(styles, /@media \(max-width: 440px\)[\s\S]*?\.toolbar-shortcuts-row \.toolbar-button \{[^}]*padding: 5px;[^}]*font-size: \.72rem;/);
-  assert.match(styles, /button:where\(:not\(\.project-tab-name\):not\(\.project-tab-remove\)\) \{/, '标签名按钮与移除按钮不继承全局绿色按钮外观');
+  assert.match(styles, /button:where\(:not\(\.project-tab-name\):not\(\.project-tab-remove\):not\(\.strip-arrow\)\) \{/, '标签名按钮、移除按钮与溢出箭头不继承全局绿色按钮外观');
   assert.match(client, /function renderProjectTabs\(/);
   assert.match(client, /function selectProjectTab\(/);
   assert.doesNotMatch(client, /renderRecentWorkspacesMenu|toggleRecentWorkspacesMenu|directorySwitchButton|directoryOpenButton/);

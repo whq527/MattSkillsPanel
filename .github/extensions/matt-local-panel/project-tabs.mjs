@@ -54,6 +54,94 @@ export function projectFolderName(root) {
   return parts.at(-1) || normalized;
 }
 
+function rootSeparator(root) {
+  const backslashes = (root.match(/\\/g) || []).length;
+  const slashes = (root.match(/\//g) || []).length;
+  if (!backslashes) return '/';
+  if (!slashes) return '\\';
+  return root.lastIndexOf('\\') > root.lastIndexOf('/') ? '\\' : '/';
+}
+
+// 根路径拆成「文件夹名 + 祖先段」；盘符与 POSIX 根段都作为最上层祖先保留，方便必要时区分。
+function describeRootSegments(root) {
+  const normalized = normalizeProjectRoot(root);
+  const parts = normalized ? normalized.split(/[\\/]+/).filter(Boolean) : [];
+  const name = parts.at(-1) || normalized;
+  const parents = parts.length && name === parts.at(-1) ? parts.slice(0, -1) : [];
+  return { name, parents, sep: rootSeparator(normalized) };
+}
+
+function parentChainAt(entry, depth) {
+  if (!entry.parents.length) return '';
+  return entry.parents.slice(-Math.min(depth, entry.parents.length)).join(entry.sep);
+}
+
+function isCaseInsensitiveRoot(root, platform) {
+  return platform === 'win32' || /^[a-zA-Z]:[\\/]/.test(root);
+}
+
+/**
+ * 纯标签文案模型：默认只取文件夹名；只有不同路径的文件夹名相同时，
+ * 才为这个重名组逐级向上找「最短且能与其他每个同组成员区分」的父目录链（必要时带到盘符/根）。
+ * 冲突消失后重新调用即恢复只显示文件夹名。返回与输入清洗结果对齐的
+ * [{ root, key, name, parent, display }]，display 形如「文件夹名 · 父链」或仅文件夹名。
+ */
+export function projectTabLabelModels(rawRoots, platform = detectPlatform()) {
+  const roots = sanitizeProjectOrder(rawRoots, platform);
+  const entries = roots.map((root) => {
+    const parsed = describeRootSegments(root);
+    return {
+      root,
+      key: projectRootKey(root, platform),
+      name: parsed.name,
+      parents: parsed.parents,
+      sep: parsed.sep,
+      fold: isCaseInsensitiveRoot(root, platform),
+    };
+  });
+  const contexts = new Array(entries.length).fill('');
+  const groups = new Map();
+  entries.forEach((entry, index) => {
+    const groupKey = entry.fold ? entry.name.toLowerCase() : entry.name;
+    if (!groups.has(groupKey)) groups.set(groupKey, []);
+    groups.get(groupKey).push(index);
+  });
+  const sameChain = (leftIndex, leftChain, rightIndex, rightChain) => {
+    const fold = entries[leftIndex].fold || entries[rightIndex].fold;
+    return (fold ? leftChain.toLowerCase() : leftChain) === (fold ? rightChain.toLowerCase() : rightChain);
+  };
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const pending = new Set(group);
+    const maxDepth = Math.max(...group.map((index) => entries[index].parents.length));
+    for (let depth = 1; depth <= maxDepth && pending.size; depth += 1) {
+      const chains = new Map(group.map((index) => [index, parentChainAt(entries[index], depth)]));
+      for (const index of [...pending]) {
+        const mine = chains.get(index);
+        if (!mine) continue;
+        const distinct = group.every((other) => other === index || !sameChain(index, mine, other, chains.get(other)));
+        if (distinct) {
+          contexts[index] = mine;
+          pending.delete(index);
+        }
+      }
+    }
+    for (const index of pending) {
+      contexts[index] = parentChainAt(entries[index], entries[index].parents.length);
+    }
+  }
+  return entries.map((entry, index) => {
+    const parent = contexts[index];
+    return {
+      root: entry.root,
+      key: entry.key,
+      name: entry.name,
+      parent,
+      display: parent ? `${entry.name} · ${parent}` : entry.name,
+    };
+  });
+}
+
 /** 候选集 = 最近工作区历史 ∪ 当前项目，按路径身份去重。 */
 export function projectCandidates(recentWorkspaces, currentRoot, platform = detectPlatform()) {
   const current = normalizeProjectRoot(currentRoot);
@@ -65,7 +153,7 @@ export function projectCandidates(recentWorkspaces, currentRoot, platform = dete
 
 /**
  * 标签条显示模型：只信规范化项目顺序，取其中仍在候选集内的条目，保持顺序原样。
- * 返回 [{ root, key, label, current }]；根路径写法使用顺序文件里的首次写法。
+ * 返回 [{ root, key, label, parent, display, current, inHistory }]；根路径写法使用顺序文件里的首次写法。
  */
 export function visibleProjectTabs({ order, recentWorkspaces = [], currentRoot = null, platform = detectPlatform() } = {}) {
   const candidates = new Set(projectCandidates(recentWorkspaces, currentRoot, platform).map((root) => projectRootKey(root, platform)));
@@ -76,18 +164,17 @@ export function visibleProjectTabs({ order, recentWorkspaces = [], currentRoot =
       .filter(Boolean),
   );
   const currentKey = projectRootKey(currentRoot, platform);
-  return sanitizeProjectOrder(order, platform)
-    .filter((root) => candidates.has(projectRootKey(root, platform)))
-    .map((root) => {
-      const key = projectRootKey(root, platform);
-      return {
-        root,
-        key,
-        label: projectFolderName(root),
-        current: Boolean(currentKey && key === currentKey),
-        inHistory: recentKeys.has(key),
-      };
-    });
+  const visibleRoots = sanitizeProjectOrder(order, platform).filter((root) => candidates.has(projectRootKey(root, platform)));
+  const labels = projectTabLabelModels(visibleRoots, platform);
+  return labels.map((label) => ({
+    root: label.root,
+    key: label.key,
+    label: label.name,
+    parent: label.parent,
+    display: label.display,
+    current: Boolean(currentKey && label.key === currentKey),
+    inHistory: recentKeys.has(label.key),
+  }));
 }
 
 /**

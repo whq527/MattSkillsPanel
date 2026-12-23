@@ -119,6 +119,8 @@ button {
 }
 /* 两行顶栏：第一行是菜单开关 + 项目标签条 + 靠右的三枚图标按钮，第二行是快捷操作。 */
 .toolbar-primary-row { flex-wrap: nowrap; gap: 8px; min-width: 0; }
+/* 窄栏溢出封顶用容器单位量第一行的真实宽度（不受页面滚动条影响），不含 shell 内边距。 */
+.toolbar-primary-row { container-type: inline-size; }
 .toolbar-shortcuts-row {
   padding-top: 6px;
   margin-top: 8px;
@@ -160,7 +162,7 @@ button {
 }
 .bug-icon { width: 16px; height: 16px; flex: none; }
 
-/* 项目标签条（方案 B · 硬边印章）。04 只读：没有 ×、拖拽、溢出箭头、滚轮转横向滚动与父目录短名。 */
+/* 项目标签条（方案 B · 硬边印章）：固定菜单 + 可横向滚动的标签视口 + 右侧三钮；仅在真实溢出时显示两端箭头。 */
 .project-strip { position: relative; display: flex; flex: 1 1 0%; align-items: center; gap: 4px; height: 34px; min-width: 0; }
 .project-tabs-viewport {
   flex: 1 1 auto;
@@ -186,6 +188,43 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.project-strip[data-overflow="false"] .strip-arrow { display: none; }
+/* 两端 28×28 硬边方钮：默认纸面 + 2px 边 + 硬投影；悬浮/聚焦有反馈，到端点时原生禁用、无投影、低不透明度。 */
+.strip-arrow {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 2px solid var(--frame);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: var(--hard-shadow-sm);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--ease), border-color var(--ease), color var(--ease), box-shadow var(--ease), transform var(--ease);
+}
+.strip-arrow svg { display: block; width: 14px; height: 14px; }
+.strip-arrow:hover:not(:disabled) {
+  color: var(--on-accent);
+  background: var(--accent);
+  box-shadow: 3px 3px 0 var(--shadow);
+  transform: translate(-1px, -1px);
+}
+.strip-arrow:active:not(:disabled) { transform: none; }
+.strip-arrow:disabled {
+  cursor: default;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: none;
+  opacity: .38;
+}
+.strip-arrow:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .project-tab {
   position: relative;
   display: flex;
@@ -239,7 +278,20 @@ button {
 .project-tab-name:last-child { padding-right: 10px; }
 .project-tab-label { display: flex; align-items: baseline; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .project-tab-name-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-tab-parent {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  color: inherit;
+  font-size: .72em;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: .68;
+}
 .project-tab.is-current .project-tab-name { font-weight: 750; }
+.project-tab.is-current .project-tab-parent { opacity: .78; }
 .project-tab-name:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
 .project-tab.is-current .project-tab-name:focus-visible { outline-color: var(--on-accent); }
 /* 历史项常显的原生 ×：28×28 命中盒、低强调；悬浮/聚焦转危险色，当前签用 on-accent。 */
@@ -525,6 +577,7 @@ button.entry-card:active:not(:disabled) { transform: translateY(0); box-shadow: 
   button, .object-card, .entry-card { transition: none; }
   button:active:not(:disabled) { transform: none; }
   .project-tab, .project-tab-name, .project-tab-remove { transition: none; }
+  .strip-arrow, .project-tab-parent { transition: none; }
   .project-tabs-viewport { scroll-behavior: auto; }
   .is-refreshing .refresh-icon { animation: none; }
   /* 减少动效：命中只保留静态底色，不脉冲。 */
@@ -621,8 +674,8 @@ input {
   color: var(--ink);
   background: var(--surface);
 }
-/* 项目标签的名字按钮与常显移除按钮自带纸面样式，不能继承全局的绿色按钮外观。 */
-button:where(:not(.project-tab-name):not(.project-tab-remove)) {
+/* 项目标签的名字按钮、常显移除按钮与溢出箭头自带纸面样式，不能继承全局的绿色按钮外观。 */
+button:where(:not(.project-tab-name):not(.project-tab-remove):not(.strip-arrow)) {
   min-height: 34px;
   padding: 5px 12px;
   border: 2px solid var(--frame);
@@ -633,8 +686,8 @@ button:where(:not(.project-tab-name):not(.project-tab-remove)) {
   font-weight: 700;
   letter-spacing: .01em;
 }
-button:where(:not(.project-tab-name):not(.project-tab-remove)):hover:not(:disabled) { background: var(--accent-hover); transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--shadow); }
-button:where(:not(.project-tab-name):not(.project-tab-remove)):active:not(:disabled) {
+button:where(:not(.project-tab-name):not(.project-tab-remove):not(.strip-arrow)):hover:not(:disabled) { background: var(--accent-hover); transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--shadow); }
+button:where(:not(.project-tab-name):not(.project-tab-remove):not(.strip-arrow)):active:not(:disabled) {
   transform: translateY(3px);
   box-shadow: inset 0 2px 0 rgba(0, 0, 0, .2), 0 1px 0 var(--frame);
 }
@@ -1934,6 +1987,12 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .toolbar-end .toolbar-button-label { display: none; }
   .toolbar-end .toolbar-button-icon { display: inline-block; }
   .project-tab { max-width: var(--tab-max-narrow); }
+  /* 溢出时两端箭头占位 64px、窄栏固定占位合计约 256px：再把单标签上限压到标签视口能完整容纳的宽度。
+     第一行宽 = 容器宽 - 24px（shell 内边距）；360px 时封顶约 104px，带 × 标签仍完整可见。 */
+  .project-strip[data-overflow="true"] .project-tab,
+  .project-strip[data-overflow="true"] .project-tab-placeholder {
+    max-width: min(var(--tab-max-narrow), calc(100cqw - 232px));
+  }
   .toolbar-shortcuts-row { gap: 6px; }
   .toolbar-shortcuts-row .toolbar-button {
     flex: 1 1 auto;
@@ -1973,6 +2032,11 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 @media (max-width: 520px) {
   .shell { padding: 14px 10px 24px; }
   .toolbar-row { gap: 6px; }
+  /* shell 左右内边距在窄栏收到 10px，第一行宽 = 容器宽 - 20px，溢出封顶相应少减 4px。 */
+  .project-strip[data-overflow="true"] .project-tab,
+  .project-strip[data-overflow="true"] .project-tab-placeholder {
+    max-width: min(var(--tab-max-narrow), calc(100cqw - 236px));
+  }
   /* 窄屏同样跟随按钮定位，只让宽度撑满可用空间。 */
   .entry-chooser { width: calc(100vw - 24px); }
   .path-dialog { padding: 14px; }
@@ -2139,6 +2203,12 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .project-tab.is-current .project-tab-remove { color: CanvasText; background: Canvas; }
   .project-tab-remove:focus-visible { outline: 2px solid Highlight; }
   .project-strip-empty { color: CanvasText; }
+  .strip-arrow { color: CanvasText; background: Canvas; border-color: CanvasText; box-shadow: none; }
+  .strip-arrow:hover:not(:disabled) { color: HighlightText; background: Highlight; border-color: Highlight; }
+  .strip-arrow:disabled { color: CanvasText; background: Canvas; opacity: .55; }
+  .strip-arrow:focus-visible { outline: 2px solid Highlight; }
+  .project-tab-parent { color: inherit; opacity: 1; }
+  .project-tab.is-current .project-tab-parent { opacity: 1; }
 }
 
 /* 一级视图标签页与「文档」视图 */
