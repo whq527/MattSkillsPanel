@@ -924,6 +924,7 @@ test('MCP App adapter saves project order via app-only panel_save_project_order 
 
   const saved = await host.transport.saveProjectOrder([wsA, wsB]);
   assert.deepEqual(lowered(saved.projectOrder), [wsA.toLowerCase(), wsB.toLowerCase()]);
+  assert.deepEqual(lowered(saved.recentWorkspaces), [wsB.toLowerCase(), wsA.toLowerCase()], 'MCP App 保存结果透传最新最近历史');
   const saveCall = [...client.callLog].reverse().find((entry) => entry.name === 'panel_save_project_order');
   assert.ok(saveCall, 'MCP App 适配器调用 panel_save_project_order');
   assert.deepEqual(saveCall.arguments, {
@@ -1271,6 +1272,7 @@ test('MCP App adapter resets project order via app-only panel_reset_project_orde
 
   const reset = await host.transport.resetProjectOrder();
   assert.deepEqual(lowered(reset.projectOrder), [wsB.toLowerCase(), wsA.toLowerCase()]);
+  assert.deepEqual(lowered(reset.recentWorkspaces), [wsB.toLowerCase(), wsA.toLowerCase()], 'MCP App 恢复默认结果透传最新最近历史');
   const resetCall = [...client.callLog].reverse().find((entry) => entry.name === 'panel_reset_project_order');
   assert.ok(resetCall, 'MCP App 适配器调用 panel_reset_project_order');
   assert.deepEqual(resetCall.arguments, { instanceId: adapter.instanceId });

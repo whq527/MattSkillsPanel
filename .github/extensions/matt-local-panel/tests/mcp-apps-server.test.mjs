@@ -793,10 +793,10 @@ test('app-only MCP tools match HTTP API semantics across search, handoff, prompt
     const res = await fetch(`${origin}${endpoint}`);
     return { status: res.status, body: await res.json() };
   };
-  const httpPost = async (endpoint, body = {}) => {
+  const httpPost = async (endpoint, body = {}, extraHeaders = {}) => {
     const res = await fetch(`${origin}${endpoint}`, {
       method: 'POST',
-      headers: { origin, 'content-type': 'application/json' },
+      headers: { origin, 'content-type': 'application/json', ...extraHeaders },
       body: JSON.stringify(body),
     });
     return { status: res.status, body: await res.json() };
@@ -967,6 +967,9 @@ test('app-only MCP tools match HTTP API semantics across search, handoff, prompt
 
   // 7) Recent workspaces list & remove parity.
   await httpPost('/api/select-root', { root: wsB });
+  // MCP 与 HTTP 各用独立数据目录/服务；为 HTTP 侧登记与 MCP view-1 同步的发起视图实例上下文。
+  await httpPost('/api/select-root', { root: wsA }, { 'X-Panel-Instance': 'view-1' });
+  await httpPost('/api/select-root', { root: wsB }, { 'X-Panel-Instance': 'view-1' });
   const mcpRecent = await callTool('panel_list_recent_workspaces');
   const httpRecent = await httpGet('/api/recent-workspaces');
   assert.equal(mcpRecent.isError, false);
@@ -974,7 +977,7 @@ test('app-only MCP tools match HTTP API semantics across search, handoff, prompt
   assert.equal(mcpRecent.structuredContent.workspaces.length, 2);
 
   const mcpRemoved = await callTool('panel_remove_recent_workspace', { instanceId: 'view-1', root: wsA });
-  const httpRemoved = await httpPost('/api/recent-workspaces/remove', { root: wsA });
+  const httpRemoved = await httpPost('/api/recent-workspaces/remove', { root: wsA }, { 'X-Panel-Instance': 'view-1' });
   assert.equal(mcpRemoved.isError, false);
   assert.deepEqual(mcpRemoved.structuredContent, httpRemoved.body);
   assert.equal(mcpRemoved.structuredContent.workspaces.some((item) => item.toLowerCase() === wsA.toLowerCase()), false);

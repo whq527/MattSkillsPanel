@@ -1,99 +1,20 @@
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { createPanelServer } from '../server.mjs';
 import { PROJECT_ORDER_FILENAME } from '../project-order.mjs';
 import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
-
-async function makeTempDir(t, prefix) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-async function makeWorkspace(t, prefix, feature = 'demo') {
-  const raw = await mkdtemp(path.join(os.tmpdir(), prefix));
-  t.after(() => rm(raw, { recursive: true, force: true }));
-  const root = await realpath(raw);
-  await mkdir(path.join(root, '.scratch', feature, 'issues'), { recursive: true });
-  await writeFile(path.join(root, '.scratch', feature, 'spec.md'), `# ${feature}\n\nStatus: open\n`, 'utf8');
-  await writeFile(
-    path.join(root, '.scratch', feature, 'issues', '01-sample.md'),
-    '# 1: Sample\n\nType: task\nStatus: ready-for-agent\n\nbody\n',
-    'utf8',
-  );
-  return root;
-}
-
-function apiHeaders(origin, instanceId) {
-  const headers = {
-    'Content-Type': 'application/json',
-    Origin: origin,
-    'Sec-Fetch-Site': 'same-origin',
-  };
-  if (instanceId !== undefined) headers['X-Panel-Instance'] = instanceId;
-  return headers;
-}
-
-async function postApi(url, pathname, body, instanceId) {
-  const origin = new URL(url).origin;
-  const response = await fetch(new URL(pathname, url), {
-    method: 'POST',
-    headers: apiHeaders(origin, instanceId),
-    body: JSON.stringify(body),
-  });
-  return { status: response.status, json: await response.json() };
-}
-
-async function getApi(url, pathname, instanceId) {
-  const headers = {};
-  if (instanceId !== undefined) headers['X-Panel-Instance'] = instanceId;
-  const response = await fetch(new URL(pathname, url), { headers });
-  return { status: response.status, json: await response.json() };
-}
-
-async function readJson(filePath) {
-  return JSON.parse(await readFile(filePath, 'utf8'));
-}
-
-async function orderOnDisk(dir) {
-  return readJson(path.join(dir, PROJECT_ORDER_FILENAME));
-}
-
-async function recentOnDisk(dir) {
-  return readJson(path.join(dir, RECENT_WORKSPACES_FILENAME));
-}
-
-async function leftoverTemps(dir) {
-  return (await readdir(dir)).filter((name) => name.startsWith('.project-order-') && name.endsWith('.tmp'));
-}
-
-function rawRequest(url, { method = 'POST', pathname, headers = {}, body = '' }) {
-  const target = new URL(url);
-  return new Promise((resolve, reject) => {
-    const request = http.request({
-      host: target.hostname,
-      port: target.port,
-      method,
-      path: pathname,
-      headers,
-    }, (response) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try { json = JSON.parse(text); } catch { /* 保留原始文本 */ }
-        resolve({ status: response.statusCode, text, json });
-      });
-    });
-    request.on('error', reject);
-    request.end(body);
-  });
-}
+import {
+  getApi,
+  leftoverTemps,
+  makeTempDir,
+  makeWorkspace,
+  orderOnDisk,
+  postApi,
+  rawRequest,
+  recentOnDisk,
+} from './panel-http-harness.mjs';
 
 test('HTTP explicit save overwrites the complete normalized order, persists across restart, and leaves current, recent history and scan snapshot unchanged', async (t) => {
   const dataDir = await makeTempDir(t, 'matt-save-data-');
@@ -120,6 +41,7 @@ test('HTTP explicit save overwrites the complete normalized order, persists acro
     }, 'tab-1');
     assert.equal(saved.status, 200);
     assert.deepEqual(saved.json.projectOrder, [rootA, rootB, rootC]);
+    assert.deepEqual(saved.json.recentWorkspaces, [rootC, rootB, rootA], '保存响应回传磁盘最新最近历史');
     assert.equal('projectOrderError' in saved.json, false);
     assert.deepEqual(await orderOnDisk(dataDir), [rootA, rootB, rootC]);
     assert.deepEqual(await recentOnDisk(dataDir), beforeRecent, '显式保存不改写最近工作区历史');
@@ -182,6 +104,7 @@ test('multi-tab shared data directory: last successful explicit save wins and ev
     const savedByA = await postApi(server.url, '/api/project-order', { projectOrder: [rootA, rootB] }, 'tab-a');
     assert.equal(savedByA.status, 200);
     assert.deepEqual(savedByA.json.projectOrder, [rootA, rootB]);
+    assert.deepEqual(savedByA.json.recentWorkspaces, [rootB, rootA]);
     assert.deepEqual(await orderOnDisk(dataDir), [rootA, rootB]);
 
     // 标签页 B 的下一次会话响应看到磁盘最新顺序，而不是自己的陈旧内存顺序。
@@ -256,6 +179,12 @@ test('HTTP explicit save rejects non-arrays, non-string entries, blank roots, ba
     const unknownInstance = await postApi(server.url, '/api/project-order', { projectOrder: [rootA, rootB, rootC] }, 'ghost-tab');
     assert.equal(unknownInstance.status, 409);
     assert.equal(unknownInstance.json.code, 'INSTANCE_EXPIRED');
+    for (const missing of [undefined, '']) {
+      const missingHeader = await postApi(server.url, '/api/project-order', { projectOrder: [rootA, rootB, rootC] }, missing);
+      assert.equal(missingHeader.status, 400, `missing/blank instance header (${JSON.stringify(missing)})`);
+      assert.equal(typeof missingHeader.json.error, 'string');
+      assert.equal('projectOrder' in missingHeader.json, false);
+    }
 
     assert.equal(await readFile(path.join(dataDir, PROJECT_ORDER_FILENAME), 'utf8'), orderBefore, '所有被拒请求不改顺序文件');
     assert.equal(await readFile(path.join(dataDir, RECENT_WORKSPACES_FILENAME), 'utf8'), recentBefore, '所有被拒请求不改最近历史');
@@ -403,7 +332,7 @@ test('HTTP explicit save on a read-only confirmed order file fails as a request 
   }
 });
 
-test('HTTP explicit save works through the legacy default instance when no instance header is sent', async (t) => {
+test('HTTP explicit save requires a valid initiating instance context and never falls back to the default instance', async (t) => {
   const dataDir = await makeTempDir(t, 'matt-save-legacy-data-');
   const rootA = await makeWorkspace(t, 'matt-save-legacy-a-');
   const rootB = await makeWorkspace(t, 'matt-save-legacy-b-');
@@ -411,10 +340,63 @@ test('HTTP explicit save works through the legacy default instance when no insta
 
   const server = await createPanelServer({ dataDirectory: dataDir });
   try {
-    const saved = await postApi(server.url, '/api/project-order', { projectOrder: [rootA, rootB] });
+    const before = await readFile(path.join(dataDir, PROJECT_ORDER_FILENAME), 'utf8');
+    assert.deepEqual(JSON.parse(before), [rootB, rootA], '启动时按最近历史种子生成默认顺序');
+    const missing = await postApi(server.url, '/api/project-order', { projectOrder: [rootA, rootB] });
+    assert.equal(missing.status, 400, '缺少实例头必须被拒绝');
+    assert.equal(typeof missing.json.error, 'string');
+    const blank = await postApi(server.url, '/api/project-order', { projectOrder: [rootA, rootB] }, '');
+    assert.equal(blank.status, 400, '空白实例头必须被拒绝');
+    assert.equal(await readFile(path.join(dataDir, PROJECT_ORDER_FILENAME), 'utf8'), before, '被拒请求不写顺序文件');
+    assert.deepEqual(await recentOnDisk(dataDir), [rootB, rootA], '被拒请求不改最近历史');
+    assert.deepEqual(await leftoverTemps(dataDir), []);
+
+    const session = await getApi(server.url, '/api/session', 'tab-save');
+    assert.equal(session.status, 200);
+    const saved = await postApi(server.url, '/api/project-order', { projectOrder: [rootA, rootB] }, 'tab-save');
     assert.equal(saved.status, 200);
-    assert.deepEqual(saved.json.projectOrder, [rootA, rootB], '缺实例头时按默认实例（当前为空）与最近历史规范化');
+    assert.deepEqual(saved.json.projectOrder, [rootA, rootB]);
+    assert.deepEqual(saved.json.recentWorkspaces, [rootB, rootA]);
     assert.deepEqual(await orderOnDisk(dataDir), [rootA, rootB]);
+  } finally {
+    await server.close();
+  }
+});
+
+test('HTTP save and reset responses carry freshly-read recent history so a stale tab can show projects added in another tab', async (t) => {
+  const dataDir = await makeTempDir(t, 'matt-save-membership-data-');
+  const rootA = await makeWorkspace(t, 'matt-save-membership-a-');
+  const rootB = await makeWorkspace(t, 'matt-save-membership-b-');
+  const rootC = await makeWorkspace(t, 'matt-save-membership-c-');
+  const rootD = await makeWorkspace(t, 'matt-save-membership-d-');
+
+  const server = await createPanelServer({ dataDirectory: dataDir, sessionWorkingDirectory: rootA });
+  try {
+    await getApi(server.url, '/api/session', 'tab-a');
+    for (const root of [rootA, rootB, rootC]) {
+      const selected = await postApi(server.url, '/api/select-root', { root }, 'tab-a');
+      assert.equal(selected.status, 200);
+    }
+    // tab-b 选择了新项目 D：磁盘历史/顺序都包含 D，而 tab-a 的本地最近历史仍是 [C, B, A]。
+    const selectedD = await postApi(server.url, '/api/select-root', { root: rootD }, 'tab-b');
+    assert.equal(selectedD.status, 200);
+    assert.deepEqual(selectedD.json.recentWorkspaces, [rootD, rootC, rootB, rootA]);
+    assert.deepEqual(selectedD.json.projectOrder, [rootD, rootC, rootB, rootA]);
+    const recentBefore = await readFile(path.join(dataDir, RECENT_WORKSPACES_FILENAME), 'utf8');
+
+    const saved = await postApi(server.url, '/api/project-order', { projectOrder: [rootA, rootB, rootC] }, 'tab-a');
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.json.recentWorkspaces, [rootD, rootC, rootB, rootA], '保存响应回传只读的最新磁盘历史');
+    assert.deepEqual(saved.json.projectOrder, [rootD, rootA, rootB, rootC], '缺失的新候选 D 按最近历史排最前');
+    assert.equal(await readFile(path.join(dataDir, RECENT_WORKSPACES_FILENAME), 'utf8'), recentBefore, '保存不写最近历史');
+    assert.deepEqual(await recentOnDisk(dataDir), [rootD, rootC, rootB, rootA]);
+    assert.deepEqual(await orderOnDisk(dataDir), [rootD, rootA, rootB, rootC]);
+
+    const reset = await postApi(server.url, '/api/project-order/reset', {}, 'tab-a');
+    assert.equal(reset.status, 200);
+    assert.deepEqual(reset.json.recentWorkspaces, [rootD, rootC, rootB, rootA], '恢复默认响应同样回传最新磁盘历史');
+    assert.deepEqual(reset.json.projectOrder, [rootD, rootC, rootB, rootA]);
+    assert.equal(await readFile(path.join(dataDir, RECENT_WORKSPACES_FILENAME), 'utf8'), recentBefore, '恢复默认不写最近历史');
   } finally {
     await server.close();
   }

@@ -1,71 +1,18 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { createPanelServer } from '../server.mjs';
 import { PROJECT_ORDER_FILENAME } from '../project-order.mjs';
-import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
-
-async function makeTempDir(t, prefix) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-async function makeWorkspace(t, prefix, feature = 'demo') {
-  const raw = await mkdtemp(path.join(os.tmpdir(), prefix));
-  t.after(() => rm(raw, { recursive: true, force: true }));
-  const root = await realpath(raw);
-  await mkdir(path.join(root, '.scratch', feature, 'issues'), { recursive: true });
-  await writeFile(path.join(root, '.scratch', feature, 'spec.md'), `# ${feature}\n\nStatus: open\n`, 'utf8');
-  await writeFile(
-    path.join(root, '.scratch', feature, 'issues', '01-sample.md'),
-    '# 1: Sample\n\nType: task\nStatus: ready-for-agent\n\nbody\n',
-    'utf8',
-  );
-  return root;
-}
-
-function apiHeaders(origin, instanceId) {
-  const headers = {
-    'Content-Type': 'application/json',
-    Origin: origin,
-    'Sec-Fetch-Site': 'same-origin',
-  };
-  if (instanceId !== undefined) headers['X-Panel-Instance'] = instanceId;
-  return headers;
-}
-
-async function postApi(url, pathname, body, instanceId) {
-  const origin = new URL(url).origin;
-  const response = await fetch(new URL(pathname, url), {
-    method: 'POST',
-    headers: apiHeaders(origin, instanceId),
-    body: JSON.stringify(body),
-  });
-  return { status: response.status, json: await response.json() };
-}
-
-async function getApi(url, pathname, instanceId) {
-  const headers = {};
-  if (instanceId !== undefined) headers['X-Panel-Instance'] = instanceId;
-  const response = await fetch(new URL(pathname, url), { headers });
-  return { status: response.status, json: await response.json() };
-}
-
-async function readJson(filePath) {
-  return JSON.parse(await readFile(filePath, 'utf8'));
-}
-
-async function orderOnDisk(dir) {
-  return readJson(path.join(dir, PROJECT_ORDER_FILENAME));
-}
-
-async function recentOnDisk(dir) {
-  return readJson(path.join(dir, RECENT_WORKSPACES_FILENAME));
-}
+import {
+  getApi,
+  makeTempDir,
+  makeWorkspace,
+  orderOnDisk,
+  postApi,
+  recentOnDisk,
+} from './panel-http-harness.mjs';
 
 test('HTTP remove with instance context: non-current leaves immediately, current stays until that view switches, then re-enters history on reload', async (t) => {
   const dataDir = await makeTempDir(t, 'matt-remove-data-');
@@ -261,7 +208,7 @@ test('removal succeeds with a candidate projection when cleaning project-order.j
   }
 });
 
-test('HTTP remove rejects cross-origin, invalid roots, invalid or unknown instance headers, and keeps old header-less callers working', async (t) => {
+test('HTTP remove rejects cross-origin, invalid roots, missing/invalid/unknown instance headers and never falls back to the default instance', async (t) => {
   const dataDir = await makeTempDir(t, 'matt-remove-sec-data-');
   const rootA = await makeWorkspace(t, 'matt-remove-sec-a-');
   const rootB = await makeWorkspace(t, 'matt-remove-sec-b-');
@@ -291,11 +238,19 @@ test('HTTP remove rejects cross-origin, invalid roots, invalid or unknown instan
     assert.deepEqual(await recentOnDisk(dataDir), [rootB, rootA], '被拒的请求不写最近历史或顺序');
     assert.deepEqual(await orderOnDisk(dataDir), [rootB, rootA]);
 
-    // 无实例头的旧调用方继续按默认实例处理（默认实例当前为空 → 被删项按非当前处理）。
-    const legacy = await postApi(server.url, '/api/recent-workspaces/remove', { root: rootA });
-    assert.equal(legacy.status, 200);
-    assert.deepEqual(legacy.json.workspaces, [rootB]);
-    assert.deepEqual(legacy.json.projectOrder, [rootB]);
+    // 缺少或空白实例头一律 400，绝不按默认实例处理，也不改动历史/顺序。
+    for (const missing of [undefined, '']) {
+      const missingHeader = await postApi(server.url, '/api/recent-workspaces/remove', { root: rootA }, missing);
+      assert.equal(missingHeader.status, 400, `missing/blank instance header (${JSON.stringify(missing)})`);
+      assert.equal(typeof missingHeader.json.error, 'string');
+    }
+    assert.deepEqual(await recentOnDisk(dataDir), [rootB, rootA], '缺少实例头的移除被拒，历史不变');
+    assert.deepEqual(await orderOnDisk(dataDir), [rootB, rootA], '缺少实例头的移除被拒，顺序不变');
+
+    const valid = await postApi(server.url, '/api/recent-workspaces/remove', { root: rootA }, 'tab-1');
+    assert.equal(valid.status, 200);
+    assert.deepEqual(valid.json.workspaces, [rootB]);
+    assert.deepEqual(valid.json.projectOrder, [rootB]);
   } finally {
     await server.close();
   }

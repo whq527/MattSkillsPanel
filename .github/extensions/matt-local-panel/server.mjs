@@ -81,6 +81,13 @@ function readInstanceIdHeader(request) {
   return value;
 }
 
+// 移除/保存/恢复默认必须以发起视图实例为上下文：缺失或非法实例头一律 400，不落到默认实例。
+function readRequiredInstanceIdHeader(request) {
+  const value = readInstanceIdHeader(request);
+  if (!value) throw new RequestError(400, '缺少标签页实例标识。');
+  return value;
+}
+
 function isAllowedQuery(request, url) {
   if (!url.search) return true;
   if (request.method !== 'GET' || url.pathname !== '/') return false;
@@ -279,17 +286,17 @@ export async function createPanelServer({
     }
 
     if (url.pathname === '/api/recent-workspaces/remove') {
-      const instanceId = readInstanceIdHeader(request);
+      const instanceId = readRequiredInstanceIdHeader(request);
       return jsonResponse(response, 200, await service.removeRecentWorkspace(body.root, instanceId));
     }
 
     if (url.pathname === '/api/project-order') {
-      const instanceId = readInstanceIdHeader(request);
+      const instanceId = readRequiredInstanceIdHeader(request);
       return jsonResponse(response, 200, await service.saveProjectOrder(body.projectOrder, instanceId));
     }
 
     if (url.pathname === '/api/project-order/reset') {
-      const instanceId = readInstanceIdHeader(request);
+      const instanceId = readRequiredInstanceIdHeader(request);
       return jsonResponse(response, 200, await service.resetProjectOrder(instanceId));
     }
 

@@ -60,8 +60,8 @@ async function postApi(url, pathname, body, extraHeaders = {}) {
   return { status: response.status, json: await response.json() };
 }
 
-async function getApi(url, pathname) {
-  const response = await fetch(new URL(pathname, url));
+async function getApi(url, pathname, headers = {}) {
+  const response = await fetch(new URL(pathname, url), { headers });
   return { status: response.status, json: await response.json() };
 }
 
@@ -176,7 +176,12 @@ test('server persists /api/select-root history across restarts on different port
     assert.equal(crossOrigin.status, 403);
 
     // Invalid payload for remove returns 400
-    const badRemove = await postApi(server1.url, '/api/recent-workspaces/remove', { root: '   ' });
+    const badRemove = await postApi(
+      server1.url,
+      '/api/recent-workspaces/remove',
+      { root: '   ' },
+      { 'X-Panel-Instance': 'tab-recent' },
+    );
     assert.equal(badRemove.status, 400);
   } finally {
     await server1.close();
@@ -192,14 +197,28 @@ test('server persists /api/select-root history across restarts on different port
     assert.equal(afterRestart.status, 200);
     assert.deepEqual(afterRestart.json.workspaces, [wsTwo, wsOne]);
 
+    // 移除最近工作区需要已注册的视图实例上下文；先登记一个视图实例。
+    const registered = await getApi(server2.url, '/api/session', { 'X-Panel-Instance': 'tab-recent' });
+    assert.equal(registered.status, 200);
+
     // Remove wsOne (with swapped casing on Windows)
     const removeTarget = process.platform === 'win32' ? wsOne.toLowerCase() : wsOne;
-    const removed = await postApi(server2.url, '/api/recent-workspaces/remove', { root: removeTarget });
+    const removed = await postApi(
+      server2.url,
+      '/api/recent-workspaces/remove',
+      { root: removeTarget },
+      { 'X-Panel-Instance': 'tab-recent' },
+    );
     assert.equal(removed.status, 200);
     assert.deepEqual(removed.json.workspaces, [wsTwo]);
 
     // Removing again is idempotent
-    const removedAgain = await postApi(server2.url, '/api/recent-workspaces/remove', { root: removeTarget });
+    const removedAgain = await postApi(
+      server2.url,
+      '/api/recent-workspaces/remove',
+      { root: removeTarget },
+      { 'X-Panel-Instance': 'tab-recent' },
+    );
     assert.equal(removedAgain.status, 200);
     assert.deepEqual(removedAgain.json.workspaces, [wsTwo]);
   } finally {

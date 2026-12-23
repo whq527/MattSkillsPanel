@@ -1,15 +1,16 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { enqueueDirectoryWrite, writeJsonListFile } from './json-list-store.mjs';
 import {
+  includesProjectRoot,
   normalizeProjectRoot,
+  projectCandidates,
+  projectDefaultOrder,
   projectRootKey,
   sanitizeProjectOrder,
 } from './project-tabs.mjs';
 
 export const PROJECT_ORDER_FILENAME = 'project-order.json';
-
-const writeQueues = new Map();
 
 function projectOrderPath(directory) {
   return path.join(directory, PROJECT_ORDER_FILENAME);
@@ -17,40 +18,28 @@ function projectOrderPath(directory) {
 
 export { sanitizeProjectOrder };
 
-function enqueueWrite(directory, task) {
-  const key = path.resolve(directory);
-  const previous = writeQueues.get(key) || Promise.resolve();
-  const current = previous.catch(() => {}).then(task);
-  writeQueues.set(key, current);
-  return current.finally(() => {
-    if (writeQueues.get(key) === current) writeQueues.delete(key);
-  });
-}
+/** 默认顺序（种子 / 恢复默认）的公开别名：与浏览器端共用 project-tabs.mjs 的同一实现。 */
+export const defaultProjectOrder = projectDefaultOrder;
 
 function sameOrder(left, right) {
   return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
-async function readStoredProjectOrder(directory, platform) {
-  try {
-    const raw = await readFile(projectOrderPath(directory), 'utf8');
-    return sanitizeProjectOrder(JSON.parse(raw), platform);
-  } catch {
-    // 缺失、空串、不可读、损坏 JSON、不是数组都只表示「还没有有效顺序」。
-    return [];
-  }
+/** 文件内容（解析后的原始值）是否已经逐项等于规范目标；缺失/损坏/非数组视为不匹配。 */
+function fileMatchesOrder(raw, order) {
+  return Array.isArray(raw) && sameOrder(raw, order);
 }
 
-/**
- * 显式重排/恢复默认的整表覆盖写入：同目录临时文件原子替换、按数据目录串行排队。
- * 传进来的数组先清洗（trim/去重/无 20 条上限）；写失败抛出带原因的 Error。
- */
-export async function writeProjectOrder(directory, entries, platform = process.platform) {
-  const sanitized = sanitizeProjectOrder(entries, platform);
-  return enqueueWrite(directory, async () => {
-    await writeOrderFile(directory, sanitized);
-    return sanitized;
-  });
+async function readProjectOrderFile(directory, platform) {
+  try {
+    const text = await readFile(projectOrderPath(directory), 'utf8');
+    const raw = JSON.parse(text);
+    if (!Array.isArray(raw)) return { stored: [], raw: null };
+    return { stored: sanitizeProjectOrder(raw, platform), raw };
+  } catch {
+    // 缺失、空串、不可读、损坏 JSON、不是数组都只表示「还没有有效顺序」。
+    return { stored: [], raw: null };
+  }
 }
 
 /**
@@ -89,7 +78,7 @@ export async function saveProjectOrder(directory, entries, {
     currentRoot,
     platform,
   });
-  return enqueueWrite(directory, async () => {
+  return enqueueDirectoryWrite(directory, async () => {
     await writeOrderFile(directory, order);
     return order;
   });
@@ -97,7 +86,7 @@ export async function saveProjectOrder(directory, entries, {
 
 /**
  * 显式恢复默认顺序：按调用时给定的最近历史（与当前项目）重算默认列表并整表覆盖写入。
- * 不删除文件；空候选且文件不存在时不写盘；当前文件已逐项等于默认时幂等不写。
+ * 不删除文件；空候选且文件不存在时不写盘；文件已是规范的默认列表时幂等不写。
  * 写盘失败抛出，磁盘保持操作前内容（原子替换），由服务层转为请求错误。
  */
 export async function resetProjectOrder(directory, {
@@ -105,56 +94,31 @@ export async function resetProjectOrder(directory, {
   currentRoot = null,
   platform = process.platform,
 } = {}) {
-  const order = defaultProjectOrder(recent, currentRoot, platform);
-  return enqueueWrite(directory, async () => {
-    const stored = await readStoredProjectOrder(directory, platform);
-    if (sameOrder(stored, order)) return order;
+  const order = projectDefaultOrder(recent, currentRoot, platform);
+  return enqueueDirectoryWrite(directory, async () => {
+    const { raw } = await readProjectOrderFile(directory, platform);
+    if (fileMatchesOrder(raw, order)) return order;
+    if (!order.length && raw === null) return order;
     await writeOrderFile(directory, order);
     return order;
   });
 }
 
-async function writeOrderFile(directory, entries) {
-  await mkdir(directory, { recursive: true });
-  const target = projectOrderPath(directory);
-  const temporary = path.join(directory, `.project-order-${process.pid}-${randomUUID()}.tmp`);
-  const contents = `${JSON.stringify(entries, null, 2)}\n`;
-  try {
-    await writeFile(temporary, contents, { flag: 'wx' });
-    await rename(temporary, target);
-  } catch (error) {
-    try {
-      await rm(temporary, { force: true });
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], `保存项目标签顺序失败，且无法清理临时文件：${temporary}`);
-    }
-    throw new Error(`保存项目标签顺序失败：${error.message}`, { cause: error });
-  }
-}
-
-/** 读取磁盘上的已存顺序（已清洗，无候选过滤）；缺失或损坏返回 []。 */
-export async function loadProjectOrder(directory, platform = process.platform) {
-  return readStoredProjectOrder(directory, platform);
-}
-
-/**
- * 默认顺序（种子 / 恢复默认）：按最近历史最新在前；当前项目不在历史里时补在最前。
- * 最近历史本身仍由 recent-workspaces.mjs 独立维护与置顶。
- */
-export function defaultProjectOrder(recentWorkspaces = [], currentRoot = null, platform = process.platform) {
-  const recent = sanitizeProjectOrder(recentWorkspaces, platform);
-  const current = normalizeProjectRoot(currentRoot);
-  if (!current) return recent;
-  const currentKey = projectRootKey(current, platform);
-  if (recent.some((root) => projectRootKey(root, platform) === currentKey)) return recent;
-  return sanitizeProjectOrder([current, ...recent], platform);
+function writeOrderFile(directory, entries) {
+  return writeJsonListFile(directory, entries, {
+    filename: PROJECT_ORDER_FILENAME,
+    tempPrefix: 'project-order',
+    errorLabel: '保存项目标签顺序',
+  });
 }
 
 /**
  * 通用规范化（纯函数）：
- * - 没有有效顺序（清洗后与候选集没有交集）→ 返回默认种子，valid=false；
- * - 有效顺序 → 保留仍在候选集内的已存条目并保持相对顺序；候选集中尚未列入顺序的项目
+ * - 没有候选 → 空顺序，usesStoredOrder=false；
+ * - 没有有效顺序（清洗后与候选集没有交集）或有效项全在 enteredRoots 里 → 返回默认种子，usesStoredOrder=false；
+ * - 有效顺序 → 保留仍在候选集内且非新进入（enteredRoots）的已存条目并保持相对顺序；候选集中尚未列入顺序的项目
  *   按最近历史从新到旧排在前面，其中「不在历史里也不在顺序里」的当前项目放最前。
+ * enteredRoots 由服务层在候选集变化前算好：这些根目录即使陈旧存储里仍有旧位置，也一律按新加入排最前。
  * 结果与存储列表不同时由 resolveProjectOrder 写回；这里不碰磁盘。
  */
 export function normalizeProjectOrder({
@@ -162,51 +126,77 @@ export function normalizeProjectOrder({
   recent = [],
   currentRoot = null,
   platform = process.platform,
+  enteredRoots = [],
 } = {}) {
   const storedList = sanitizeProjectOrder(stored, platform);
   const recentList = sanitizeProjectOrder(recent, platform);
   const current = normalizeProjectRoot(currentRoot);
-  const candidates = sanitizeProjectOrder([...recentList, ...(current ? [current] : [])], platform);
-  if (!candidates.length) return { order: [], valid: false };
+  const candidates = projectCandidates(recentList, current, platform);
+  if (!candidates.length) return { order: [], usesStoredOrder: false };
 
+  const enteredKeys = new Set(
+    (Array.isArray(enteredRoots) ? enteredRoots : [])
+      .map((root) => projectRootKey(root, platform))
+      .filter(Boolean),
+  );
   const candidateKeys = new Set(candidates.map((root) => projectRootKey(root, platform)));
-  const kept = storedList.filter((root) => candidateKeys.has(projectRootKey(root, platform)));
+  const kept = storedList.filter((root) => {
+    const key = projectRootKey(root, platform);
+    return candidateKeys.has(key) && !enteredKeys.has(key);
+  });
   if (!kept.length) {
-    return { order: defaultProjectOrder(recentList, current, platform), valid: false };
+    return { order: projectDefaultOrder(recentList, current, platform), usesStoredOrder: false };
   }
 
-  const storedKeys = new Set(storedList.map((root) => projectRootKey(root, platform)));
+  const storedKeys = new Set(
+    storedList
+      .map((root) => projectRootKey(root, platform))
+      .filter((key) => !enteredKeys.has(key)),
+  );
   const missing = [];
   const currentKey = projectRootKey(current, platform);
-  const currentInRecent = Boolean(currentKey) && recentList.some((root) => projectRootKey(root, platform) === currentKey);
+  const currentInRecent = Boolean(currentKey) && includesProjectRoot(recentList, current, platform);
   if (currentKey && !currentInRecent && !storedKeys.has(currentKey)) missing.push(current);
   for (const root of recentList) {
     if (!storedKeys.has(projectRootKey(root, platform))) missing.push(root);
   }
-  return { order: sanitizeProjectOrder([...missing, ...kept], platform), valid: true };
+  return { order: sanitizeProjectOrder([...missing, ...kept], platform), usesStoredOrder: true };
 }
 
 /**
  * 面向一次视图上下文的读取→规范化→必要时写回。
  * 永不抛出写盘错误：返回本次可显示的规范投影，并在写盘失败时附带非阻塞 projectOrderError。
  * 所有读写都在同一数据目录的队列里执行，保证半写不可见、并发调用不会互相覆盖。
+ * 是否写回按文件原始解析值与规范目标逐项比较：非规范文件（如未 trim/含重复/含非法项）会被写回，
+ * 已经逐项等于规范目标的文件不会重复写。
  */
 export function resolveProjectOrder(directory, {
   recent = [],
   currentRoot = null,
   platform = process.platform,
+  enteredRoots = [],
 } = {}) {
-  return enqueueWrite(directory, async () => {
-    const stored = await readStoredProjectOrder(directory, platform);
-    const { order, valid } = normalizeProjectOrder({ stored, recent, currentRoot, platform });
+  return enqueueDirectoryWrite(directory, async () => {
+    const { stored, raw } = await readProjectOrderFile(directory, platform);
+    const { order } = normalizeProjectOrder({ stored, recent, currentRoot, platform, enteredRoots });
     if (!order.length) return { order: [], projectOrderError: null };
-    if (valid && sameOrder(stored, order)) return { order, projectOrderError: null };
+    if (fileMatchesOrder(raw, order)) return { order, projectOrderError: null };
     try {
       await writeOrderFile(directory, order);
       return { order, projectOrderError: null };
     } catch (error) {
       // 种子/候选变化写盘失败：主流程照常，投影仍按内存规范化结果显示。
-      return { order, projectOrderError: error instanceof Error ? error.message : String(error) };
+      // staleStoredRoots 是磁盘残留、但本次有效投影已剔除的旧条目，供服务层在写盘成功前
+      // 记住它们已经「离开有效顺序」，再进入时不得恢复旧位置。
+      const projectedKeys = new Set(order.map((root) => projectRootKey(root, platform)));
+      const staleStoredRoots = stored.filter(
+        (root) => !projectedKeys.has(projectRootKey(root, platform)),
+      );
+      return {
+        order,
+        projectOrderError: error instanceof Error ? error.message : String(error),
+        staleStoredRoots,
+      };
     }
   });
 }

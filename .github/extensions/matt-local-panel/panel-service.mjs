@@ -27,7 +27,7 @@ import {
   saveProjectOrder as persistProjectOrder,
   validateProjectOrderSubmission,
 } from './project-order.mjs';
-import { projectRootKey } from './project-tabs.mjs';
+import { projectCandidates, projectRootKey } from './project-tabs.mjs';
 import { resolvePanelDataDirectory } from './data-directory.mjs';
 import { loadUiPreferences, saveUiPreferences as persistUiPreferences } from './ui-preferences.mjs';
 import { writeSystemClipboard } from './system-clipboard.mjs';
@@ -744,6 +744,13 @@ export async function createPanelService({
     return existing;
   };
 
+  // 移除/保存/恢复默认必须带发起视图实例：缺失或语法非法是 400，语法合法但已过期/未知是 409。
+  const resolveRequiredInstance = (rawInstanceId) => {
+    const id = normalizeInstanceId(rawInstanceId);
+    if (!id) throw new RequestError(400, '缺少发起操作的标签页实例标识。');
+    return resolveExistingInstance(id);
+  };
+
   const renderSnapshot = (instance = defaultInstance) => ({
     root: instance.root,
     refreshAvailable: !!(instance.root || instance.refreshRoot),
@@ -772,9 +779,10 @@ export async function createPanelService({
   };
 
   const applySessionWorkspace = (instance, workingDirectory) => enqueueOn(instance, async () => {
+    const priorKeys = await priorCandidateKeys(instance.root);
     const finish = async () => ({
       ...renderSnapshot(instance),
-      ...(await orderFieldsForInstance(instance)),
+      ...(await orderFieldsForInstance(instance, priorKeys)),
     });
     resetWorkspaceState(instance);
 
@@ -835,13 +843,73 @@ export async function createPanelService({
     }
   };
 
+  // 主操作改变候选集之前的候选身份键集合：用于把再次进入候选集的根目录当作新加入排最前，
+  // 而不是沿用可能因写盘失败而仍留在 project-order.json 里的旧位置。
+  const priorCandidateKeys = async (priorCurrentRoot = null) => {
+    const recent = await loadRecentWorkspaces(effectiveRecentWorkspacesDir);
+    return new Set(projectCandidates(recent, priorCurrentRoot).map((root) => projectRootKey(root)));
+  };
+
+  // 顺序写回失败后，本次新进入候选集（因陈旧残留而按新加入处理）的根目录仍须在后续响应里
+  // 保持「按新加入排最前」；已从有效投影剔除但磁盘仍残留的旧条目记入 pendingStaleKeys，
+  // 它们再进入时按新加入处理。两组状态都保留到某次成功写盘把内存投影落到磁盘。
+  let pendingEnteredKeys = new Set();
+  let pendingStaleKeys = new Set();
+  let orderResolutionQueue = Promise.resolve();
+  const serializeOrderResolution = (task) => {
+    const run = orderResolutionQueue.catch(() => {}).then(task);
+    orderResolutionQueue = run.catch(() => {});
+    return run;
+  };
+  const resolveOrderProjection = ({ recentWorkspaces, currentRoot, enteredRoots = [] }) => (
+    serializeOrderResolution(async () => {
+      const candidateKeys = new Set(
+        projectCandidates(recentWorkspaces, currentRoot).map((root) => projectRootKey(root)),
+      );
+      const enteredKeys = [
+        ...pendingEnteredKeys,
+        ...pendingStaleKeys,
+        ...enteredRoots.map((root) => projectRootKey(root)).filter(Boolean),
+      ];
+      const resolved = await resolveProjectOrder(effectiveProjectOrderDir, {
+        recent: recentWorkspaces,
+        currentRoot,
+        enteredRoots: enteredKeys,
+      });
+      if (resolved.projectOrderError) {
+        pendingEnteredKeys = new Set(enteredKeys.filter((key) => candidateKeys.has(key)));
+        pendingStaleKeys = new Set(
+          (resolved.staleStoredRoots ?? []).map((root) => projectRootKey(root)),
+        );
+      } else {
+        pendingEnteredKeys = new Set();
+        pendingStaleKeys = new Set();
+      }
+      return resolved;
+    })
+  );
+  const clearPendingEnteredAfterConfirmedWrite = () => serializeOrderResolution(async () => {
+    pendingEnteredKeys = new Set();
+    pendingStaleKeys = new Set();
+  });
+
   // 每次会话读取/视图初始化/成功选择都重新读盘并按本次视图上下文规范化顺序；
   // 顺序写盘失败只回传非阻塞 projectOrderError，响应里的 projectOrder 仍是本次可显示的规范投影。
-  const orderFieldsForRoot = async (currentRoot) => {
+  const orderFieldsForRoot = async (currentRoot, priorCandidateKeySet = null) => {
     const recentWorkspaces = await loadRecentWorkspaces(effectiveRecentWorkspacesDir);
-    const { order, projectOrderError } = await resolveProjectOrder(effectiveProjectOrderDir, {
-      recent: recentWorkspaces,
+    const enteredRoots = priorCandidateKeySet
+      ? projectCandidates(recentWorkspaces, currentRoot)
+        .filter((root) => {
+          const key = projectRootKey(root);
+          // 仅当它确实因离开候选集而被剔除（写盘失败留下陈旧条目）时才按新加入处理；
+          // 仍有有效已存位置的项目（例如移除当前历史后仍在顺序里的当前项目）不得被误判为新进入。
+          return !priorCandidateKeySet.has(key) && (pendingStaleKeys.has(key) || pendingEnteredKeys.has(key));
+        })
+      : [];
+    const { order, projectOrderError } = await resolveOrderProjection({
+      recentWorkspaces,
       currentRoot,
+      enteredRoots,
     });
     return {
       recentWorkspaces,
@@ -849,7 +917,9 @@ export async function createPanelService({
       ...(projectOrderError ? { projectOrderError } : {}),
     };
   };
-  const orderFieldsForInstance = (instance) => orderFieldsForRoot(instance.root);
+  const orderFieldsForInstance = (instance, priorCandidateKeySet = null) => (
+    orderFieldsForRoot(instance.root, priorCandidateKeySet)
+  );
 
   // 自动发现并确认的当前项目（如会话 cwd）也要落盘进最近历史，否则切走后无法再切回；
   // 已在历史里的不动：自动发现不是一次点击，不改写最近历史已有的先后。
@@ -866,12 +936,19 @@ export async function createPanelService({
     return applySessionWorkspace(defaultInstance, workingDirectory);
   };
 
-  const resolveStartupWorkspace = async ({ root: requestedRoot, hasExplicitRoot = false, recordExplicit = false } = {}) => {
+  const resolveStartupWorkspace = async ({
+    root: requestedRoot,
+    hasExplicitRoot = false,
+    recordExplicit = false,
+    priorCurrentRoot = defaultInstance.root,
+    priorKeys = null,
+  } = {}) => {
+    const priorCandidateKeySet = priorKeys ?? await priorCandidateKeys(priorCurrentRoot);
     if (hasExplicitRoot) {
       const root = await validateWorkspaceRoot(requestedRoot);
       const scanned = await scanWorkspace(root);
       if (recordExplicit) await recordRecentWorkspaceSafely(root);
-      const orderFields = await orderFieldsForRoot(root);
+      const orderFields = await orderFieldsForRoot(root, priorCandidateKeySet);
       return {
         root,
         scanned,
@@ -892,7 +969,7 @@ export async function createPanelService({
             scanned,
             workspaceSource: 'cwd',
             workspaceMessage: null,
-            ...(await orderFieldsForRoot(cwdRoot)),
+            ...(await orderFieldsForRoot(cwdRoot, priorCandidateKeySet)),
           };
         }
       } catch {
@@ -910,7 +987,7 @@ export async function createPanelService({
           scanned,
           workspaceSource: 'recent',
           workspaceMessage: null,
-          ...(await orderFieldsForRoot(recentRoot)),
+          ...(await orderFieldsForRoot(recentRoot, priorCandidateKeySet)),
         };
       } catch {
         // 不可访问的历史工作区自动跳过。
@@ -948,10 +1025,12 @@ export async function createPanelService({
     }
 
     return enqueueOn(instance, async () => {
+      const priorKeys = await priorCandidateKeys(instance.root);
       const resolved = await resolveStartupWorkspace({
         root: requestedRoot,
         hasExplicitRoot,
         recordExplicit: hasExplicitRoot,
+        priorKeys,
       });
       resetWorkspaceState(instance);
       if (resolved.root && resolved.scanned) {
@@ -963,7 +1042,7 @@ export async function createPanelService({
       if (instance.root) await recordAutoDiscoveredRootSafely(instance.root);
       return {
         ...renderSnapshot(instance),
-        ...(await orderFieldsForInstance(instance)),
+        ...(await orderFieldsForInstance(instance, priorKeys)),
         instanceId,
         needsWorkspaceSelection: !instance.root,
       };
@@ -1043,13 +1122,14 @@ export async function createPanelService({
       }
       const instance = instanceId ? getOrCreateTabInstance(instanceId).instance : defaultInstance;
       return enqueueOn(instance, async () => {
+        const priorKeys = await priorCandidateKeys(instance.root);
         resetWorkspaceState(instance);
         const root = await validateWorkspaceRoot(requestedRoot);
         instance.refreshRoot = root;
         const scanned = await scanWorkspace(root);
         applyScannedWorkspace(instance, root, scanned, 'manual');
         await recordRecentWorkspaceSafely(root);
-        return { ...renderSnapshot(instance), ...(await orderFieldsForInstance(instance)) };
+        return { ...renderSnapshot(instance), ...(await orderFieldsForInstance(instance, priorKeys)) };
       });
     },
     refresh: async (rawInstanceId) => {
@@ -1377,13 +1457,13 @@ export async function createPanelService({
       if (typeof root !== 'string' || !root.trim()) {
         throw new RequestError(400, '工作区目录路径无效。');
       }
-      const instance = resolveExistingInstance(rawInstanceId);
+      const instance = resolveRequiredInstance(rawInstanceId);
       return enqueueOn(instance, async () => {
         const workspaces = await deleteRecentWorkspace(effectiveRecentWorkspacesDir, root);
         // 按发起实例的当前项目重新规范顺序：被删项若是当前项目，仍因当前身份留在候选与原位；
         // 否则离开候选并尽量写回。顺序清理失败只给非阻塞 projectOrderError，不撤销已成功的移除。
-        const { order, projectOrderError } = await resolveProjectOrder(effectiveProjectOrderDir, {
-          recent: workspaces,
+        const { order, projectOrderError } = await resolveOrderProjection({
+          recentWorkspaces: workspaces,
           currentRoot: instance.root,
         });
         return {
@@ -1394,13 +1474,13 @@ export async function createPanelService({
       });
     },
     saveProjectOrder: async (projectOrder, rawInstanceId) => {
+      const instance = resolveRequiredInstance(rawInstanceId);
       try {
         validateProjectOrderSubmission(projectOrder);
       } catch (error) {
         if (error instanceof TypeError) throw new RequestError(400, error.message);
         throw error;
       }
-      const instance = resolveExistingInstance(rawInstanceId);
       return enqueueOn(instance, async () => {
         const recent = await loadRecentWorkspaces(effectiveRecentWorkspacesDir);
         try {
@@ -1410,7 +1490,8 @@ export async function createPanelService({
             recent,
             currentRoot: instance.root,
           });
-          return { projectOrder: normalized };
+          await clearPendingEnteredAfterConfirmedWrite();
+          return { projectOrder: normalized, recentWorkspaces: recent };
         } catch (error) {
           if (error instanceof TypeError) throw new RequestError(400, error.message);
           throw new RequestError(500, error instanceof Error ? error.message : String(error));
@@ -1418,7 +1499,7 @@ export async function createPanelService({
       });
     },
     resetProjectOrder: async (rawInstanceId) => {
-      const instance = resolveExistingInstance(rawInstanceId);
+      const instance = resolveRequiredInstance(rawInstanceId);
       return enqueueOn(instance, async () => {
         // 恢复默认在请求处理时从磁盘重新读取最近历史，按发起实例的当前项目派生默认列表，
         // 再整表覆盖写回 project-order.json；不改当前项目、扫描快照、最近历史或其他偏好。
@@ -1428,7 +1509,8 @@ export async function createPanelService({
             recent,
             currentRoot: instance.root,
           });
-          return { projectOrder: order };
+          await clearPendingEnteredAfterConfirmedWrite();
+          return { projectOrder: order, recentWorkspaces: recent };
         } catch (error) {
           // 显式恢复写盘失败是请求错误，绝不回传看似已确认的新顺序。
           throw new RequestError(500, error instanceof Error ? error.message : String(error));

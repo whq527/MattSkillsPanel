@@ -743,6 +743,7 @@ test('HTTP host adapter saves complete project order through /api/project-order 
 
   const saved = await host.transport.saveProjectOrder([rootA, rootB]);
   assert.deepEqual(saved.projectOrder, [rootA, rootB]);
+  assert.deepEqual(saved.recentWorkspaces, [rootB, rootA], '保存响应带回最新最近历史供可能陈旧的界面采用');
   const saveRequest = [...recordedRequests].reverse().find((req) => req.endpoint === '/api/project-order');
   assert.ok(saveRequest, 'HTTP 适配器经 /api/project-order 保存顺序');
   assert.equal(saveRequest.method, 'POST');
@@ -757,7 +758,10 @@ test('HTTP host adapter saves complete project order through /api/project-order 
     () => host.transport.saveProjectOrder([rootB, rootA]),
     /保存项目标签顺序失败/,
   );
-  assert.ok(Array.isArray(recordedRequests.filter((req) => req.endpoint === '/api/project-order')));
+  const saveAttempts = recordedRequests.filter((req) => req.endpoint === '/api/project-order');
+  assert.equal(saveAttempts.length, 2, '成功保存与失败保存各发一次完整的 /api/project-order 请求');
+  assert.equal(saveAttempts[1].headers[INSTANCE_HEADER_NAME], 'http-order-tab');
+  assert.deepEqual(JSON.parse(saveAttempts[1].body), { projectOrder: [rootB, rootA] });
 });
 
 test('HTTP host adapter preference failures surface readable errors instead of falling back to defaults', async () => {
@@ -940,6 +944,7 @@ test('HTTP host adapter resets project order through /api/project-order/reset wi
 
   const reset = await host.transport.resetProjectOrder();
   assert.deepEqual(reset.projectOrder, [rootB, rootA], 'the adapter returns the default derived from latest recent history');
+  assert.deepEqual(reset.recentWorkspaces, [rootB, rootA], '恢复默认响应也带回最新最近历史');
   const resetRequest = [...recordedRequests].reverse().find((req) => req.endpoint === '/api/project-order/reset');
   assert.ok(resetRequest, 'HTTP 适配器经 /api/project-order/reset 恢复默认顺序');
   assert.equal(resetRequest.method, 'POST');

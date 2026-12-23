@@ -23,7 +23,7 @@ import {
   planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
 import { directoryControlState, workspaceLabel } from './directory-control.mjs';
-import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
+import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
 import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import {
@@ -861,9 +861,28 @@ function toggleDirectoryMenu(trigger) {
 }
 
 function setProjectOrder(list) {
-  projectOrder = Array.isArray(list)
-    ? list.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
-    : [];
+  projectOrder = sanitizeProjectOrder(list);
+  renderProjectTabs();
+}
+
+// 顺序相关响应共同使用的已确认状态视图：当前顺序、最近历史与当前项目决定可见标签与「恢复默认顺序」。
+function tabOrderContext() {
+  return {
+    order: projectOrder,
+    recentWorkspaces,
+    currentRoot: snapshot?.root,
+  };
+}
+
+// 服务端响应里的磁盘真源字段：接受最新最近历史与项目顺序（二者都只在成功响应中采用）。
+function adoptProjectOrderFields(payload) {
+  const hasRecent = Array.isArray(payload?.recentWorkspaces);
+  const hasOrder = Array.isArray(payload?.projectOrder);
+  if (hasRecent) applyRecentWorkspaces(payload.recentWorkspaces);
+  if (hasOrder) projectOrder = sanitizeProjectOrder(payload.projectOrder);
+  if (!hasRecent && !hasOrder) return;
+  // 两个字段先进状态再一次性渲染：避免先按旧顺序渲染触发反向滚动动画，再按新顺序重排。
+  if (hasRecent) renderRecentRoots();
   renderProjectTabs();
 }
 
@@ -967,35 +986,46 @@ function ensureCurrentProjectTabVisible() {
 // 标签顺序与按当前最近历史/当前项目派生的默认列表（同一路径身份口径）不同。空态或相等时隐藏。
 function updateResetProjectOrderMenuItem() {
   if (!resetProjectOrderButton) return;
-  resetProjectOrderButton.hidden = !shouldShowResetProjectOrder({
-    order: projectOrder,
-    recentWorkspaces,
-    currentRoot: snapshot?.root,
-  });
+  resetProjectOrderButton.hidden = !shouldShowResetProjectOrder(tabOrderContext());
   resetProjectOrderButton.disabled = projectOrderSavePending;
+}
+
+// 显式保存/恢复共用的提交纪律：挂起期互斥、只接受服务端返回的完整 projectOrder（并同步最新最近历史），
+// 成功/失败分别交给调用方做各自的提示、播报、焦点与可见性恢复；finally 统一解除挂起并刷新菜单。
+async function commitProjectOrder(request, { onSuccess, onFailure } = {}) {
+  if (busy || projectOrderSavePending) return false;
+  projectOrderSavePending = true;
+  updateResetProjectOrderMenuItem();
+  try {
+    const result = await request();
+    if (!Array.isArray(result?.projectOrder)) {
+      throw new Error('服务端未返回有效的项目标签顺序。');
+    }
+    adoptProjectOrderFields(result);
+    onSuccess?.(result);
+    return true;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    onFailure?.(error, detail);
+    return false;
+  } finally {
+    projectOrderSavePending = false;
+    updateResetProjectOrderMenuItem();
+  }
 }
 
 // 显式恢复默认顺序：与重排保存共用挂起纪律——只以服务端成功响应的 projectOrder 替换已确认顺序，
 // 成功后提示并保持当前标签可见（只滚标签视口）；失败保持原顺序/当前项目并明确报错。
 async function resetProjectOrderToDefault() {
-  if (busy || projectOrderSavePending) return;
-  projectOrderSavePending = true;
-  updateResetProjectOrderMenuItem();
-  try {
-    const result = await host.transport.resetProjectOrder();
-    if (!Array.isArray(result?.projectOrder)) {
-      throw new Error('服务端未返回有效的项目标签顺序。');
-    }
-    setProjectOrder(result.projectOrder);
-    ensureCurrentProjectTabVisible();
-    setNotice('已恢复默认顺序');
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    setNotice(detail ? `恢复默认顺序失败：${detail}` : '恢复默认顺序失败', true);
-  } finally {
-    projectOrderSavePending = false;
-    updateResetProjectOrderMenuItem();
-  }
+  await commitProjectOrder(() => host.transport.resetProjectOrder(), {
+    onSuccess: () => {
+      ensureCurrentProjectTabVisible();
+      setNotice('已恢复默认顺序');
+    },
+    onFailure: (_error, detail) => {
+      setNotice(detail ? `恢复默认顺序失败：${detail}` : '恢复默认顺序失败', true);
+    },
+  });
 }
 
 // 项目标签条只读 projectOrder（服务端规范化后的顺序）来排；最近历史与当前项目只决定谁有资格显示。
@@ -1007,11 +1037,7 @@ function renderProjectTabs() {
   const activeElement = projectTabsTrack.contains(document.activeElement) ? document.activeElement : null;
   const focusedTab = activeElement?.closest('.project-tab-name')?.dataset.projectRoot ?? null;
   const focusedRemove = activeElement?.closest('.project-tab-remove')?.dataset.projectRoot ?? null;
-  const tabs = visibleProjectTabs({
-    order: projectOrder,
-    recentWorkspaces,
-    currentRoot: snapshot?.root,
-  });
+  const tabs = visibleProjectTabs(tabOrderContext());
   if (!tabs.length) {
     const empty = makeElement('span', 'project-strip-empty', NO_PROJECT_LABEL);
     empty.title = '尚未选择项目；请从首个菜单选择项目目录';
@@ -1042,7 +1068,7 @@ function renderProjectTabs() {
         removeButton.title = tab.root;
         removeButton.dataset.projectRoot = tab.root;
         removeButton.setAttribute('aria-label', `从最近工作区移除「${tab.display}」`);
-        removeButton.disabled = removingRecentKeys.has(recentWorkspaceKey(tab.root));
+        removeButton.disabled = removingRecentKeys.has(projectRootKey(tab.root));
         removeButton.addEventListener('click', (event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -1136,48 +1162,33 @@ function announceProjectOrder(message) {
 // 键盘逐位重排：与拖动共用保存优先语义——只有服务端成功响应才替换已确认顺序；
 // 边界/未知标签无操作；失败保持原顺序并恢复焦点与可见性。
 async function moveProjectTabWithKeyboard(root, delta) {
-  if (busy || projectOrderSavePending) return;
   if (projectDrag || projectDragCandidate) return;
-  const tabs = visibleProjectTabs({
-    order: projectOrder,
-    recentWorkspaces,
-    currentRoot: snapshot?.root,
-  });
+  const tabs = visibleProjectTabs(tabOrderContext());
   const step = moveProjectTabStep(tabs.map((tab) => tab.root), root, delta);
   if (!step) return;
   const movedRoot = step.order[step.index];
-  projectOrderSavePending = true;
-  try {
-    const result = await host.transport.saveProjectOrder(step.order);
-    if (!Array.isArray(result?.projectOrder)) {
-      throw new Error('服务端未返回有效的项目标签顺序。');
-    }
-    setProjectOrder(result.projectOrder);
-    focusProjectTabName(movedRoot);
-    ensureProjectTabVisible(movedRoot);
-    const confirmedTabs = visibleProjectTabs({
-      order: projectOrder,
-      recentWorkspaces,
-      currentRoot: snapshot?.root,
-    });
-    const position = confirmedTabs.findIndex((tab) => projectRootKey(tab.root) === projectRootKey(movedRoot));
-    if (position >= 0) {
-      const direction = delta < 0 ? '左' : '右';
-      const label = projectTabLabelText(movedRoot);
-      const message = `已将「${label}」向${direction}移动一位，现在第 ${position + 1} 位，共 ${confirmedTabs.length} 个项目`;
-      setNotice(`已将「${label}」向${direction}移动一位`);
-      announceProjectOrder(message);
-    }
-  } catch (error) {
-    renderProjectTabs();
-    focusProjectTabName(movedRoot);
-    ensureProjectTabVisible(movedRoot);
-    const detail = error instanceof Error ? error.message : String(error);
-    setNotice(detail ? `保存顺序失败，已恢复原顺序：${detail}` : '保存顺序失败，已恢复原顺序', true);
-    announceProjectOrder('保存顺序失败，已恢复原顺序');
-  } finally {
-    projectOrderSavePending = false;
-  }
+  await commitProjectOrder(() => host.transport.saveProjectOrder(step.order), {
+    onSuccess: () => {
+      focusProjectTabName(movedRoot);
+      ensureProjectTabVisible(movedRoot);
+      const confirmedTabs = visibleProjectTabs(tabOrderContext());
+      const position = confirmedTabs.findIndex((tab) => projectRootKey(tab.root) === projectRootKey(movedRoot));
+      if (position >= 0) {
+        const direction = delta < 0 ? '左' : '右';
+        const label = projectTabLabelText(movedRoot);
+        const message = `已将「${label}」向${direction}移动一位，现在第 ${position + 1} 位，共 ${confirmedTabs.length} 个项目`;
+        setNotice(`已将「${label}」向${direction}移动一位`);
+        announceProjectOrder(message);
+      }
+    },
+    onFailure: (_error, detail) => {
+      renderProjectTabs();
+      focusProjectTabName(movedRoot);
+      ensureProjectTabVisible(movedRoot);
+      setNotice(detail ? `保存顺序失败，已恢复原顺序：${detail}` : '保存顺序失败，已恢复原顺序', true);
+      announceProjectOrder('保存顺序失败，已恢复原顺序');
+    },
+  });
 }
 
 // 仅当焦点在项目名称按钮上且按下未带 Alt/Ctrl/Meta 的 Shift+←/→ 时重排；
@@ -1392,39 +1403,26 @@ function activateProjectDrag(start, x, y) {
 }
 
 async function saveProjectDragOrder(root, nextOrder) {
-  if (projectOrderSavePending || busy) return;
-  projectOrderSavePending = true;
-  updateResetProjectOrderMenuItem();
-  try {
-    const result = await host.transport.saveProjectOrder(nextOrder);
-    if (!Array.isArray(result?.projectOrder)) {
-      throw new Error('服务端未返回有效的项目标签顺序。');
-    }
-    setProjectOrder(result.projectOrder);
-    ensureCurrentProjectTabVisible();
-    const confirmedTabs = visibleProjectTabs({
-      order: projectOrder,
-      recentWorkspaces,
-      currentRoot: snapshot?.root,
-    });
-    const movedKey = projectRootKey(root);
-    const position = confirmedTabs.findIndex((tab) => projectRootKey(tab.root) === movedKey);
-    if (position >= 0) {
-      const label = projectTabLabelText(confirmedTabs[position].root);
-      const message = `已将「${label}」移到第 ${position + 1} 位，共 ${confirmedTabs.length} 个项目`;
-      setNotice(`已将「${label}」移到第 ${position + 1} 位`);
-      announceProjectOrder(message);
-    }
-  } catch (error) {
-    renderProjectTabs();
-    ensureCurrentProjectTabVisible();
-    const detail = error instanceof Error ? error.message : String(error);
-    setNotice(detail ? `保存顺序失败，已恢复原顺序：${detail}` : '保存顺序失败，已恢复原顺序', true);
-    announceProjectOrder('保存顺序失败，已恢复原顺序');
-  } finally {
-    projectOrderSavePending = false;
-    updateResetProjectOrderMenuItem();
-  }
+  await commitProjectOrder(() => host.transport.saveProjectOrder(nextOrder), {
+    onSuccess: () => {
+      ensureCurrentProjectTabVisible();
+      const confirmedTabs = visibleProjectTabs(tabOrderContext());
+      const movedKey = projectRootKey(root);
+      const position = confirmedTabs.findIndex((tab) => projectRootKey(tab.root) === movedKey);
+      if (position >= 0) {
+        const label = projectTabLabelText(confirmedTabs[position].root);
+        const message = `已将「${label}」移到第 ${position + 1} 位，共 ${confirmedTabs.length} 个项目`;
+        setNotice(`已将「${label}」移到第 ${position + 1} 位`);
+        announceProjectOrder(message);
+      }
+    },
+    onFailure: (_error, detail) => {
+      renderProjectTabs();
+      ensureCurrentProjectTabVisible();
+      setNotice(detail ? `保存顺序失败，已恢复原顺序：${detail}` : '保存顺序失败，已恢复原顺序', true);
+      announceProjectOrder('保存顺序失败，已恢复原顺序');
+    },
+  });
 }
 
 function finishProjectDragAt(x, y) {
@@ -3983,8 +3981,7 @@ function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
     try {
       const result = await host.transport.selectRoot(trimmed);
       if (loadSeq !== workspaceLoadSeq) return;
-      if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
-      if (Array.isArray(result.projectOrder)) setProjectOrder(result.projectOrder);
+      adoptProjectOrderFields(result);
       syncUrlRoot(result.root);
       renderSnapshot(result);
       if (source === 'recent') {
@@ -4034,17 +4031,17 @@ const removingRecentKeys = new Set();
 let browserParentPath = null;
 let browserRequestId = 0;
 
-function recentWorkspaceKey(root) {
-  return typeof root === 'string' ? root.trim().toLowerCase() : '';
+function setRecentWorkspaces(list) {
+  applyRecentWorkspaces(list);
+  renderRecentRoots();
+  renderProjectTabs();
 }
 
-function setRecentWorkspaces(list) {
+function applyRecentWorkspaces(list) {
   recentWorkspacesRequestId += 1;
   recentWorkspaces = Array.isArray(list)
     ? list.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
     : [];
-  renderRecentRoots();
-  renderProjectTabs();
 }
 
 async function refreshRecentWorkspaces() {
@@ -4060,7 +4057,7 @@ async function refreshRecentWorkspaces() {
 }
 
 async function removeRecentRoot(root, removeButton) {
-  const key = recentWorkspaceKey(root);
+  const key = projectRootKey(root);
   if (!key || removingRecentKeys.has(key)) return;
   // 提示用标签上实际可见的名称（重名时含父目录短链），对话框胶囊与标签条共享同一文案。
   const removedLabel = projectTabLabelText(root);
@@ -4070,8 +4067,7 @@ async function removeRecentRoot(root, removeButton) {
   if (removeButton) removeButton.disabled = true;
   try {
     const result = await host.transport.removeRecentWorkspace(root);
-    setRecentWorkspaces(result.workspaces);
-    if (Array.isArray(result.projectOrder)) setProjectOrder(result.projectOrder);
+    adoptProjectOrderFields({ recentWorkspaces: result.workspaces, projectOrder: result.projectOrder });
     const message = wasCurrent
       ? `已从最近工作区移除「${removedLabel}」，当前项目仍保留到切换后`
       : `已从最近工作区移除「${removedLabel}」`;
@@ -4151,7 +4147,7 @@ function renderRecentRoots() {
     removeButton.type = 'button';
     removeButton.title = `移除 ${item}`;
     removeButton.setAttribute('aria-label', `移除最近目录：${workspaceLabel(item)}`);
-    removeButton.disabled = removingRecentKeys.has(recentWorkspaceKey(item));
+    removeButton.disabled = removingRecentKeys.has(projectRootKey(item));
     removeButton.addEventListener('click', () => void removeRecentRoot(item, removeButton));
     pill.append(selectButton, removeButton);
     nodes.push(pill);
@@ -4657,8 +4653,7 @@ async function applyExternalRoot(nextRoot) {
     if (snapshot?.root && result.root && snapshot.root.toLowerCase() !== result.root.toLowerCase()) {
       resetWorkspaceSelectionState();
     }
-    if (Array.isArray(result.recentWorkspaces)) setRecentWorkspaces(result.recentWorkspaces);
-    if (Array.isArray(result.projectOrder)) setProjectOrder(result.projectOrder);
+    adoptProjectOrderFields(result);
     syncUrlRoot(result.root);
     renderSnapshot(result);
     setNotice(result.errors.length
@@ -4685,8 +4680,7 @@ async function restoreSessionState() {
       const restored = await host.transport.selectRoot(urlRoot.value, { allowRecovery: false });
       if (loadSeq !== workspaceLoadSeq) return;
       promptConfiguration = restored.promptTemplates || null;
-      if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
-      if (Array.isArray(restored.projectOrder)) setProjectOrder(restored.projectOrder);
+      adoptProjectOrderFields(restored);
       syncUrlRoot(restored.root);
       renderSnapshot(restored);
       setNotice(restored.errors.length
@@ -4708,8 +4702,7 @@ async function restoreSessionState() {
     const restored = await host.transport.getSession();
     if (loadSeq !== workspaceLoadSeq) return;
     promptConfiguration = restored.promptTemplates || null;
-    if (Array.isArray(restored.recentWorkspaces)) setRecentWorkspaces(restored.recentWorkspaces);
-    if (Array.isArray(restored.projectOrder)) setProjectOrder(restored.projectOrder);
+    adoptProjectOrderFields(restored);
     if (restored.root) {
       renderSnapshot(restored);
       if (restored.workspaceSource === 'automatic' || restored.workspaceSource === 'cwd') {

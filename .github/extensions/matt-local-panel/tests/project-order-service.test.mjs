@@ -1,71 +1,20 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { createPanelService } from '../panel-service.mjs';
 import { createPanelServer } from '../server.mjs';
 import { PROJECT_ORDER_FILENAME } from '../project-order.mjs';
 import { RECENT_WORKSPACES_FILENAME } from '../recent-workspaces.mjs';
-
-async function makeTempDir(t, prefix) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-async function makeWorkspace(t, prefix, feature = 'demo') {
-  const raw = await mkdtemp(path.join(os.tmpdir(), prefix));
-  t.after(() => rm(raw, { recursive: true, force: true }));
-  const root = await realpath(raw);
-  await mkdir(path.join(root, '.scratch', feature, 'issues'), { recursive: true });
-  await writeFile(path.join(root, '.scratch', feature, 'spec.md'), `# ${feature}\n\nStatus: open\n`, 'utf8');
-  await writeFile(
-    path.join(root, '.scratch', feature, 'issues', '01-sample.md'),
-    '# 1: Sample\n\nType: task\nStatus: ready-for-agent\n\nbody\n',
-    'utf8',
-  );
-  return root;
-}
-
-function apiHeaders(origin, instanceId) {
-  const headers = {
-    'Content-Type': 'application/json',
-    Origin: origin,
-    'Sec-Fetch-Site': 'same-origin',
-  };
-  if (instanceId !== undefined) headers['X-Panel-Instance'] = instanceId;
-  return headers;
-}
-
-async function postApi(url, pathname, body, instanceId) {
-  const origin = new URL(url).origin;
-  const response = await fetch(new URL(pathname, url), {
-    method: 'POST',
-    headers: apiHeaders(origin, instanceId),
-    body: JSON.stringify(body),
-  });
-  return { status: response.status, json: await response.json() };
-}
-
-async function getApi(url, pathname, instanceId) {
-  const headers = {};
-  if (instanceId !== undefined) headers['X-Panel-Instance'] = instanceId;
-  const response = await fetch(new URL(pathname, url), { headers });
-  return { status: response.status, json: await response.json() };
-}
-
-async function readJson(filePath) {
-  return JSON.parse(await readFile(filePath, 'utf8'));
-}
-
-async function orderOnDisk(dir) {
-  return readJson(path.join(dir, PROJECT_ORDER_FILENAME));
-}
-
-async function recentOnDisk(dir) {
-  return readJson(path.join(dir, RECENT_WORKSPACES_FILENAME));
-}
+import {
+  getApi,
+  makeTempDir,
+  makeWorkspace,
+  orderOnDisk,
+  postApi,
+  recentOnDisk,
+} from './panel-http-harness.mjs';
 
 test('HTTP view lifecycle: first seed, click-existing keeps order, new project goes first, failure writes nothing, restart keeps order', async (t) => {
   const dataDir = await makeTempDir(t, 'matt-order-http-data-');
@@ -275,6 +224,170 @@ test('a read-only confirmed order file makes a candidate-change write fail non-b
     assert.equal('projectOrderError' in selectB.json, false);
     assert.deepEqual(selectB.json.projectOrder, [rootC, rootB, rootA]);
     assert.deepEqual(await orderOnDisk(dataDir), [rootC, rootB, rootA]);
+  } finally {
+    await server.close();
+  }
+});
+
+// 让 project-order.json 的原子写失败，同时旧文件仍可读：用于模拟清理失败留下的陈旧条目。
+// Windows 用只读目标文件；POSIX 用只读数据目录（因此最近历史放在另一个可写目录）。
+async function breakOrderWrite(orderDir, platform = process.platform) {
+  if (platform === 'win32') {
+    await chmod(path.join(orderDir, PROJECT_ORDER_FILENAME), 0o444);
+    return () => chmod(path.join(orderDir, PROJECT_ORDER_FILENAME), 0o666).catch(() => {});
+  }
+  await chmod(orderDir, 0o555);
+  return () => chmod(orderDir, 0o755).catch(() => {});
+}
+
+test('a project re-entering candidates goes first even when order cleanup failed and the readable stale file still lists its old position', async (t) => {
+  const orderDir = await makeTempDir(t, 'matt-order-reenter-data-');
+  const recentDir = await makeTempDir(t, 'matt-order-reenter-recent-');
+  const rootA = await makeWorkspace(t, 'matt-order-reenter-a-');
+  const rootB = await makeWorkspace(t, 'matt-order-reenter-b-');
+  const rootC = await makeWorkspace(t, 'matt-order-reenter-c-');
+
+  const server = await createPanelServer({ dataDirectory: orderDir, recentWorkspacesDirectory: recentDir });
+  let restore = async () => {};
+  try {
+    for (const root of [rootA, rootB, rootC]) {
+      const selected = await postApi(server.url, '/api/select-root', { root }, 'tab-1');
+      assert.equal(selected.status, 200);
+    }
+    assert.deepEqual(await orderOnDisk(orderDir), [rootC, rootB, rootA]);
+    assert.deepEqual(await recentOnDisk(recentDir), [rootC, rootB, rootA]);
+
+    restore = await breakOrderWrite(orderDir);
+
+    // 移除 B（当前是 C）：B 离开候选；顺序清理写盘失败，但旧文件仍可读且仍列着 B 的原位置（第 2 位）。
+    const removedB = await postApi(server.url, '/api/recent-workspaces/remove', { root: rootB }, 'tab-1');
+    assert.equal(removedB.status, 200);
+    assert.deepEqual(removedB.json.workspaces, [rootC, rootA]);
+    assert.deepEqual(removedB.json.projectOrder, [rootC, rootA], '投影不复活已离开候选的 B');
+    assert.match(removedB.json.projectOrderError, /保存项目标签顺序失败/);
+    assert.deepEqual(await orderOnDisk(orderDir), [rootC, rootB, rootA], '清理失败：可读的陈旧文件仍含 B');
+    assert.deepEqual(await recentOnDisk(recentDir), [rootC, rootA]);
+
+    // 再选 B：它在操作前不在候选集里，必须按新加入排最前，不能沿用陈旧文件里的第 2 位。
+    const reentered = await postApi(server.url, '/api/select-root', { root: rootB }, 'tab-1');
+    assert.equal(reentered.status, 200);
+    assert.equal(reentered.json.root, rootB);
+    assert.deepEqual(reentered.json.recentWorkspaces, [rootB, rootC, rootA]);
+    assert.deepEqual(reentered.json.projectOrder, [rootB, rootC, rootA], '重新进入候选集按新加入排最前');
+    assert.match(reentered.json.projectOrderError, /保存项目标签顺序失败/);
+
+    // 写盘仍失败期间点击已在候选集里的项目：保留本次内存投影顺序（B 继续在最前），不回落到陈旧文件。
+    const clickedExisting = await postApi(server.url, '/api/select-root', { root: rootC }, 'tab-1');
+    assert.equal(clickedExisting.status, 200);
+    assert.deepEqual(clickedExisting.json.recentWorkspaces, [rootC, rootB, rootA]);
+    assert.deepEqual(clickedExisting.json.projectOrder, [rootB, rootC, rootA], '点击已有候选不得恢复陈旧磁盘顺序');
+    assert.match(clickedExisting.json.projectOrderError, /保存项目标签顺序失败/);
+
+    // 故障解除后，下一次成功保存以规范投影覆盖写回陈旧文件。
+    await restore();
+    restore = async () => {};
+    const saved = await postApi(server.url, '/api/project-order', { projectOrder: [rootB, rootC, rootA] }, 'tab-1');
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.json.projectOrder, [rootB, rootC, rootA]);
+    assert.deepEqual(await orderOnDisk(orderDir), [rootB, rootC, rootA]);
+  } finally {
+    await restore();
+    await server.close();
+  }
+});
+
+test('auto-discovered session workspace re-entering candidates is projected first despite a readable stale stored position', async (t) => {
+  const orderDir = await makeTempDir(t, 'matt-order-auto-reenter-data-');
+  const recentDir = await makeTempDir(t, 'matt-order-auto-reenter-recent-');
+  const rootA = await makeWorkspace(t, 'matt-order-auto-reenter-a-');
+  const rootB = await makeWorkspace(t, 'matt-order-auto-reenter-b-');
+  const rootC = await makeWorkspace(t, 'matt-order-auto-reenter-c-');
+  await writeFile(path.join(recentDir, RECENT_WORKSPACES_FILENAME), `${JSON.stringify([rootC, rootB, rootA], null, 2)}\n`, 'utf8');
+  await writeFile(path.join(orderDir, PROJECT_ORDER_FILENAME), `${JSON.stringify([rootC, rootB, rootA], null, 2)}\n`, 'utf8');
+
+  const service = await createPanelService({
+    sessionWorkingDirectory: rootC,
+    dataDirectory: orderDir,
+    recentWorkspacesDirectory: recentDir,
+  });
+  let restore = async () => {};
+  try {
+    const selected = await service.selectRoot(rootC, 'tab-1');
+    assert.deepEqual(selected.projectOrder, [rootC, rootB, rootA]);
+
+    restore = await breakOrderWrite(orderDir);
+    // B 非当前，从最近历史移除后离开候选集；顺序清理写盘失败，可读陈旧文件仍保留 B 的原位置。
+    const removedB = await service.removeRecentWorkspace(rootB, 'tab-1');
+    assert.deepEqual(removedB.workspaces, [rootC, rootA]);
+    assert.deepEqual(removedB.projectOrder, [rootC, rootA]);
+    assert.match(removedB.projectOrderError, /保存项目标签顺序失败/);
+    assert.deepEqual(await orderOnDisk(orderDir), [rootC, rootB, rootA]);
+
+    // 自动发现把 B 重新确认为当前项目并补记历史：它必须作为重新进入的新项排最前，而非沿用陈旧第 2 位。
+    const auto = await service.setSessionWorkspace(rootB);
+    assert.equal(auto.root, rootB);
+    assert.deepEqual(auto.recentWorkspaces, [rootB, rootC, rootA], '自动发现补记置顶进最近历史');
+    assert.deepEqual(auto.projectOrder, [rootB, rootC, rootA], '自动发现重新进入候选集也按新加入排最前');
+    assert.match(auto.projectOrderError, /保存项目标签顺序失败/);
+
+    // 仍写盘失败期间创建新视图：内存投影必须保持在最前，不能从陈旧文件复活旧位置。
+    const session = await service.getSession('tab-auto');
+    assert.equal(session.root, rootB);
+    assert.deepEqual(session.recentWorkspaces, [rootB, rootC, rootA]);
+    assert.deepEqual(session.projectOrder, [rootB, rootC, rootA]);
+    assert.match(session.projectOrderError, /保存项目标签顺序失败/);
+
+    // 故障解除后下一次成功写盘清除残留。
+    await restore();
+    restore = async () => {};
+    const reset = await service.resetProjectOrder('tab-1');
+    assert.deepEqual(reset.projectOrder, [rootB, rootC, rootA]);
+    assert.deepEqual(await orderOnDisk(orderDir), [rootB, rootC, rootA]);
+  } finally {
+    await restore();
+    service.dispose();
+  }
+});
+
+test('a current project removed only from history keeps its valid saved order position when reloaded or selected by a new view', async (t) => {
+  const dataDir = await makeTempDir(t, 'matt-order-current-retained-');
+  const rootA = await makeWorkspace(t, 'matt-order-current-retained-a-');
+  const rootB = await makeWorkspace(t, 'matt-order-current-retained-b-');
+  const rootC = await makeWorkspace(t, 'matt-order-current-retained-c-');
+  const server = await createPanelServer({ dataDirectory: dataDir });
+  try {
+    for (const root of [rootC, rootA, rootB]) {
+      const selected = await postApi(server.url, '/api/select-root', { root }, 'tab-old');
+      assert.equal(selected.status, 200);
+    }
+    // 先把已确认顺序保存成 [A,B,C]（B 在中间，不在最前），B 为当前项目。
+    const saved = await postApi(server.url, '/api/project-order', { projectOrder: [rootA, rootB, rootC] }, 'tab-old');
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.json.projectOrder, [rootA, rootB, rootC]);
+    assert.deepEqual(saved.json.recentWorkspaces, [rootB, rootA, rootC]);
+
+    // 移除当前项目的历史记录：B 仍因当前身份留在候选集与有效顺序原位，不触发顺序改写。
+    const removedCurrent = await postApi(server.url, '/api/recent-workspaces/remove', { root: rootB }, 'tab-old');
+    assert.equal(removedCurrent.status, 200);
+    assert.deepEqual(removedCurrent.json.workspaces, [rootA, rootC]);
+    assert.deepEqual(removedCurrent.json.projectOrder, [rootA, rootB, rootC], '当前项目保留在已保存位置');
+    assert.equal('projectOrderError' in removedCurrent.json, false);
+    assert.deepEqual(await orderOnDisk(dataDir), [rootA, rootB, rootC]);
+
+    // 新视图（等价于刷新页面带 ?root=B）重新选择 B：B 不在最近历史里，但有效顺序位置仍在，不得被误判为新进入。
+    const reloaded = await postApi(server.url, '/api/select-root', { root: rootB }, 'tab-reloaded');
+    assert.equal(reloaded.status, 200);
+    assert.deepEqual(reloaded.json.recentWorkspaces, [rootB, rootA, rootC], '重新加载把 B 置顶补回最近历史');
+    assert.deepEqual(reloaded.json.projectOrder, [rootA, rootB, rootC], '仍有有效已存位置的当前项目保持原位');
+    assert.equal('projectOrderError' in reloaded.json, false);
+    assert.deepEqual(await orderOnDisk(dataDir), [rootA, rootB, rootC]);
+
+    // 切到已有历史项 A 也不改变已确认顺序；B 作为历史标签留在原顺序位置。
+    const switched = await postApi(server.url, '/api/select-root', { root: rootA }, 'tab-reloaded');
+    assert.equal(switched.status, 200);
+    assert.deepEqual(switched.json.recentWorkspaces, [rootA, rootB, rootC]);
+    assert.deepEqual(switched.json.projectOrder, [rootA, rootB, rootC]);
+    assert.deepEqual(await orderOnDisk(dataDir), [rootA, rootB, rootC]);
   } finally {
     await server.close();
   }
