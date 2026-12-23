@@ -1,0 +1,20 @@
+{
+  "name": "matt-probe-06",
+  "interface": {
+    "displayName": "Matt Probe 06"
+  },
+  "plugins": [
+    {
+      "name": "matt-panel",
+      "source": {
+        "source": "local",
+        "path": "./.codex/plugins/matt-panel"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

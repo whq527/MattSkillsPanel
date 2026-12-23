@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "matt-panel",
+  "version": "0.5.0",
+  "description": "Disposable Matt Panel probe 05-A",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Matt Panel",
+        "shortDescription": "Prototype 05-A",
+        "logo": "./assets/icon.svg",
+        "composerIcon": "./assets/icon.svg"
+      }
+    }
+  }
+}
