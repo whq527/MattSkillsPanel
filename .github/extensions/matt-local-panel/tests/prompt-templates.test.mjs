@@ -73,6 +73,7 @@ test('the template catalog covers each existing prompt entry and shared section'
   const ponytail = templates.find(({ id }) => id === 'shared.ponytail');
   assert.ok(ponytail, 'missing shared.ponytail snippet');
   assert.match(ponytail.text, /^## 最小完整改动（ponytail）/);
+  assert.match(ponytail.text, /架构一致性优先于局部最小实现.*调用方向.*用户确认/);
   assert.deepEqual(ponytail.usedBy, ['修复', '实施', '执行规格']);
 });
 
