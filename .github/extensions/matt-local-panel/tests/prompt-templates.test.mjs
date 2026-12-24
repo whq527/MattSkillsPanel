@@ -84,7 +84,7 @@ test('the map-to-spec parent template is catalogued with a map-specific label an
   const [command, url] = template.text.split('\n');
   assert.equal(command, '/to-spec');
   assert.equal(url, '{url}');
-  assert.equal(defaultPromptConfiguration.templateSetVersion, 12);
+  assert.equal(defaultPromptConfiguration.templateSetVersion, 13);
 });
 
 test('the default map-to-spec prompt covers the safe handoff contract', () => {
@@ -150,6 +150,56 @@ test('issue prompts use the local Matt MCP tool names and supported operations',
   assert.equal(templates.get('complete').startsWith('/'), false);
   assert.match(templates.get('shared.sharedTools'), /mcp__matt__issue_\*/);
   assert.match(templates.get('shared.sharedTools'), /没有 issue_report 工具/);
+});
+
+test('the default closeout template writes every affected ticket face before a confirmed unified commit', () => {
+  const text = listPromptTemplates().find(({ id }) => id === 'complete').text;
+
+  // 交付核对不再要求先有提交：既有提交或待本次收口统一提交的已验证成果都算依据。
+  assert.doesNotMatch(text, /并在该提交上跑过仓内规定的检查/);
+  assert.match(text, /已在长期分支.*上且已跑过仓内规定的检查/);
+  assert.match(text, /成果已在既有提交中就位|还是在当前工作区等待本次收口统一提交/);
+  assert.match(text, /核对合并状态/);
+  assert.match(text, /不在 PR\/提交信息里写 `Closes #\.\.\.` 自动关单关键词/);
+
+  // 只改本次相关票面；先全部写回并读回，子票与预计会变的父票同批处理。
+  assert.match(text, /只处理本次收口实际影响到的相关票面/);
+  assert.match(text, /不相关的既有票面不要顺手改写/);
+  const readBackAt = text.indexOf('先把所有相关票面');
+  const commitSectionAt = text.indexOf('## 四、统一提交收口改动');
+  assert.ok(readBackAt > 0 && commitSectionAt > readBackAt, 'ticket read-back must precede the unified commit section');
+  assert.match(text, /逐张读回确认/);
+  assert.match(text, /不要刚写完其中一张票面就提交/);
+  assert.match(text, /预计会变的父票修改也一并写入、读回，同批处理/);
+
+  // 全部票面完成后先汇报、等用户确认；事后补充/修正先改票面再汇报，不自动推送。
+  assert.match(text, /全部票面写回并读回后，先向用户汇报/);
+  assert.match(text, /完成后不要直接提交.*补充或修正/);
+  assert.match(text, /用户明确确认可以提交，才执行最终提交/);
+  assert.match(text, /收口说明里事先写的提交授权也不自动触发/);
+  assert.match(text, /未获授权就不提交，在回复中注明待授权提交的范围/);
+  assert.match(text, /不自动推送（push）/);
+
+  // 同仓库相关票面与已验证待提交成果合并为一次提交；独立仓库分别提交；保留无关改动。
+  assert.match(text, /优先合并为一次最终提交/);
+  assert.match(text, /同仓库默认一次提交，独立仓库分别提交，已有且正确的实施提交不改写历史/);
+  assert.match(text, /只纳入本次相关路径，保留无关暂存与工作区改动/);
+  assert.match(text, /确需分批时.*独立仓库\/独立 PR 交付、必须先提交才能验证/);
+  assert.match(text, /在回复或收口记录中说明原因/);
+
+  // 收口评论不引用最终提交自身 SHA，不回填；提交失败只重试，不重改票面；真实缺口照实报告。
+  assert.match(text, /不引用本次最终提交自身的 SHA/);
+  assert.match(text, /也不为了回填提交号在提交后再改票面/);
+  assert.match(text, /提交失败.*重试同一批提交，不需要重新修改或重开票面/);
+  assert.match(text, /如实报告、不谎称完成/);
+  assert.match(text, /询问用户是否修正或重新打开票面/);
+  assert.match(text, /不为凑提交降低关闭门槛/);
+
+  // 原有正常/中途终止与地图交棒约定保留。
+  assert.match(text, /正常完成收口/);
+  assert.match(text, /中途终止收口/);
+  assert.match(text, /判断是否需要施工交棒/);
+  assert.match(text, /交棒完成后再关闭地图/);
 });
 
 test('template validation retains required markers and rejects unknown ones', () => {
@@ -368,7 +418,7 @@ test('changing the template-set version backs up the old config and resets overr
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 });
 
-test('a version-11 config with an existing-template override is backed up and reset while defaults upgrade to version 12', async (t) => {
+test('a version-12 config with an existing-template override is backed up and reset while defaults upgrade to version 13', async (t) => {
   const directory = await createDirectory(t);
   const template = listPromptTemplates().find(({ id }) => id === 'mapToSpec');
   const existingTemplate = listPromptTemplates().find(({ id }) => id === 'complete');
@@ -381,9 +431,9 @@ test('a version-11 config with an existing-template override is backed up and re
   const result = await loadPromptConfiguration(directory);
   const backupPath = result.notice?.match(/备份：(.+)$/)?.[1];
 
-  assert.equal(oldConfig.templateSetVersion, 11);
+  assert.equal(oldConfig.templateSetVersion, 12);
   assert.ok(backupPath, result.notice ?? 'expected version reset notice');
-  assert.equal(result.config.templateSetVersion, 12);
+  assert.equal(result.config.templateSetVersion, 13);
   assert.deepEqual(result.config.overrides, {});
   assert.equal(listPromptTemplates(result.config).find(({ id }) => id === 'mapToSpec').text, template.text);
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
