@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PROTOTYPE · 「Git」视图 · 宽窄栏对照</title>
+  <style>
+    /* PROTOTYPE — 可丢弃。这页只负责：切变体 / 宽度 / 场景 / 宿主 / 主题，并把面板放进指定宽度的 iframe（让 @media 真实生效）。 */
+    html, body { height: 100%; margin: 0; }
+    body { display: flex; flex-direction: column; align-items: center; padding: 10px 10px 132px; box-sizing: border-box; color: #eee; background: #3a3a3a; font: 13px/1.5 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; }
+    #banner { max-width: 1200px; margin: 0 0 6px; color: #ddd; text-align: center; }
+    #banner b { color: #ffd54a; }
+    #wlabel { margin-bottom: 4px; color: #ffd54a; font-weight: 700; }
+    #frame { flex: 1; min-height: 420px; max-width: 100%; border: 1px solid #999; background: #fff; box-shadow: 0 0 0 4px #222; }
+    #bar { position: fixed; left: 50%; bottom: 10px; z-index: 100; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px; max-width: calc(100vw - 16px); padding: 8px 14px; transform: translateX(-50%); border: 2px solid #fff; border-radius: 14px; color: #fff; background: #111; box-shadow: 0 6px 24px rgba(0, 0, 0, .6); }
+    #bar fieldset { display: flex; align-items: center; gap: 4px; margin: 0; padding: 0; border: 0; }
+    #bar legend { float: left; margin-right: 4px; padding: 0; color: #9ad; font-size: 11px; }
+    #bar button, #bar select { padding: 3px 9px; border: 1px solid #888; border-radius: 6px; color: #fff; background: #222; font: inherit; cursor: pointer; }
+    #bar button[aria-pressed="true"] { color: #000; border-color: #ffd54a; background: #ffd54a; font-weight: 700; }
+    #bar button:focus-visible, #bar select:focus-visible { outline: 2px solid #0ff; }
+    #vlabel { min-width: 15ch; text-align: center; font-weight: 700; }
+    #bar label { display: inline-flex; align-items: center; gap: 4px; }
+  </style>
+</head>
+<body>
+  <p id="banner"><b>PROTOTYPE · 可丢弃</b>｜票 <code>git-status-view/04</code>｜mock 数据，不接真实 git｜<kbd>←</kbd> <kbd>→</kbd> 切变体</p>
+  <div id="wlabel"></div>
+  <iframe id="frame" title="Git 视图原型"></iframe>
+
+  <div id="bar" role="toolbar" aria-label="原型控制条（不属于被评审的设计）">
+    <fieldset><legend>变体</legend>
+      <button type="button" id="prev" aria-label="上一个变体">←</button>
+      <span id="vlabel" aria-live="polite"></span>
+      <button type="button" id="next" aria-label="下一个变体">→</button>
+    </fieldset>
+    <fieldset id="widths"><legend>宽度</legend></fieldset>
+    <fieldset><legend>场景</legend><select id="scenario" aria-label="场景"></select></fieldset>
+    <fieldset><legend>宿主</legend><select id="host" aria-label="宿主（影响「打开原文件」能否启用）"></select></fieldset>
+    <fieldset><legend>主题</legend><select id="theme" aria-label="主题"><option value="auto">跟随系统</option><option value="light">亮色</option><option value="dark">暗色</option></select></fieldset>
+    <label><input type="checkbox" id="reduced"> 减少动效</label>
+    <label><input type="checkbox" id="forced"> 强制色彩模拟</label>
+    <button type="button" id="cleanup" title="仅多 Worktree 场景：把一个关联工作树标记为已被 AI 会话清理，再点面板顶栏「刷新」看自动回退">模拟清理工作树</button>
+    <button type="button" id="reload" title="重置面板内存状态">重置</button>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+      var VARIANTS = [['A', '硬边印章'], ['B', '账本步进'], ['C', '轨道卡片'], ['D', '混搭 A+B']];
+      var WIDTHS = [1100, 801, 800, 480, 360];
+      var SCENARIOS = [['dirty', '常规脏工作区（合并冲突/MM/重命名/长路径）'], ['multi', '多 Worktree（含 detached/locked/prunable/bare）'], ['clean', '干净工作区'], ['unborn', '空仓（无提交）'], ['subdir', '上级仓库子目录'], ['subdir-missing', '子目录在观测树中不存在'], ['not-a-repo', '非 Git 目录'], ['git-unavailable', '缺 git 命令']];
+      var HOSTS = [['browser', '独立浏览器'], ['vscode', 'VS Code'], ['antigravity', 'Antigravity'], ['codex', 'Codex']];
+      var q = new URLSearchParams(location.search);
+      var st = { variant: q.get('variant') || 'D', width: +(q.get('width') || 1100), scenario: q.get('scenario') || 'dirty', host: q.get('host') || 'browser', theme: q.get('theme') || 'auto', reduced: q.get('reduced') === '1', forced: q.get('forced') === '1' };
+      var pass = ['tab', 'wt', 'pop'];
+      var $ = function (id) { return document.getElementById(id); };
+      WIDTHS.forEach(function (w) { var b = document.createElement('button'); b.type = 'button'; b.textContent = w; b.dataset.w = w; b.onclick = function () { st.width = w; sync(); }; $('widths').appendChild(b); });
+      SCENARIOS.forEach(function (s) { var o = document.createElement('option'); o.value = s[0]; o.textContent = s[1]; $('scenario').appendChild(o); });
+      HOSTS.forEach(function (s) { var o = document.createElement('option'); o.value = s[0]; o.textContent = s[1]; $('host').appendChild(o); });
+      function cycle(d) { var i = VARIANTS.findIndex(function (v) { return v[0] === st.variant; }); st.variant = VARIANTS[(i + d + VARIANTS.length) % VARIANTS.length][0]; sync(); }
+      $('prev').onclick = function () { cycle(-1); }; $('next').onclick = function () { cycle(1); };
+      $('scenario').onchange = function () { st.scenario = this.value; sync(); };
+      $('host').onchange = function () { st.host = this.value; sync(); };
+      $('theme').onchange = function () { st.theme = this.value; sync(); };
+      $('reduced').onchange = function () { st.reduced = this.checked; sync(); };
+      $('forced').onchange = function () { st.forced = this.checked; sync(); };
+      $('reload').onclick = function () { load(); };
+      $('cleanup').onclick = function () { $('frame').contentWindow.postMessage({ type: 'gx-cleanup' }, '*'); };
+      document.addEventListener('keydown', function (e) {
+        if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+        if (e.key === 'ArrowLeft') cycle(-1); else if (e.key === 'ArrowRight') cycle(1);
+      });
+      function params() {
+        var p = new URLSearchParams({ variant: st.variant, width: st.width, scenario: st.scenario, host: st.host, theme: st.theme });
+        if (st.reduced) p.set('reduced', '1'); if (st.forced) p.set('forced', '1');
+        pass.forEach(function (k) { if (q.get(k)) p.set(k, q.get(k)); });
+        return p;
+      }
+      function load() {
+        var p = params(); p.delete('width');
+        $('frame').src = 'frame.html?' + p.toString();
+      }
+      function sync() {
+        var p = params(); history.replaceState(null, '', '?' + p.toString());
+        var v = VARIANTS.find(function (x) { return x[0] === st.variant; });
+        $('vlabel').textContent = v[0] + '（' + v[1] + '）';
+        $('frame').style.width = st.width + 'px';
+        $('wlabel').textContent = '宽度 ' + st.width + 'px · ' + (st.width > 800 ? '宽屏：未提交左右分栏 / 历史上下分栏 / Diff' : '窄栏 ≤800px：精简状态条 + 未提交清单（无历史、无 Diff）');
+        Array.prototype.forEach.call($('widths').querySelectorAll('button'), function (b) { b.setAttribute('aria-pressed', String(+b.dataset.w === st.width)); });
+        $('scenario').value = st.scenario; $('host').value = st.host; $('theme').value = st.theme; $('reduced').checked = st.reduced; $('forced').checked = st.forced;
+        load();
+      }
+      sync();
+    })();
+  </script>
+</body>
+</html>
