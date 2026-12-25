@@ -1,8 +1,8 @@
 # ChatGPT 桌面端 Codex 插件支持
 
-Status: open
+Status: closed
 Label: wayfinder:map
-Updated: 2026-12-23 22:15:19
+Updated: 2026-12-25 10:13:43
 
 ## Destination
 
@@ -43,8 +43,10 @@ Updated: 2026-12-23 22:15:19
 
 ## Not yet specified
 
-- **双插件构建管线抽离与公共测试接缝**：`scripts/build-antigravity-plugin.mjs` 与新插件构建/校验/同步脚本哪些模块共用、如何隔离专有校验规则，待核心形态与 UI 路线定案后再细化。
-- **桌面发现与纯工具兼容**：规格合拢时明确如何让桌面探测连接发现原生入口，同时保持 CLI 四工具和内部工具隐藏。操作 Skill 不引导模型唤起行内卡片。将 06 列出的待复核交互带入实施票。
+无遗留雾区。
+
+- 构建与验证已交给 [规格](spec.md) 07–10。scripts/build-codex-plugin.mjs 复用单文件 HTML 构建、运行模块收集和目录替换，清单校验与市场同步按宿主分开。
+- 桌面发现和纯工具兼容已交给 [规格](spec.md) 11，视图、状态和交互由 12–16 承接。入口以 06 和 ADR 0013 为准。
 
 ## Out of scope
 
@@ -57,3 +59,11 @@ Updated: 2026-12-23 22:15:19
 ## 交棒记录
 
 - 2026-12-23 [ChatGPT 桌面端 Codex 插件支持](spec.md)
+
+- 已拆为 07–16 并完成实施，验收范围与限制见 [规格收口记录](spec.md#收口记录)。
+
+## Comments
+
+### Codex — 2026-12-25T02:12:46.827Z
+
+正常完成。01–06 均为 resolved，Decisions so far 六条链接逐一匹配。调研见 research/，插件边界与入口见 docs/adr/0012-codex-plugin-identity.md、docs/adr/0013-codex-panel-entrypoints.md。两处待定问题已交棒 spec.md 的 07–16，实施由 4f76e46 合入 main，无待转出探索项。

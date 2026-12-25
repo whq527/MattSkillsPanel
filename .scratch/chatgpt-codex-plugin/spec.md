@@ -1,9 +1,9 @@
 # ChatGPT 桌面端 Codex 插件支持
 
-Status: ready-for-agent
-Updated: 2026-12-24 00:29:58
+Status: closed
+Updated: 2026-12-25 10:13:47
 
-已拆成 10 张实施 issue（07、08、09、10、11、12、13、14、15、16）。
+实施票 07–16 已全部完成。下文保留设计与探索阶段的验证计划，最终结果见文末。
 
 ## Problem Statement
 
@@ -103,3 +103,21 @@ Updated: 2026-12-24 00:29:58
 - [探索地图](map.md) 的 01–06 均已解决。插件身份与数据边界遵循 [ADR 0012](../../docs/adr/0012-codex-plugin-identity.md)，入口取舍遵循 [ADR 0013](../../docs/adr/0013-codex-panel-entrypoints.md)。05、06 定版结论优先于早期方案。
 - [01 插件调研](research/01-codex-desktop-plugin-and-mcp-skill-spec.md) 说明清单变量、版本缓存和技能隔离。[02 UI 调研](research/02-codex-desktop-mcp-apps-ui-capability.md) 说明资源、可见性及宿主交互限制。[06 侧栏补查](research/06-codex-sidebar-entry.md) 区分入口声明与实际菜单可见性。
 - Windows 10.0.26300.0、OpenAI.Codex 26.1218.5643.0 上，05-C 验证了升级后数据标记延续，四份真实面板状态仍待复核。06-B 确认了两个原生入口及项目恢复。多视图隔离仅有本地模拟，生命周期、审批频率、复制拒绝、文件打开与回退、主题切换仍待桌面复核。没有固定 MCP 开关位置或免审批承诺。
+
+## 收口记录
+
+正常完成。实现由 `4f76e46` 合入 main，本次在 `f8d8712` 核验。当前 Windows 宿主为 OpenAI.Codex 26.1218.6710.0。`npm run build:codex-plugin` 和 `npm run verify:codex-plugin` 通过，`node --test scripts/sync-codex-plugin.test.mjs` 8 项通过，`npm run test:panel` 在仓库外临时目录复跑 606 项通过、0 失败、1 跳过。
+
+- 用户故事 1–6、13–14（07–10）：独立构建、市场同步、Windows CLI 回退、安装缓存和升级核对见 scripts/build-codex-plugin.mjs、scripts/sync-codex-plugin.mjs。用户已重新部署，认为目前可用，如有问题再修。预期运行版本与安装缓存、操作指引一致。本次 `issue_list` 报告 0.7.3，缓存和已加载的 `issue-operations` 同版，四工具及初始化纪律可见，原项目票据可读。旧缓存与升版重启、数据标记延续沿用 05-C 原型对照及同步测试，本次未重做同版替换、完整重启或卸载占用实验。
+- 用户故事 7–12（08）：codex-plugin/skills/issue-operations/SKILL.md 与真实 stdio 覆盖显式根、双摘要、冲突拒绝及读回。
+- 用户故事 15–19、24（11–13）：mcp-apps.mjs 区分入口发现和渲染。用户确认右侧面板打开、浏览、切换项目和多会话隔离正常，符合预期。`mcp-apps-server.test.mjs` 覆盖并发视图隔离。未单独统计重载白屏、握手超时、审批次数或完全退出后的进程残留。用户确认左侧全局入口、任务浏览、文档预览及与右侧视图独立使用正常。空历史选目录和新视图恢复沿用 06-B，视图隔离另有协议测试。本次未人为移除入口或重复做退出实验。
+- 用户故事 20（14）：用户确认最近项目、界面偏好、自定义提示词和项目标签顺序均保留，符合预期。跨宿主共享和数据目录边界沿用隔离测试。本次未采集升级前后四份文件快照。历史只用于恢复视图，写票仍须明确根目录。
+- 用户故事 21–23（15–16）：用户确认文件打开正常，此前已确认复制可用。`mcp-app-adapter.test.mjs` 覆盖 Windows 绝对路径、剪贴板拒绝后手动复制及打开失败后保留预览和路径。本次未单独诱发桌面拒绝或能力缺失。用户确认手动浅色、深色及跟随宿主切换正常，符合预期。主题变更和样式回退见 `mcp-app-adapter.test.mjs`，本次未在桌面刻意屏蔽主题字段或通知。
+
+以上未复测场景按维护者确认的范围收口，未发现需转出的已知缺陷。后续如出现问题另行跟踪。
+
+## Comments
+
+### Codex — 2026-12-25T02:12:34.861Z
+
+正常完成。实现由 `4f76e46` 合入 main，本次在 `f8d8712` 核验。当前 Windows 宿主为 OpenAI.Codex 26.1218.6710.0。`npm run build:codex-plugin` 和 `npm run verify:codex-plugin` 通过，`node --test scripts/sync-codex-plugin.test.mjs` 8 项通过，`npm run test:panel` 在仓库外临时目录复跑 606 项通过、0 失败、1 跳过。 07–16 均为 done。构建、部署见 scripts/build-codex-plugin.mjs 和 scripts/sync-codex-plugin.mjs，视图与交互见 .github/extensions/matt-local-panel/mcp-apps.mjs、mcp-app-host-adapter.mjs。维护者已重新部署并确认日常使用，MCP、缓存和 Skill 同为 0.7.3。同版缓存对照沿用 05-C，异常回退以自动化为据，未重复采集升级快照、审批或退出进程记录。无未完子票或转出票。
