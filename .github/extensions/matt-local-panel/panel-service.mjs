@@ -65,6 +65,50 @@ function parentUpdatedAt(parent, children) {
   return newest;
 }
 
+function recomputeSnapshotRelations(snapshot) {
+  const ticketsByFeature = new Map();
+  const objectsByPath = new Map();
+  for (const object of [...snapshot.parents, ...snapshot.tickets]) {
+    objectsByPath.set(object.relativePath.toLowerCase(), object);
+  }
+  for (const ticket of snapshot.tickets) {
+    if (!ticket.featureName || !ticket.ticketNumber) continue;
+    if (!ticketsByFeature.has(ticket.featureName)) ticketsByFeature.set(ticket.featureName, new Map());
+    const siblings = ticketsByFeature.get(ticket.featureName);
+    const group = siblings.get(ticket.ticketNumber);
+    if (group) group.push(ticket);
+    else siblings.set(ticket.ticketNumber, [ticket]);
+  }
+  const deriveBlocked = (record) => !!(record.blockedBy || []).some((reference) => {
+    if (reference.includes('/')) {
+      const relativePath = reference.startsWith('.scratch/') ? reference : `.scratch/${reference}`;
+      if (relativePath.toLowerCase() === record.relativePath.toLowerCase()) return false;
+      const dependency = objectsByPath.get(relativePath.toLowerCase());
+      if (!dependency) return true;
+      return !isCompletedStatus(dependency.status);
+    }
+    if (reference === record.ticketNumber) return false;
+    const group = ticketsByFeature.get(record.featureName)?.get(reference);
+    if (!group) return true;
+    if (group.length > 1) return false;
+    return !isCompletedStatus(group[0].status);
+  });
+  for (const record of [...snapshot.parents, ...snapshot.tickets]) record.blocked = deriveBlocked(record);
+
+  const ticketsById = new Map(snapshot.tickets.map((ticket) => [ticket.id, ticket]));
+  for (const parent of snapshot.parents) {
+    const children = parent.childIds.map((id) => ticketsById.get(id)).filter(Boolean);
+    parent.updatedAt = parentUpdatedAt(parent, children);
+    if (parent.childrenKnown === false) {
+      parent.progress = null;
+      continue;
+    }
+    const total = children.length;
+    const done = children.filter((child) => isProgressCompleteStatus(child.status)).length;
+    parent.progress = { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
+  }
+}
+
 function publicObject(record) {
   const keys = [
     'id', 'relativePath', 'featureName', 'ticketNumber', 'kind', 'ticketType', 'ticketTypeSource', 'category', 'title', 'description',
@@ -438,47 +482,7 @@ export async function scanWorkspace(root) {
     else result.unowned.push(ticket);
   }
 
-  const ticketsByFeature = new Map();
-  const objectsByPath = new Map();
-  for (const object of [...result.parents, ...result.tickets]) {
-    objectsByPath.set(object.relativePath.toLowerCase(), object);
-  }
-  for (const ticket of result.tickets) {
-    if (!ticket.featureName || !ticket.ticketNumber) continue;
-    if (!ticketsByFeature.has(ticket.featureName)) ticketsByFeature.set(ticket.featureName, new Map());
-    const siblings = ticketsByFeature.get(ticket.featureName);
-    const group = siblings.get(ticket.ticketNumber);
-    if (group) group.push(ticket);
-    else siblings.set(ticket.ticketNumber, [ticket]);
-  }
-  const deriveBlocked = (record) => !!(record.blockedBy || []).some((reference) => {
-    if (reference.includes('/')) {
-      const relativePath = reference.startsWith('.scratch/') ? reference : `.scratch/${reference}`;
-      if (relativePath.toLowerCase() === record.relativePath.toLowerCase()) return false;
-      const dependency = objectsByPath.get(relativePath.toLowerCase());
-      if (!dependency) return true;
-      return !isCompletedStatus(dependency.status);
-    }
-    if (reference === record.ticketNumber) return false;
-    const group = ticketsByFeature.get(record.featureName)?.get(reference);
-    if (!group) return true;
-    if (group.length > 1) return false;
-    return !isCompletedStatus(group[0].status);
-  });
-  for (const record of [...result.parents, ...result.tickets]) record.blocked = deriveBlocked(record);
-
-  const ticketsById = new Map(result.tickets.map((ticket) => [ticket.id, ticket]));
-  for (const parent of result.parents) {
-    const children = parent.childIds.map((id) => ticketsById.get(id)).filter(Boolean);
-    parent.updatedAt = parentUpdatedAt(parent, children);
-    if (parent.childrenKnown === false) {
-      parent.progress = null;
-      continue;
-    }
-    const total = children.length;
-    const done = children.filter((child) => isProgressCompleteStatus(child.status)).length;
-    parent.progress = { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
-  }
+  recomputeSnapshotRelations(result);
 
   // 特性级调研文档只做轻关联：数量挂在规格/探索地图上，调研文档本身不进卡片列表。
   const researchCounts = new Map();
@@ -1232,24 +1236,64 @@ export async function createPanelService({
           const realScratch = await fs.realpath(scratchRoot);
           const markdown = await readSafeMarkdown(instance.root, realScratch, context.relativePath);
           const parsed = parseMattMarkdown({ ...context, markdown });
-          const scanFacts = Object.fromEntries(
-            ['childIds', 'childrenKnown', 'progress', 'blocked']
+          const structuralFacts = Object.fromEntries(
+            ['childIds', 'childrenKnown', 'researchDocCount', 'virtual', 'virtualReason', 'fileMtimeMs']
               .filter((key) => key in current)
               .map((key) => [key, current[key]]),
           );
           const record = context.kind === 'ticket'
-            ? { ...finalizeTicketRecord(parsed, context), ...scanFacts }
+            ? { ...finalizeTicketRecord(parsed, context), ...structuralFacts }
             : {
               ...parsed,
               id: context.id,
               relativePath: context.relativePath,
               parentId: context.parentId,
-              ...scanFacts,
+              ...structuralFacts,
             };
           const contentHash = hashMarkdown(markdown);
           record.contentHash = contentHash;
+          record.updatedAt = typeof parsed.fieldUpdatedAt === 'number' ? parsed.fieldUpdatedAt : current.updatedAt;
+          const previousDerived = new Map(
+            [...instance.snapshot.parents, ...instance.snapshot.tickets].map((item) => [
+              item.id,
+              {
+                blocked: item.blocked,
+                progress: item.progress ? `${item.progress.done}/${item.progress.total}` : null,
+                updatedAt: item.updatedAt ?? null,
+              },
+            ]),
+          );
+          delete current.readError;
+          Object.assign(current, record);
+          recomputeSnapshotRelations(instance.snapshot);
+          const updates = [];
+          for (const parent of instance.snapshot.parents) {
+            if (parent.id === current.id) continue;
+            const before = previousDerived.get(parent.id);
+            const nextProgress = parent.progress ? `${parent.progress.done}/${parent.progress.total}` : null;
+            if (!before || before.blocked !== parent.blocked || before.progress !== nextProgress || before.updatedAt !== (parent.updatedAt ?? null)) {
+              updates.push({
+                id: parent.id,
+                blocked: parent.blocked,
+                progress: parent.progress,
+                updatedAt: parent.updatedAt,
+              });
+            }
+          }
+          for (const ticket of instance.snapshot.tickets) {
+            if (ticket.id === current.id) continue;
+            const before = previousDerived.get(ticket.id);
+            if (!before || before.blocked !== ticket.blocked) {
+              updates.push({ id: ticket.id, blocked: ticket.blocked });
+            }
+          }
           instance.bodies.set(current.id, { contentHash, markdown });
-          return { object: publicObject(record), markdown, contentHash };
+          return {
+            object: publicObject(current),
+            markdown,
+            contentHash,
+            ...(updates.length ? { updates } : {}),
+          };
         } catch (error) {
           return {
             object: publicObject(current),

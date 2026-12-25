@@ -9,6 +9,7 @@ import {
   buildMapAdvancePrompt as generateMapAdvancePrompt,
   buildMapToSpecPrompt as generateMapToSpecPrompt,
   buildParentClosePrompt as generateParentClosePrompt,
+  buildSpecImplementPrompt as generateSpecImplementPrompt,
   buildSpecSupplementPrompt as generateSpecSupplementPrompt,
   buildShortcutPrompt as generateShortcutPrompt,
   handoffTimestamp,
@@ -33,6 +34,9 @@ const buildMapToSpecPrompt = (item, configuration = defaultPromptConfiguration, 
 );
 const buildParentClosePrompt = (item, configuration = defaultPromptConfiguration, root = '') => (
   generateParentClosePrompt(item, configuration, root)
+);
+const buildSpecImplementPrompt = (item, configuration = defaultPromptConfiguration, root = '') => (
+  generateSpecImplementPrompt(item, configuration, root)
 );
 const buildSpecSupplementPrompt = (item, configuration = defaultPromptConfiguration, root = '') => (
   generateSpecSupplementPrompt(item, configuration, root)
@@ -249,20 +253,32 @@ test('a decision ticket that never recorded a Status still gets its own type act
   }
 });
 
-test('a task ticket with a real Status but no wayfinder label falls through to the router', () => {
-  assert.equal(buildActionPrompt(ticket({ status: 'open', ticketType: 'task', labels: [] })).actionKind, 'route');
+test('a task ticket in open or in-progress goes directly to implement, never wayfinder', () => {
+  for (const status of ['open', 'in-progress', 'ready-for-agent']) {
+    for (const labels of [[], ['wayfinder:task'], ['wayfinder:task', 'enhancement']]) {
+      const result = buildActionPrompt(ticket({ status, ticketType: 'task', labels }));
+      assert.equal(result.actionKind, 'implement', `${status} ${labels.join(',')}`);
+      assert.equal(result.label, '实施');
+      assert.equal(result.command, '/implement');
+      assert.doesNotMatch(result.command, /wayfinder/);
+      assertFullyExpanded(result.text);
+    }
+  }
   assert.equal(buildActionPrompt(ticket({ status: 'needs-triage', ticketType: 'task', labels: [] })).actionKind, 'diagnose');
 });
 
-test('ready-for-agent wins over wayfinder:task for a map-derived implementation ticket', () => {
-  const result = buildActionPrompt(ticket({
-    labels: ['wayfinder:task', 'ready-for-agent'],
-    parentKind: 'map',
-    parentId: 'parent:.scratch/demo/map.md',
-  }));
-  assert.equal(result.actionKind, 'implement');
-  assert.equal(result.command, '/implement');
-  assertFullyExpanded(result.text);
+test('ready-for-agent and open both implement a map-derived task ticket without wayfinder', () => {
+  for (const status of ['ready-for-agent', 'open']) {
+    const result = buildActionPrompt(ticket({
+      status,
+      labels: ['wayfinder:task', status === 'ready-for-agent' ? 'ready-for-agent' : 'enhancement'],
+      parentKind: 'map',
+      parentId: 'parent:.scratch/demo/map.md',
+    }));
+    assert.equal(result.actionKind, 'implement', status);
+    assert.equal(result.command, '/implement', status);
+    assertFullyExpanded(result.text);
+  }
 });
 
 test('every terminal status ends the ticket and leaves no action', () => {
@@ -282,11 +298,12 @@ test('every ticket action reports the skill command its prompt starts with', () 
     [ticket({ status: 'open', category: 'bug' }), '/implement'],
     [ticket({ status: 'ready-for-agent' }), '/implement'],
     [ticket({ status: 'open', ticketType: 'grilling', labels: [] }), '/grilling'],
-    [ticket({ status: 'open', ticketType: 'research', labels: [] }), '/wayfinder'],
-    [ticket({ status: 'open', ticketType: 'prototype', labels: [] }), '/wayfinder'],
-    [ticket({ status: 'open', labels: ['wayfinder:task'] }), '/wayfinder'],
+    [ticket({ status: 'open', ticketType: 'research', labels: [] }), '/research'],
+    [ticket({ status: 'open', ticketType: 'prototype', labels: [] }), '/prototype'],
+    [ticket({ status: 'open', labels: ['wayfinder:task'] }), '/implement'],
+    [ticket({ status: 'in-progress', ticketType: 'task', labels: [] }), '/implement'],
     [ticket({ status: 'review' }), '/code-review'],
-    [ticket({ status: 'open', ticketType: 'task', labels: [] }), '/ask-matt'],
+    [ticket({ status: 'waiting-on-review', ticketType: 'task', labels: [] }), '/ask-matt'],
   ];
   for (const [item, command] of cases) {
     const result = buildActionPrompt(item);
@@ -492,7 +509,7 @@ test('a ticket in review is routed to code-review, not the wayfinder fallback', 
 });
 
 test('unmatched statuses fall through to the ask-matt router in one pass', () => {
-  for (const status of ['open', 'in-progress', 'waiting-on-review']) {
+  for (const status of ['waiting-on-review', 'blocked-external']) {
     const result = buildActionPrompt(ticket({ status, ticketType: 'task', labels: [] }));
     assert.equal(result.actionKind, 'route');
     assert.equal(result.label, '路由');
@@ -504,9 +521,51 @@ test('unmatched statuses fall through to the ask-matt router in one pass', () =>
     assert.match(result.text, /不要用首行的 ask-matt/);
     assertFullyExpanded(result.text);
   }
-  // wayfinder:task 是明确的探索地图子票，仍走 wayfinder，不进路由器。
-  assert.equal(buildActionPrompt(ticket({ status: 'open', labels: ['wayfinder:task'] })).actionKind, 'execute');
+  assert.equal(buildActionPrompt(ticket({ status: 'open', labels: ['wayfinder:task'] })).actionKind, 'implement');
+  assert.equal(buildActionPrompt(ticket({ status: 'in-progress', ticketType: 'task', labels: [] })).actionKind, 'implement');
   assert.equal(buildActionPrompt(ticket({ status: 'review' })).actionKind, 'review');
+});
+
+test('unsplit specs offer a direct implement action reusing tpl.implement', () => {
+  const unsplit = parent({ progress: { done: 0, total: 0, percent: 0 }, childIds: [] });
+  const direct = buildSpecImplementPrompt(unsplit, defaultPromptConfiguration, 'D:\\work\\demo');
+  assert.equal(direct.actionKind, 'specImplement');
+  assert.equal(direct.label, '实施');
+  assert.equal(direct.command, '/implement');
+  assert.deepEqual(direct.text.split('\n').slice(0, 2), [
+    '/implement',
+    'D:/work/demo/.scratch/demo/spec.md',
+  ]);
+  assertFullyExpanded(direct.text);
+
+  // 相对路径回退与用户覆盖 tpl.implement 同步生效。
+  assert.equal(buildSpecImplementPrompt(unsplit).text.split('\n')[1], '.scratch/demo/spec.md');
+  const customized = {
+    ...defaultPromptConfiguration,
+    overrides: {
+      ...defaultPromptConfiguration.overrides,
+      'tpl.implement': '/custom-implement\n{url}',
+    },
+  };
+  assert.equal(buildSpecImplementPrompt(unsplit, customized).command, '/custom-implement');
+
+  // 已拆票 / 终态 / wontfix / 不可读 / 格式冲突 / 子票未知 / 非规格 / 虚拟对象均不提供该动作。
+  const refused = [
+    [parent({ progress: { done: 0, total: 2, percent: 0 } }), /已拆出子票/],
+    [parent({ status: 'done', progress: { done: 0, total: 0, percent: 0 }, childIds: [] }), /完成态/],
+    [parent({ status: 'wontfix', progress: { done: 0, total: 0, percent: 0 }, childIds: [] }), /wontfix/],
+    [parent({ status: '未读取', progress: { done: 0, total: 0, percent: 0 }, childIds: [] }), /无法读取/],
+    [parent({ recognition: '格式冲突', progress: { done: 0, total: 0, percent: 0 }, childIds: [] }), /格式冲突/],
+    [parent({ childrenKnown: false, progress: null, childIds: [] }), /子票/],
+    [parent({ kind: 'map', progress: { done: 0, total: 0, percent: 0 }, childIds: [] }), /只对已确认的规格可用/],
+    [parent({ virtual: true, progress: { done: 0, total: 0, percent: 0 }, childIds: [] }), /只对已确认的规格可用/],
+    [ticket(), /只对已确认的规格可用/],
+  ];
+  for (const [item, reason] of refused) {
+    const result = buildSpecImplementPrompt(item);
+    assert.equal(result.actionKind, null);
+    assert.match(result.unavailableReason, reason);
+  }
 });
 
 test('spec cards get a second supplement-and-split action alongside the progress action', () => {

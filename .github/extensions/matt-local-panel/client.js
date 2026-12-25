@@ -1,4 +1,4 @@
-import { buildActionPrompt, buildMapAdvancePrompt, buildMapToSpecPrompt, buildParentClosePrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
+import { buildActionPrompt, buildMapAdvancePrompt, buildMapToSpecPrompt, buildParentClosePrompt, buildSpecImplementPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
@@ -2095,7 +2095,7 @@ function createCardTools(item) {
 // 探索地图列首常驻「转规格」，随后并列「推进/补充」与「收口」；
 // 规格卡片并列常驻「补充规格并建票」与不卡 100% 进度的「收口」。
 function actionBuildersFor(item) {
-  if (item.kind === 'spec') return [buildActionPrompt, buildSpecSupplementPrompt, buildParentClosePrompt];
+  if (item.kind === 'spec') return [buildActionPrompt, buildSpecImplementPrompt, buildSpecSupplementPrompt, buildParentClosePrompt];
   if (item.kind === 'map') return [buildMapToSpecPrompt, buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt];
   return [buildActionPrompt];
 }
@@ -3025,15 +3025,17 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
     if (requestId !== previewRequest || selectedId !== id) return false;
     if (result.object) {
       selectedPreviewRecord = result.object;
-      const index = snapshot.parents.findIndex((item) => item.id === id);
-      if (index >= 0) snapshot.parents[index] = { ...snapshot.parents[index], ...result.object };
-      const ticketIndex = snapshot.tickets.findIndex((item) => item.id === id);
-      if (ticketIndex >= 0) {
-        snapshot.tickets[ticketIndex] = { ...snapshot.tickets[ticketIndex], ...result.object };
-      }
-      const unownedIndex = snapshot.unowned.findIndex((item) => item.id === id);
-      if (unownedIndex >= 0) {
-        snapshot.unowned[unownedIndex] = { ...snapshot.unowned[unownedIndex], ...result.object };
+      const applyUpdate = (targetId, patch) => {
+        const index = snapshot.parents.findIndex((item) => item.id === targetId);
+        if (index >= 0) snapshot.parents[index] = { ...snapshot.parents[index], ...patch };
+        const ticketIndex = snapshot.tickets.findIndex((item) => item.id === targetId);
+        if (ticketIndex >= 0) snapshot.tickets[ticketIndex] = { ...snapshot.tickets[ticketIndex], ...patch };
+        const unownedIndex = snapshot.unowned.findIndex((item) => item.id === targetId);
+        if (unownedIndex >= 0) snapshot.unowned[unownedIndex] = { ...snapshot.unowned[unownedIndex], ...patch };
+      };
+      applyUpdate(id, result.object);
+      for (const update of result.updates || []) {
+        if (update?.id) applyUpdate(update.id, update);
       }
       renderList();
     }

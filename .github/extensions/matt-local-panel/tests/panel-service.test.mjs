@@ -649,3 +649,55 @@ test('dual-parent feature routes wayfinder:task and decision tickets to map.md a
   assert.equal(bySuffix('04-research.md').parentKind, 'map');
   assert.equal(bySuffix('05-prototype.md').parentKind, 'map');
 });
+
+test('readObject updates snapshot status and recomputes dependent blocked state and parent progress', async (t) => {
+  const root = await createTempDir(t, 'matt-unblock-ws-');
+  const dataDir = await createTempDir(t, 'matt-unblock-data-');
+  const feature = path.join(root, '.scratch', 'unblock');
+  const issues = path.join(feature, 'issues');
+  await mkdir(issues, { recursive: true });
+  await writeFile(path.join(feature, 'map.md'), '# Unblock Map\n\nStatus: open\n\n## Destination\n\nDemo.\n', 'utf8');
+  await writeFile(
+    path.join(issues, '01-blocker.md'),
+    '# 01: Blocker\n\nType: grilling\nStatus: open\nBlocked by: —\n\n## Question\n\nFirst?\n',
+    'utf8',
+  );
+  await writeFile(
+    path.join(issues, '02-dependent.md'),
+    '# 02: Dependent\n\nType: task\nStatus: open\nLabel: wayfinder:task\nBlocked by: 01\n\n## Goal\n\nSecond.\n',
+    'utf8',
+  );
+
+  const service = await createPanelService({
+    sessionWorkingDirectory: root,
+    dataDirectory: dataDir,
+    env: {},
+  });
+  t.after(() => service.dispose());
+  const initial = await service.getSession();
+  const map = initial.parents.find((parent) => parent.kind === 'map');
+  const blocker = initial.tickets.find((item) => item.relativePath.endsWith('01-blocker.md'));
+  const dependent = initial.tickets.find((item) => item.relativePath.endsWith('02-dependent.md'));
+  assert.equal(dependent.blocked, true);
+  assert.deepEqual(map.progress, { done: 0, total: 2, percent: 0 });
+
+  await writeFile(
+    path.join(issues, '01-blocker.md'),
+    '# 01: Blocker\n\nType: grilling\nStatus: resolved\nBlocked by: —\n\n## Question\n\nFirst?\n',
+    'utf8',
+  );
+  const readBlocker = await service.readObject(blocker.id);
+  assert.equal(readBlocker.object.status, 'resolved');
+  assert.deepEqual(
+    readBlocker.updates.find((item) => item.id === dependent.id),
+    { id: dependent.id, blocked: false },
+  );
+  assert.deepEqual(
+    readBlocker.updates.find((item) => item.id === map.id)?.progress,
+    { done: 1, total: 2, percent: 50 },
+  );
+
+  // Subsequent single-object read of the unchanged dependent reflects the unblocked state too.
+  const readDependent = await service.readObject(dependent.id);
+  assert.equal(readDependent.object.blocked, false);
+});

@@ -9,7 +9,6 @@ export const TICKET_TEMPLATES = Object.freeze({
   grill: Object.freeze({ template: 'tpl.grill' }),
   research: Object.freeze({ template: 'tpl.research' }),
   prototype: Object.freeze({ template: 'tpl.prototype' }),
-  execute: Object.freeze({ template: 'tpl.execute' }),
   implement: Object.freeze({ template: 'tpl.implement' }),
   review: Object.freeze({ template: 'tpl.review' }),
   route: Object.freeze({ template: 'tpl.route' }),

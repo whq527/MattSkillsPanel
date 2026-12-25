@@ -8,6 +8,7 @@ import {
   buildMapAdvancePrompt,
   buildMapToSpecPrompt,
   buildParentClosePrompt,
+  buildSpecImplementPrompt,
   buildSpecSupplementPrompt,
 } from '../actions.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
@@ -132,6 +133,7 @@ test('createCardAction renders commandless parent closeout at any progress and d
     'buildActionPrompt',
     'buildMapToSpecPrompt',
     'buildMapAdvancePrompt',
+    'buildSpecImplementPrompt',
     'buildSpecSupplementPrompt',
     'buildParentClosePrompt',
     'promptConfiguration',
@@ -149,6 +151,7 @@ test('createCardAction renders commandless parent closeout at any progress and d
     buildActionPrompt,
     buildMapToSpecPrompt,
     buildMapAdvancePrompt,
+    buildSpecImplementPrompt,
     buildSpecSupplementPrompt,
     buildParentClosePrompt,
     promptConfiguration,
@@ -182,6 +185,14 @@ test('createCardAction renders commandless parent closeout at any progress and d
     progress: { done: 1, total: 3, percent: 33 },
     ...overrides,
   });
+
+  // 未拆票 0/0 规格：拆票为主，直接实施 /implement 为次，随后补充规格并建票与收口。
+  assert.deepEqual(buttonSummary(createCardAction(makeParent({ progress: { done: 0, total: 0, percent: 0 } }))), [
+    { secondary: false, texts: ['拆票', '/to-tickets'] },
+    { secondary: true, texts: ['实施', '/implement'] },
+    { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
+    { secondary: true, texts: ['收口'] },
+  ]);
 
   // 未满 100% 规格：主按钮 + 补充规格并建票 + 次级无命令「收口」，带命令按钮统一显示中文说明 + 命令。
   assert.deepEqual(buttonSummary(createCardAction(makeParent())), [
@@ -285,6 +296,7 @@ test('clicking map to-spec copies only the prompt rebuilt from the current templ
     'buildMapToSpecPrompt',
     'buildMapAdvancePrompt',
     'buildParentClosePrompt',
+    'buildSpecImplementPrompt',
     'buildSpecSupplementPrompt',
     'promptConfiguration',
     'snapshot',
@@ -306,6 +318,7 @@ test('clicking map to-spec copies only the prompt rebuilt from the current templ
     buildMapToSpecPrompt,
     buildMapAdvancePrompt,
     buildParentClosePrompt,
+    buildSpecImplementPrompt,
     buildSpecSupplementPrompt,
     promptConfiguration,
     snapshot,

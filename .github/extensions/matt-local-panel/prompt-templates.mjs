@@ -29,7 +29,6 @@ const ACTION_LABELS = Object.freeze({
   grill: '盘问',
   research: '研究',
   prototype: '原型',
-  execute: '执行',
   implement: '实施',
   review: '评审',
   route: '路由',

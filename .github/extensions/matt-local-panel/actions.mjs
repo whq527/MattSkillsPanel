@@ -14,7 +14,6 @@ export const ACTION_LABELS = Object.freeze({
   grill: '盘问',
   research: '研究',
   prototype: '原型',
-  execute: '执行',
   implement: '实施',
   review: '评审',
   route: '路由',
@@ -69,25 +68,19 @@ function decisionActionKind(item) {
 function ticketActionKind(item) {
   const status = normalized(item.status);
   const decision = decisionActionKind(item);
-  // wayfinder 决策票（grilling / research / prototype）本身就是待决策，不进入 bug 式分诊与补充流程。
-  if (status === 'needs-triage') return decision || 'diagnose';
-  if (status === 'needs-info') return decision || 'supplement';
-  // review 是实施票「代码已落地、等待人工复验与评审」的生命周期信号，优先于标签推断：
-  // 过去它和 open / in-progress 一起落进末尾兜底，误发了 wayfinder 推进模板。
-  // 决策票没有 diff 可评，遇 review 仍走它自己的决策动作，不给 /code-review。
-  if (status === 'review') return decision || 'review';
-  if (!hasRecordedStatus(item)) return decision || 'diagnose';
-  // grilling 与 prototype 都是 HITL 决策，直接按各自技能执行；
-  // research 与实施任务遇到人工信号则进入接手流程。
-  if (status === 'ready-for-human') return decision === 'grill' || decision === 'prototype' ? decision : 'takeover';
-  if (decision) return decision;
+  // 决策票（grilling / research / prototype）按自身类型直达对应技能，不进入 bug 式分诊、评审或 wayfinder 包装。
+  // research 属 AFK，遇 ready-for-human 转入接手；grilling / prototype 为 HITL，保持自身动作。
+  if (decision) {
+    if (status === 'ready-for-human' && decision === 'research') return 'takeover';
+    return decision;
+  }
+  // 实施票（task）绝不返回 /wayfinder：wayfinder:task 仅用于双父目录归属 map.md。
+  if (status === 'needs-triage' || !hasRecordedStatus(item)) return 'diagnose';
+  if (status === 'needs-info') return 'supplement';
+  if (status === 'ready-for-human') return 'takeover';
+  if (status === 'review') return 'review';
   if (normalized(item.category) === 'bug' || hasLabel(item.labels, 'bug')) return 'fix';
-  // Status 是实施生命周期的真源；地图派生的实施票也可能沿用 wayfinder:task 标签。
-  // 只有未进入 agent-ready 实施态的 task 才按地图决策任务推进。
-  if (status === 'ready-for-agent') return 'implement';
-  if (hasLabel(item.labels, 'wayfinder:task')) return 'execute';
-  // 兜底不再预设 /wayfinder：状态与标签都没给出可判定线索时，让会话按 ask-matt 路由图
-  // 读完票面再选技能并直接推进；未进入实施态的 wayfinder:task 探索子票仍走 execute。
+  if (status === 'ready-for-agent' || status === 'open' || status === 'in-progress') return 'implement';
   return 'route';
 }
 
@@ -260,6 +253,40 @@ export function buildActionPrompt(item, configuration, root = '') {
   return describeAction(
     kind,
     ACTION_LABELS[kind],
+    template.template,
+    { url: absoluteUrl(item, root) },
+    configuration,
+  );
+}
+
+// 未拆票规格（0/0）的直接实施入口：小规格无需先 /to-tickets，直接复用 tpl.implement（只消费 {url}）。
+// 已有子票（total > 0）时主按钮已切为「执行 /implement-spec」，不再并排出现两个实施按钮。
+export function buildSpecImplementPrompt(item, configuration, root = '') {
+  if (!item || typeof item !== 'object') throw new TypeError('需要一个已解析的本地 Markdown 对象。');
+  if (isUnreadable(item)) {
+    return unavailable('这个文件当前无法读取；没有以缓存内容生成提示词。修复读取原因后再试。');
+  }
+  const refusal = refusesAction(item);
+  if (refusal) return unavailable(refusal);
+  if (item.kind !== 'spec' || item.virtual) {
+    return unavailable('「直接实施」只对已确认的规格可用。');
+  }
+  if (normalized(item.status) === 'wontfix') {
+    return unavailable(`${objectNoun(item)}已标记为 wontfix，不会继续处理，因此没有可执行的实施动作。`);
+  }
+  if (isCompletedStatus(item.status)) {
+    return unavailable(`${objectNoun(item)}已处于完成态（Status：${item.status}），不需要再次实施。`);
+  }
+  if (item.childrenKnown === false || !item.progress) {
+    return unavailable('无法确定该规格的子票集合，进度未记录，请刷新后再试。');
+  }
+  if (item.progress.total > 0) {
+    return unavailable('该规格已拆出子票，请通过「执行 /implement-spec」按子票推进。');
+  }
+  const template = TICKET_TEMPLATES.implement;
+  return describeAction(
+    'specImplement',
+    ACTION_LABELS.implement,
     template.template,
     { url: absoluteUrl(item, root) },
     configuration,

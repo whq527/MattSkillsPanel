@@ -63,11 +63,10 @@ test('the template catalog covers each existing prompt entry and shared section'
   for (const id of [
     'newWayfinder', 'newSpec', 'newBugWayfinder', 'setupRun',
     'tpl.diagnose', 'tpl.takeover', 'tpl.supplement', 'tpl.fix',
-    'tpl.grill', 'tpl.research', 'tpl.prototype', 'tpl.execute', 'tpl.implement', 'tpl.review', 'tpl.route',
+    'tpl.grill', 'tpl.research', 'tpl.prototype', 'tpl.implement', 'tpl.review', 'tpl.route',
     'specSupplement', 'specSplit', 'specExecute', 'mapInspect', 'mapExecute', 'mapToSpec', 'complete',
     'tpl.handoff1', 'tpl.handoff2', 'fixate', 'checkup',
     'shared.firstPrinciples', 'shared.ponytail', 'shared.investigation', 'shared.sharedTools',
-    'shared.mapTicketAdvance', 'shared.mapTicketAdvanceOpening', 'shared.mapTicketAdvanceWrapUp',
   ]) assert.ok(ids.has(id), `missing prompt template ${id}`);
   assert.ok(templates.find(({ id }) => id === 'shared.firstPrinciples').usedBy.includes('新增需求 · 探索地图'));
   const ponytail = templates.find(({ id }) => id === 'shared.ponytail');
@@ -85,7 +84,7 @@ test('the map-to-spec parent template is catalogued with a map-specific label an
   const [command, url] = template.text.split('\n');
   assert.equal(command, '/to-spec');
   assert.equal(url, '{url}');
-  assert.equal(defaultPromptConfiguration.templateSetVersion, 13);
+  assert.equal(defaultPromptConfiguration.templateSetVersion, 14);
 });
 
 test('the default map-to-spec prompt covers the safe handoff contract', () => {
@@ -419,7 +418,7 @@ test('changing the template-set version backs up the old config and resets overr
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 });
 
-test('a version-12 config with an existing-template override is backed up and reset while defaults upgrade to version 13', async (t) => {
+test('a version-13 config with an existing-template override is backed up and reset while defaults upgrade to version 14', async (t) => {
   const directory = await createDirectory(t);
   const template = listPromptTemplates().find(({ id }) => id === 'mapToSpec');
   const existingTemplate = listPromptTemplates().find(({ id }) => id === 'complete');
@@ -432,9 +431,9 @@ test('a version-12 config with an existing-template override is backed up and re
   const result = await loadPromptConfiguration(directory);
   const backupPath = result.notice?.match(/备份：(.+)$/)?.[1];
 
-  assert.equal(oldConfig.templateSetVersion, 12);
+  assert.equal(oldConfig.templateSetVersion, 13);
   assert.ok(backupPath, result.notice ?? 'expected version reset notice');
-  assert.equal(result.config.templateSetVersion, 13);
+  assert.equal(result.config.templateSetVersion, 14);
   assert.deepEqual(result.config.overrides, {});
   assert.equal(listPromptTemplates(result.config).find(({ id }) => id === 'mapToSpec').text, template.text);
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
