@@ -204,6 +204,25 @@ test('a bug past triage gets the fix action', () => {
   assertFullyExpanded(result.text);
 });
 
+test('nine actions expand follow-up suggestions once within existing write permissions', () => {
+  for (const { text } of [
+    buildActionPrompt(ticket()),
+    buildActionPrompt(ticket({ status: 'open', labels: ['bug'] })),
+    buildActionPrompt(ticket({ status: 'review' })),
+    buildActionPrompt(ticket({ status: 'needs-triage' })),
+    buildActionPrompt(ticket({ ticketType: 'research' })),
+    buildActionPrompt(ticket({ ticketType: 'grilling' })),
+    buildSpecSupplementPrompt(parent()),
+    buildMapAdvancePrompt(exploreMap()),
+    buildParentClosePrompt(parent()),
+  ]) {
+    assertFullyExpanded(text);
+    assert.equal(text.match(/^## 后续建议$/gm)?.length, 1);
+    assert.match(text, /只读.*仅在回复中.*不得写票/);
+    assert.match(text, /允许写正文.*来源.*「后续建议」.*不改变验收范围/);
+  }
+});
+
 test('implementation, bug fixes and spec supplements distinguish decisions from suggestions', () => {
   for (const { text } of [
     buildActionPrompt(ticket()),

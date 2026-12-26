@@ -62,11 +62,24 @@ test('requirement changes are shared by exactly three default actions', () => {
   assert.deepEqual(section.usedBy, ['修复', '实施', '补充规格并建票']);
 });
 
-test('version 14 overrides without requirementChanges remain editable without a reset', async (t) => {
+test('follow-up suggestions filter candidates and preserve decisions independently of ticket status', () => {
+  const section = listPromptTemplates().find(({ id }) => id === 'shared.followUpSuggestions');
+  assert.equal(section.usedBy.length, 9);
+  assert.match(section.text, /咨询答复、架构优化、新功能构想、技术债和延期事项/);
+  assert.match(section.text, /排除纯实现细节、已解决、重复和用户明确否决.*无建议不建空章节/);
+  assert.match(section.text, /票内唯一编号.*标题、状态、来源、背景、建议、收益、未纳入原因和日期/);
+  assert.match(section.text, /独立于票据状态.*待决策.*讨论.*暂缓.*重提条件.*仅在条件满足时重提/);
+  assert.match(section.text, /跳过「已转票」「已实现」「已放弃」「已合并」.*已转票和已合并保留目标链接/);
+});
+
+test('version 14 overrides predating changes and suggestions remain editable without a reset', async (t) => {
   const directory = await createDirectory(t);
   const overrides = {};
-  for (const id of ['tpl.fix', 'tpl.implement', 'specSupplement']) {
-    overrides[id] = defaultPromptConfiguration.templates[id].replace('{{shared:requirementChanges}}', '自定义内容');
+  for (const id of ['tpl.fix', 'tpl.implement', 'specSupplement', 'tpl.review', 'tpl.diagnose',
+    'tpl.research', 'tpl.grill', 'mapExecute', 'complete']) {
+    overrides[id] = defaultPromptConfiguration.templates[id]
+      .replace('{{shared:requirementChanges}}', '')
+      .replace('{{shared:followUpSuggestions}}', '自定义内容');
   }
   await writeFile(path.join(directory, 'prompt-templates.json'), JSON.stringify({ templateSetVersion: 14, overrides }));
   const { config, notice } = await loadPromptConfiguration(directory);
