@@ -57,6 +57,28 @@ async function postPanel(panel, endpoint, body = {}) {
   });
 }
 
+test('requirement changes are shared by exactly three default actions', () => {
+  const section = listPromptTemplates().find(({ id }) => id === 'shared.requirementChanges');
+  assert.deepEqual(section.usedBy, ['修复', '实施', '补充规格并建票']);
+});
+
+test('version 14 overrides without requirementChanges remain editable without a reset', async (t) => {
+  const directory = await createDirectory(t);
+  const overrides = {};
+  for (const id of ['tpl.fix', 'tpl.implement', 'specSupplement']) {
+    overrides[id] = defaultPromptConfiguration.templates[id].replace('{{shared:requirementChanges}}', '自定义内容');
+  }
+  await writeFile(path.join(directory, 'prompt-templates.json'), JSON.stringify({ templateSetVersion: 14, overrides }));
+  const { config, notice } = await loadPromptConfiguration(directory);
+  assert.equal(notice, null);
+  assert.deepEqual(config.overrides, overrides);
+  const updated = overrides['tpl.fix'].replace('自定义内容', '已编辑的自定义内容');
+  const edited = await savePromptTemplate(directory, 'tpl.fix', updated);
+  assert.equal(edited.overrides['tpl.fix'], updated);
+  assert.throws(() => validatePromptTemplate('tpl.fix', overrides['tpl.fix'].replace('{{shared:ponytail}}', '')),
+    /缺少必需共享片段.*ponytail/);
+});
+
 test('the template catalog covers each existing prompt entry and shared section', () => {
   const templates = listPromptTemplates();
   const ids = new Set(templates.map(({ id }) => id));

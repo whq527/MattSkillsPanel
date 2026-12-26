@@ -201,7 +201,9 @@ export function validatePromptTemplate(id, text, configuration) {
 
   const sectionsInText = sharedReferences(text);
   const requiredSections = [...new Set(sharedReferences(defaultTemplateText(configuration, id)))];
-  const missingSections = requiredSections.filter((name) => !sectionsInText.includes(name));
+  // 版本 14 已有的三个动作覆盖可能早于需求变更片段，仍允许原样加载和编辑。
+  const missingSections = requiredSections.filter((name) =>
+    name !== 'requirementChanges' && !sectionsInText.includes(name));
   if (missingSections.length) {
     throw new Error(`缺少必需共享片段：${missingSections.join('、')}`);
   }

@@ -104,6 +104,15 @@ function assertFullyExpanded(text) {
   assert.doesNotMatch(text, /\{[a-zA-Z][a-zA-Z0-9]*\}/);
 }
 
+test('ticket and direct spec implementation preserve the first implementation baseline', () => {
+  const unsplit = parent({ progress: { done: 0, total: 0, percent: 0 }, childIds: [] });
+  for (const { text } of [buildActionPrompt(ticket()), buildSpecImplementPrompt(unsplit)]) {
+    assert.match(text, /首次实施前.*所属规格.*完整 Git SHA.*日期.*首票链接.*已有工作区改动/);
+    assert.match(text, /未拆票规格.*直接实施/);
+    assert.match(text, /沿用原基线.*无 Git.*历史起点不明.*禁止用当前 HEAD.*补猜.*覆盖/);
+  }
+});
+
 test('a ready-for-agent implementation ticket gets the implement action with its path', () => {
   const result = buildActionPrompt(ticket());
   assert.equal(result.actionKind, 'implement');
@@ -193,6 +202,19 @@ test('a bug past triage gets the fix action', () => {
   assert.equal(result.actionKind, 'fix');
   assert.ok(result.text.startsWith('/implement'));
   assertFullyExpanded(result.text);
+});
+
+test('implementation, bug fixes and spec supplements distinguish decisions from suggestions', () => {
+  for (const { text } of [
+    buildActionPrompt(ticket()),
+    buildActionPrompt(ticket({ status: 'open', category: 'bug', labels: [] })),
+    buildSpecSupplementPrompt(parent()),
+  ]) {
+    assertFullyExpanded(text);
+    assert.match(text, /「实施期间需求变更」.*日期.*原要求.*明确决定.*影响.*验收调整/);
+    assert.match(text, /新增、替换、取消.*最新明确决定/);
+    assert.match(text, /未确认建议.*「后续建议」.*不改变验收范围/);
+  }
 });
 
 test('Category: bug selects the bug action without a bug label', () => {
