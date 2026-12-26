@@ -37,16 +37,16 @@ function validTask(title, blocked = '—') {
   return `# ${title}\n\nType: task\nStatus: needs-triage\nBlocked by: ${blocked}\n\nA complete task description.\n`;
 }
 
-test('an unusable root rejects all four tools without touching the workspace', async (t) => {
+test('an unusable root rejects all five tools without touching the workspace', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
   const missing = path.join(root, 'no-such-directory');
   const before = await fileNames(root);
   const results = await Promise.all([
     call(tools, 'create', {}, missing), call(tools, 'get', {}, missing),
-    call(tools, 'list', {}, missing), call(tools, 'patch', {}, missing),
+    call(tools, 'list', {}, missing), call(tools, 'patch', {}, missing), call(tools, 'get_many', {}, missing),
   ]);
-  assert.deepEqual(results.map((r) => r.status), ['rejected', 'rejected', 'rejected', 'rejected']);
+  assert.ok(results.every((r) => r.status === 'rejected'));
   assert.ok(results.every((r) => r.data.reason === 'workspace_unavailable'));
   assert.deepEqual(await fileNames(root), before);
 });
@@ -91,9 +91,9 @@ test('create writes spec, map, task, and exploration tickets with minimal number
   }
 });
 
-test('schemas expose only four non-destructive tools with an optional root', () => {
+test('schemas expose only five non-destructive tools with an optional root', () => {
   const tools = makeTools();
-  assert.deepEqual(tools.map((tool) => tool.name), ['issue_create', 'issue_get', 'issue_list', 'issue_patch']);
+  assert.deepEqual(tools.map((tool) => tool.name), ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch']);
   for (const tool of tools) {
     assert.equal(tool.parameters.type, 'object');
     assert.equal(Object.hasOwn(tool.parameters.properties, 'root'), true);
@@ -762,6 +762,91 @@ test('compact issue_list pages stable scan results and reports scan completeness
   assert.deepEqual(Object.keys(first.data.items[0]).sort(), ['digest', 'feature', 'kind', 'relativePath', 'status', 'title']);
 });
 
+test('issue_get_many reads ordered mixed documents, resumes Unicode chunks, and enforces receipt budget', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const docs = [
+    ['spec', 'mix', undefined, '# 规格\n\n说明🌱'.repeat(500)],
+    ['map', 'mix', undefined, '# 地图\n\n关联图🗺️'.repeat(500)],
+    ['ticket', 'solo', 1, '# 01: 独立票\n\nType: task\nStatus: open\n' + '中文😀'.repeat(900)],
+    ['ticket', 'mix', 2, '# 02: 关联票\n\nType: task\nStatus: open\n' + '关联🧩'.repeat(900)],
+  ];
+  for (const [kind, feature, number, markdown] of docs) {
+    await put(root, feature, kind === 'spec' ? 'spec.md' : kind === 'map' ? 'map.md' : `issues/${String(number).padStart(2, '0')}-x.md`, markdown);
+  }
+  const items = docs.map(([kind, feature, number]) => ({ feature, kind, ...(number ? { number } : {}) }));
+  const whole = await call(tools, 'get_many', { items }, root);
+  assert.equal(whole.status, 'saved');
+  assert.equal(whole.data.items.length, 4);
+  assert.deepEqual(whole.data.items.map(({ index }) => index), [0, 1, 2, 3]);
+  assert.ok(whole.data.items.every(({ digest, markdown, nextCursor }) => digest === hash(markdown) && nextCursor === null));
+  assert.equal(whole.data.nextIndex, null);
+  for (const item of whole.data.items) {
+    const single = await call(tools, 'get', items[item.index], root);
+    assert.equal(item.relativePath, single.data.relativePath);
+    assert.equal(item.markdown, single.data.markdown);
+    assert.equal(item.digest, single.data.digest);
+    assert.ok(!Object.hasOwn(item, 'body'));
+  }
+
+  const first = await call(tools, 'get_many', { items: [items[0]], maxChars: 1024 }, root);
+  assert.equal(first.status, 'saved');
+  assert.ok(first.data.items[0].nextCursor);
+  let combined = first.data.items[0].markdown;
+  let cursor = first.data.items[0].nextCursor;
+  while (cursor) {
+    const page = await call(tools, 'get_many', { items: [{ ...items[0], cursor }], maxChars: 1024 }, root);
+    assert.equal(page.status, 'saved');
+    assert.ok(JSON.stringify(page).length <= 1024);
+    assert.ok(page.data.items[0].markdown.length > 0);
+    assert.doesNotMatch(page.data.items[0].markdown, /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/);
+    combined += page.data.items[0].markdown;
+    assert.ok(combined.length <= docs[0][3].length);
+    cursor = page.data.items[0].nextCursor;
+  }
+  assert.equal(combined, whole.data.items[0].markdown);
+  const maxChars = JSON.stringify(whole).length;
+  const exact = await call(tools, 'get_many', { items, maxChars }, root);
+  assert.deepEqual(exact, whole);
+  const short = await call(tools, 'get_many', { items, maxChars: maxChars - 1 }, root);
+  assert.equal(short.data.nextIndex, 3);
+  assert.ok(JSON.stringify(short).length < maxChars);
+  for (const invalid of [1023, 256001, 1024.5]) {
+    assert.equal((await call(tools, 'get_many', { items, maxChars: invalid }, root)).status, 'rejected');
+  }
+  await put(root, 'small', 'map.md', '# 小地图');
+  const many = await call(tools, 'get_many', { items: Array(26).fill({ feature: 'small', kind: 'map' }) }, root);
+  assert.equal(many.data.items.length, 25);
+  assert.equal(many.data.nextIndex, 25);
+});
+
+test('issue_get_many isolates failed items, binds cursors to versions, and safely retries paths', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const markdown = '# 长文\n\n正文🌲'.repeat(1200);
+  await put(root, 'safe', 'spec.md', markdown);
+  const input = [{ feature: 'safe', kind: 'spec' }, { feature: '../escape', kind: 'spec' }, { feature: 'safe', kind: 'map' }];
+  const result = await call(tools, 'get_many', { items: input }, root);
+  assert.equal(result.data.items.length, 3);
+  assert.ok(result.data.items[1].reason);
+  assert.ok(result.data.items[2].reason);
+  assert.equal(result.data.nextIndex, null);
+  assert.equal(result.data.items[0].markdown, markdown);
+  assert.ok(!Object.hasOwn(result.data.items[1], 'markdown'));
+  await put(root, 'safe', 'map.md', markdown);
+  const retry = await call(tools, 'get_many', { items: [input[2]] }, root);
+  assert.equal(retry.data.items[0].markdown, markdown);
+  const partial = await call(tools, 'get_many', { items: input, maxChars: 1024 }, root);
+  assert.equal(partial.data.nextIndex, 1);
+  const cursor = partial.data.items[0].nextCursor;
+  assert.ok(cursor);
+  const wrong = await call(tools, 'get_many', { items: [{ ...input[2], cursor }] }, root);
+  assert.ok(wrong.data.items[0].reason);
+  await put(root, 'safe', 'spec.md', markdown + 'changed');
+  const stale = await call(tools, 'get_many', { items: [{ ...input[0], cursor }], maxChars: 1024 }, root);
+  assert.match(stale.data.items[0].reason, /版本已变化/);
+});
+
 test('compact issue_list rejects stale and malformed cursors and distinguishes an empty result', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
@@ -1383,11 +1468,11 @@ test('MCP initialize negotiates a protocol version and falls back when omitted',
   assert.equal((await initialize('2025-03-26')).result.protocolVersion, '2025-03-26');
 });
 
-test('MCP tools/list exposes exactly the four existing Markdown tools and their schemas', async () => {
+test('MCP tools/list exposes exactly the five Markdown tools and their schemas', async () => {
   const tools = makeTools();
   const response = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, tools);
   assert.deepEqual(response.result.tools.map((tool) => tool.name), [
-    'issue_create', 'issue_get', 'issue_list', 'issue_patch',
+    'issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch',
   ]);
   assert.ok(response.result.tools.every((tool) => tool.inputSchema?.type === 'object'));
 });

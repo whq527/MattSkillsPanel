@@ -690,6 +690,65 @@ async function getIssue(root, args) {
   });
 }
 
+const BATCH_LIMIT = 25;
+const MIN_BATCH_CHARS = 1024;
+const MAX_BATCH_CHARS = 256000;
+
+async function getManyIssues(root, args) {
+  assertKeys(args, ['items', 'maxChars']);
+  const { items, maxChars = 64000 } = args;
+  if (!Array.isArray(items) || !items.length) throw new Error('items 必须是非空事项数组。');
+  if (!Number.isSafeInteger(maxChars) || maxChars < MIN_BATCH_CHARS || maxChars > MAX_BATCH_CHARS) {
+    throw new Error(`maxChars 必须是 ${MIN_BATCH_CHARS} 到 ${MAX_BATCH_CHARS} 的整数。`);
+  }
+
+  const data = { items: [], nextIndex: 0 };
+  const response = receipt('saved', '批读结果按请求下标返回，请核对失败项和续读位置。', data);
+  for (let index = 0; index < Math.min(items.length, BATCH_LIMIT); index += 1) {
+    const nextIndex = index + 1 < items.length ? index + 1 : null;
+    // 预算计入整个回执、JSON 转义和分隔符。已有结果时将放不下的整项留给下一批。
+    const remaining = maxChars - JSON.stringify({ ...response, data: { ...data, nextIndex } }).length - (index ? 1 : 0);
+    let item;
+    try {
+      const { cursor, ...identity } = items[index];
+      const read = await getIssue(root, identity);
+      if (read.status !== 'saved') throw new Error(read.message);
+      const { relativePath, digest: version, markdown } = read.data;
+      const cursorAt = (offset) => offset + '.' + digest(JSON.stringify([root, relativePath, version, offset]));
+      const start = cursor === undefined ? 0 : Number(String(cursor).split('.', 1)[0]);
+      if (cursor !== undefined && (!Number.isSafeInteger(start) || start <= 0 || start >= markdown.length || cursor !== cursorAt(start))) {
+        throw new Error('续读位置无效、事项不匹配或版本已变化，请丢弃旧片段并从头重读。');
+      }
+      item = { index, relativePath, digest: version, markdown: markdown.slice(start), nextCursor: null };
+      if (JSON.stringify(item).length > remaining) {
+        if (index) break;
+        let low = start;
+        let high = Math.min(markdown.length - 1, start + remaining);
+        while (low < high) {
+          const end = Math.ceil((low + high) / 2);
+          const part = { ...item, markdown: markdown.slice(start, end), nextCursor: cursorAt(end) };
+          if (JSON.stringify(part).length <= remaining) low = end;
+          else high = end - 1;
+        }
+        if (low > start && /[\uD800-\uDBFF]/.test(markdown[low - 1])) low -= 1;
+        if (low === start) throw new Error('预算不足以容纳此项及续读位置，请调高 maxChars。');
+        item.markdown = markdown.slice(start, low);
+        item.nextCursor = cursorAt(low);
+      }
+    } catch (error) {
+      item = { index, reason: errorMessage(error) };
+      if (JSON.stringify(item).length > remaining) {
+        if (index) break;
+        item.reason = '读取失败，错误详情超过预算，请单独重试并检查事项身份。';
+      }
+    }
+    data.items.push(item);
+    data.nextIndex = nextIndex;
+    if (item.nextCursor) break;
+  }
+  return response;
+}
+
 async function listIssues(root, args) {
   assertKeys(args, ['feature', 'kind', 'ticketType', 'status', 'blocked', 'compact', 'pageSize', 'cursor']);
   if (args.compact !== undefined && typeof args.compact !== 'boolean') throw new Error('compact 必须是布尔值。');
@@ -986,6 +1045,23 @@ const schemas = {
     },
     required: ['feature', 'kind'],
   },
+  getMany: {
+    type: 'object', additionalProperties: false, required: ['items'],
+    properties: {
+      root: { type: 'string', description: '用户确认的本地绝对工作区根路径。' },
+      items: {
+        type: 'array', minItems: 1, description: '按序处理最多 25 项。nextIndex 指首个未处理下标，null 表示无剩余项。每项 nextCursor 非空时单独续读。',
+        items: {
+          type: 'object', additionalProperties: false, required: ['feature', 'kind'],
+          properties: {
+            feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] },
+            number: { type: 'integer', minimum: 1 }, cursor: { type: 'string', description: '同一事项上一段的 nextCursor。' },
+          },
+        },
+      },
+      maxChars: { type: 'integer', minimum: MIN_BATCH_CHARS, maximum: MAX_BATCH_CHARS, default: 64000, description: 'JSON 回执字符预算（UTF-16 代码单元）。' },
+    },
+  },
   list: {
     type: 'object', additionalProperties: false,
     properties: {
@@ -1044,6 +1120,7 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false, 
   return [
     { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: wrap((root, args, clock) => createIssue(root, args, clock)) },
     { name: 'issue_get', title: '读取本地 Markdown 事项', description: '读取事项字段、正文和内容指纹。', parameters: schema(schemas.get), handler: wrap((root, args) => getIssue(root, args)) },
+    { name: 'issue_get_many', title: '批量读取本地 Markdown 事项', description: '只读，按下标返回原文、路径、指纹及续读游标或失败原因。', parameters: schema(schemas.getMany), handler: wrap(getManyIssues) },
     { name: 'issue_list', title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。', parameters: schema(schemas.list), handler: wrap(async (root, args) => {
       const result = await listIssues(root, args);
       if (pluginVersion && result.status === 'saved') result.data.pluginVersion = pluginVersion;
