@@ -1,8 +1,8 @@
 # 规格收口增强与后续建议管理
 
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
-Updated: 2026-12-26 14:10:17
+Status: closed
+Label: enhancement
+Updated: 2026-12-26 17:53:26
 
 ## 背景与目标
 
@@ -87,3 +87,32 @@ Updated: 2026-12-26 14:10:17
 ## 实施基线
 
 2026-12-26 首次实施 [01 首次实施基线与需求变更留痕](issues/01-首次实施基线与需求变更留痕.md)，Git SHA `01af5ccfef23177e0e961164cbc34ca228d3ce26`。认领前无已暂存改动，`GLOSSARY.md` 有未暂存修改，本规格目录内的 spec.md 和 01–06 六张票均未跟踪。
+
+## 实施期间需求变更
+
+2026-12-26，功能范围及 Q1–Q24 保持不变。原验收要求见各子票「验收判据」，维护者逐票允许以下人工场景延后，保留未勾选项作为日常观察清单。父规格按提示词、面板实现、约束测试及已有实测证据验收，不将未执行的会话行为记为通过。
+
+- #01 关闭记录及第二票会话辅证：维护者确认看到了基线和变更段落并同意关闭。第二票沿用原基线已核实，直接实施、缺失历史和取消事项留待观察。
+- #02 关闭说明「我大致看了一下模板, 应该没啥问题, 可以先关票」。只读、可写、无建议三类会话的权限和过滤留待观察。
+- #03 关闭说明「03先完成, 否则无法继续」。跨票缺陷、修后重审与缺证据暂停的完整演练延后。
+- #04 关闭说明「也先关闭」。多规格联动、歧义、雾区、终止及部分失败等场景按票内清单观察。
+- #05 实施期间需求变更「我试过了按钮和看到了模板, 目前先测试到这一步, 后续我实际使用时再调整, 可以关闭票面再提交」。保留筛选、窄屏和读取失败场景待验。S01 后续实测已读取 159 项，含关闭票，未验证界面筛选及扫描完整性。
+- #06 实施期间需求变更「仍然还是授权你自动编译, 测试和提交, 人工测试可能无法测试, 你可以描述人工后续要测试的过程, 然后关闭票面」。该授权限当次实施，多来源部分失败、重试与再次盘点留待观察。
+- 本次收口会话中，维护者答复「可以」，确认按独立规格划分版本边界。本规格按版本 14 保留覆盖验收。后续 [MCP 命名统一票](../mcp-workspace-reading/issues/01-unify-issue-tool-names.md) 的版本 15 升级另行交付，旧配置备份后重置，需从提示的备份路径手动恢复自定义内容。
+
+## 正常完成收口（2026-12-26）
+
+01–06 均 done。基线及需求留痕、九入口建议记录、双轴审查、地图交棒与联动、建议盘点和多来源写回均已落实到默认模板及对应面板入口。父级验收清单中涉及真实会话的场景以以上分项记录为准。自定义 tpl.implement、tpl.fix、tpl.review、tpl.diagnose、tpl.research、tpl.grill、specSupplement、mapExecute、complete、mapToSpec、suggestionReview 和共享片段可能遮蔽默认内容，需对照合并。#05 S01 已转票，保留原票链接与实测记录，不重复立项。
+
+## Comments
+
+### Codex — 2026-12-26T09:53:26.838Z
+
+正常完成收口。01–06 逐张核实均 done，无未完子票。依据各票关闭说明及 #05、#06 需求变更，人工场景延后观察，功能范围不变。维护者本次确认按版本 14 独立验收，后续 MCP 命名票的版本 15 备份重置另行交付。未将人工未验项记为通过。
+
+本地 main 基线 01af5ccfef23177e0e961164cbc34ca228d3ce26 至 f4825ea，实施提交依次为 458fb11、078113b、eadc37d、9ab4982、071d7fe、bc529e6。核对 .github/extensions/matt-local-panel/ 下 prompt-templates.defaults.json、prompt-templates.mjs、action-templates.mjs、actions.mjs、index.html、client.js、styles.css 和 tests/{actions,prompt-templates,markdown-server}.test.mjs，排除基线已有 GLOSSARY.md 及同期无关工作。两份独立审查中 Standards 0 项，无强制违规或明确异味。Spec 0 项，完整读取 suggestionReview 后排除初审的范围和流程误判。两轴均无最严重项。
+
+据 #06 验证记录，npm run build:app、build:plugin、build:codex-plugin、verify:codex-plugin 通过，定向 96 项通过。沙箱外 node --test --test-force-exit .github/extensions/matt-local-panel/tests/*.test.mjs 共 681 项，679 通过、0 失败、2 跳过。本轮未重跑。#01 有第二票沿用基线证据，#05 已试按钮和模板，其他待验场景保留在各票。
+
+核对工作区 9 张地图，未见来源交棒，规格独立关闭，无地图写入。#05 S01 已转入 mcp-workspace-reading 规格，写入优化转入 mcp-safe-writing 地图，属于后续工作。拟仅提交本规格 spec.md 与 #05 已有 S01 转票记录，读回汇报后等授权，不推送。
+
