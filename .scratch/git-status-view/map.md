@@ -1,7 +1,7 @@
 # 面板新增「Git」一级只读视图
 
 Status: closed
-Updated: 2026-12-26 14:03:58
+Updated: 2026-12-26 17:13:21
 
 ## Destination
 
@@ -72,3 +72,9 @@ Updated: 2026-12-26 14:03:58
 - 检查结果：`npm run test:panel` 671 tests / 669 passed / 0 failed / 2 skipped；`npm run build:plugin` 通过（Antigravity 87 files，app.html 769.6 KiB）；`npm run build:codex-plugin` 与 `npm run verify:codex-plugin` 通过。详细验证见已关闭 `spec.md` 的收口评论与真实临时 Git 仓库测试；本票仅更新地图收口索引、雾区处置与状态，不触碰产品代码。
 - 遗留与清理：无未决项、无未关闭子票；无中途终止改动需回滚，无临时分支或临时工作树需清理。
 
+## 首版延期建议去向（2026-12-26）
+
+共同出处：[Git 规格](../git-status-view/spec.md) 第 162、168 行（首版范围外、后续延后评估项）和 [Git 探索地图](../git-status-view/map.md) 第 39、48、58、70 行（延期决定、范围边界、两次收口记录）。首版已收口，满足重提条件。维护者确认 Q15–Q18，两项共用 Git 上下文和入口，合并探索，保留首版范围与原收口结论。
+
+1. Git 与票据双向关联｜已转票｜2026-12-26｜[Git 视图与任务工作流联动](../git-workflow-integration/map.md)。为追溯需求与提交，采用 feature#NN 显式引用并兼容历史 SHA，禁止歧义跳转。
+2. 独立 Git 提示词模板组｜已转票｜2026-12-26｜[Git 视图与任务工作流联动](../git-workflow-integration/map.md)。复用模板配置与复制能力，规划审查当前改动、总结当前改动、生成提交信息、审查指定提交，保持只读边界。
