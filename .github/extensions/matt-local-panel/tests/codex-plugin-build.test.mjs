@@ -54,7 +54,10 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     assert.match(initialized.result.instructions, /bodyDigest/);
     const listed = await request('tools/list');
     const modelTools = listed.result.tools.filter((tool) => !tool._meta?.ui?.visibility || tool._meta.ui.visibility.includes('model'));
-    assert.deepEqual(modelTools.map((tool) => tool.name).sort(), ['issue_create', 'issue_get', 'issue_list', 'issue_patch']);
+    assert.deepEqual(modelTools.map((tool) => tool.name).sort(), ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch']);
+    assert.ok(modelTools.find(({ name }) => name === 'issue_list').inputSchema.properties.compact);
+    assert.equal(modelTools.find(({ name }) => name === 'issue_get_many').annotations.readOnlyHint, true);
+    assert.match(initialized.result.instructions, /issue_get_many/);
     const resources = await request('resources/list');
     assert.equal(resources.result.resources[0].mimeType, 'text/html;profile=mcp-app');
     const html = await request('resources/read', { uri: resources.result.resources[0].uri });
@@ -114,6 +117,8 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     const get = await request('tools/call', { name: 'issue_get', arguments: { root, feature: 'smoke', kind: 'ticket', number: 1 } });
     const issue = JSON.parse(get.result.content[0].text);
     assert.equal(issue.status, 'saved');
+    const batch = await request('tools/call', { name: 'issue_get_many', arguments: { root, items: [{ feature: 'smoke', kind: 'ticket', number: 1 }] } });
+    assert.equal(JSON.parse(batch.result.content[0].text).data.items[0].markdown, issue.data.markdown);
     const patch = await request('tools/call', { name: 'issue_patch', arguments: { root, feature: 'smoke', kind: 'ticket', number: 1, expectedDigest: issue.data.digest, bodyDigest: issue.data.digest, body: 'Verified body' } });
     assert.equal(JSON.parse(patch.result.content[0].text).status, 'saved', patch.result.content[0].text);
     const stale = await request('tools/call', { name: 'issue_patch', arguments: { root, feature: 'smoke', kind: 'ticket', number: 1, expectedDigest: issue.data.digest, bodyDigest: issue.data.digest, body: 'Overwritten body' } });

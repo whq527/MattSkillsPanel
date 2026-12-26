@@ -367,10 +367,11 @@ test('built plugin starts standalone outside the repository and passes MCP initi
         method: 'tools/call',
         params: { name: 'panel_save_ui_preferences', arguments: { theme: 'dark', baseFontSize: 15 } },
       },
+      { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'issue_get_many', arguments: { root: workspaceRoot, items: [{ feature: 'standalone-e2e', kind: 'spec' }] } } },
     ],
   });
 
-  const [initRes, , listRes, resListRes, resReadRes, openRes, issueListRes, skillsRes, templatesRes, prefsRes] = results;
+  const [initRes, , listRes, resListRes, resReadRes, openRes, issueListRes, skillsRes, templatesRes, prefsRes, batchRes] = results;
 
   assert.deepEqual(initRes.result.capabilities, { tools: {}, resources: {} });
 
@@ -379,8 +380,11 @@ test('built plugin starts standalone outside the repository and passes MCP initi
   const appTools = allTools.filter((tool) => tool._meta?.ui?.visibility?.includes('app'));
   assert.deepEqual(
     modelTools.map((tool) => tool.name),
-    ['issue_create', 'issue_get', 'issue_list', 'issue_patch', 'open_panel'],
+    ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel'],
   );
+  assert.ok(modelTools.find(({ name }) => name === 'issue_list').inputSchema.properties.compact);
+  assert.equal(modelTools.find(({ name }) => name === 'issue_get_many').annotations.readOnlyHint, true);
+  assert.ok(JSON.parse(batchRes.result.content[0].text).data.items[0].markdown);
   assert.ok(appTools.length >= 15);
   for (const gitToolName of [
     'panel_git_status',

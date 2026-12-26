@@ -1,6 +1,6 @@
 # Matt Panel（Antigravity MCP App 插件）
 
-将 Matt 本地任务面板（`.scratch/` 本地 Markdown 规格/探索地图/任务票视图、提示词模板编辑器与只读双语技能目录）封装为独立、自包含的 Antigravity 插件，同时通过单个纯 Node MCP 服务（`matt-panel_matt`）提供 4 个本地票据结构化读写工具与 `open_panel` 入口工具。
+将 Matt 本地任务面板（`.scratch/` 本地 Markdown 规格/探索地图/任务票视图、提示词模板编辑器与只读双语技能目录）封装为独立、自包含的 Antigravity 插件，同时通过单个纯 Node MCP 服务（`matt-panel_matt`）提供 5 个本地票据结构化读写工具与 `open_panel` 入口工具。
 
 > 本插件**不打包**全局工作流 `skills/`，避免覆盖或污染你在 `~/.gemini/config/skills/` 下已自定义维护的技能。
 
@@ -8,7 +8,7 @@
 
 - **右侧侧边栏入口（`aux_pane`）**：可在会话开始前直接从 Antigravity 右侧辅助栏的 `+` / Plugins 菜单打开「Matt Panel」，支持右键固定标签页（Pin Tab）；在侧边栏中点击打开本地 Markdown 优先在右侧辅助栏以文件预览标签页打开。
 - **左侧全页入口（`global`）**：可在尚未发起任何会话时从左侧 Plugins 菜单直接宽屏打开「Matt Panel」，与 `aux_pane` 各自维持独立的工作区与筛选状态。
-- **模型可见工具（5 个）**：`issue_create`、`issue_get`、`issue_list`、`issue_patch`、`open_panel`（面板内部检索、目录浏览、模板、技能目录、偏好与系统剪贴板兜底接口全部标记 `visibility: ["app"]`，对模型隐藏、零上下文 Token 占用）。
+- **模型可见工具（6 个）**：`issue_create`、`issue_get`、`issue_get_many`、`issue_list`、`issue_patch`、`open_panel`（面板内部检索、目录浏览、模板、技能目录、偏好与系统剪贴板兜底接口全部标记 `visibility: ["app"]`，对模型隐藏、零上下文 Token 占用）。
 
 ## 构建与本机一键同步
 
@@ -46,8 +46,8 @@ node scripts/sync-antigravity-plugin.mjs --target /path/to/plugins/matt-panel
 1. **启用并验证插件**：
    - 在 Antigravity 的 **Customizations → Plugins** 中确认 `Matt Panel`（`matt-panel`）已发现并处于启用状态。
    - 打开右侧辅助栏 `+` 菜单或左侧 Plugins 菜单中的 **Matt Panel**，确认面板正常加载且可切换工作区、复制提示词、打开 Markdown 文件与保存偏好。
-   - 在 **MCP Servers** 设置中确认 `matt-panel_matt` 已连接且仅向模型暴露 5 个工具（4 个 `issue_*` + `open_panel`）。
+   - 在 **MCP Servers** 设置中确认 `matt-panel_matt` 已连接且仅向模型暴露 6 个工具（5 个 `issue_*` + `open_panel`）。
 2. **停用旧的全局独立 `matt` 条目（避免双进程重复工具）**：
    - 打开 `~/.gemini/config/mcp_config.json`，停用或移除 `mcpServers` 中旧的独立 `"matt"` 条目（指向仓库 `.github/extensions/matt-local-panel/mcp-server.mjs` 的配置）。
    - 在 Antigravity 中刷新 MCP Servers（或重启会话），确认不再存在重复的 `matt` 票据工具，所有票据操作统一由 `matt-panel_matt` 提供。
-   - **切勿改动** VS Code / Copilot 侧既有配置；VS Code Copilot Canvas、独立浏览器与默认 4 工具独立 `mcp-server.mjs` 保持完全兼容。
+   - **切勿改动** VS Code / Copilot 侧既有配置；VS Code Copilot Canvas、独立浏览器与默认 5 工具独立 `mcp-server.mjs` 保持完全兼容。

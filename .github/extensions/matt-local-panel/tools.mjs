@@ -1119,9 +1119,9 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false, 
   };
   return [
     { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: wrap((root, args, clock) => createIssue(root, args, clock)) },
-    { name: 'issue_get', title: '读取本地 Markdown 事项', description: '读取事项字段、正文和内容指纹。', parameters: schema(schemas.get), handler: wrap((root, args) => getIssue(root, args)) },
-    { name: 'issue_get_many', title: '批量读取本地 Markdown 事项', description: '只读，按下标返回原文、路径、指纹及续读游标或失败原因。', parameters: schema(schemas.getMany), handler: wrap(getManyIssues) },
-    { name: 'issue_list', title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。', parameters: schema(schemas.list), handler: wrap(async (root, args) => {
+    { name: 'issue_get', annotations: { readOnlyHint: true }, title: '读取本地 Markdown 事项', description: '读取事项字段、正文和内容指纹。', parameters: schema(schemas.get), handler: wrap((root, args) => getIssue(root, args)) },
+    { name: 'issue_get_many', annotations: { readOnlyHint: true }, title: '批量读取本地 Markdown 事项', description: '只读，按下标返回原文、路径、指纹及续读游标或失败原因。', parameters: schema(schemas.getMany), handler: wrap(getManyIssues) },
+    { name: 'issue_list', annotations: { readOnlyHint: true }, title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。compact 分页返回指纹、分类总数、nextCursor、scanComplete 和 errors。', parameters: schema(schemas.list), handler: wrap(async (root, args) => {
       const result = await listIssues(root, args);
       if (pluginVersion && result.status === 'saved') result.data.pluginVersion = pluginVersion;
       return result;
