@@ -990,15 +990,18 @@ test('HTTP host adapter resets project order through /api/project-order/reset wi
   );
 });
 
-test('HTTP host adapter getGitStatus preserves error.status and error.code and forwards AbortController signal', async () => {
+test('HTTP host adapter getGitStatus preserves error.status and error.code, omits null worktreeId, and forwards AbortController signal', async () => {
   assert.ok(REQUIRED_TRANSPORT_METHODS.includes('getGitStatus'), '宿主传输契约要求 getGitStatus');
   let capturedSignal = null;
+  const capturedBodies = [];
   const controller = new AbortController();
   const adapter = createHttpHostAdapter({
     instanceId: 'http-git-tab',
     fetch: async (endpoint, init) => {
       capturedSignal = init.signal;
-      if (endpoint === '/api/git/status' && JSON.parse(init.body).worktreeId === 'wt_0123456789abcdef') {
+      const parsedBody = JSON.parse(init.body);
+      capturedBodies.push({ endpoint, body: parsedBody });
+      if (endpoint === '/api/git/status' && parsedBody.worktreeId === 'wt_0123456789abcdef') {
         return new Response(
           JSON.stringify({ error: '原观测工作树已失效', code: 'WORKTREE_UNAVAILABLE' }),
           { status: 409, headers: { 'content-type': 'application/json' } },
@@ -1019,6 +1022,12 @@ test('HTTP host adapter getGitStatus preserves error.status and error.code and f
   const ok = await host.transport.getGitStatus({}, { signal: controller.signal });
   assert.equal(ok.repoState, 'ready');
   assert.equal(capturedSignal, controller.signal);
+  assert.deepEqual(capturedBodies[0].body, {});
+
+  const nullWt = await host.transport.getGitStatus({ worktreeId: null });
+  assert.equal(nullWt.repoState, 'ready');
+  assert.deepEqual(capturedBodies[1].body, {}, 'getGitStatus 不得将 worktreeId: null 透传到请求体');
+  assert.equal(Object.hasOwn(capturedBodies[1].body, 'worktreeId'), false);
 
   await assert.rejects(
     () => host.transport.getGitStatus({ worktreeId: 'wt_0123456789abcdef' }),

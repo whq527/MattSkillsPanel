@@ -642,7 +642,9 @@ export function createMcpAppHostAdapter(options = {}) {
       readDoc: (docPath) => callTool('panel_read_doc', { instanceId, path: docPath }),
       getGitStatus: (params = {}) => callTool(
         'panel_git_status',
-        params?.worktreeId !== undefined ? { instanceId, worktreeId: params.worktreeId } : { instanceId },
+        params?.worktreeId !== undefined && params.worktreeId !== null
+          ? { instanceId, worktreeId: params.worktreeId }
+          : { instanceId },
       ),
       getGitDiff: (params = {}) => callTool(
         'panel_git_diff',

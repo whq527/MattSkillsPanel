@@ -203,6 +203,14 @@ test('buildAntigravityPlugin outputs a clean, valid, self-contained plugin bundl
   assert.match(builtAppHtml, /gx-rowacts/, 'app.html 应打包窄栏选中行快捷动作样式与逻辑');
   assert.match(builtAppHtml, /窄栏仅展示未提交文件清单/, 'app.html 应打包 git-view-state.mjs 窄栏提示文案');
   assert.doesNotMatch(builtAppHtml, /panel_git_open_file/, 'app.html 不得包含任意源码打开 MCP 工具');
+
+  // verifyBuiltPluginDirectory must fail if server/git-readonly.mjs is missing
+  await rm(path.join(outDir, 'server', 'git-readonly.mjs'));
+  await assert.rejects(
+    () => verifyBuiltPluginDirectory(outDir),
+    /git-readonly\.mjs/,
+    'verifyBuiltPluginDirectory 应校验 server/git-readonly.mjs 存在',
+  );
 });
 
 async function createTempExtensionSource(t) {

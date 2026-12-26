@@ -7,7 +7,14 @@ import test, { after } from 'node:test';
 import { promisify } from 'node:util';
 import { createMcpSession } from '../mcp-server.mjs';
 import { createPanelServer } from '../server.mjs';
-import { GIT_DIFF_SAFETY_ARGS, GIT_PREVIEW_MAX_BYTES, GIT_PREVIEW_MAX_LINES } from '../git-readonly.mjs';
+import {
+  GIT_DIFF_SAFETY_ARGS,
+  GIT_FIXED_PREFIX_ARGS,
+  GIT_PREVIEW_MAX_BYTES,
+  GIT_PREVIEW_MAX_LINES,
+  parseGitDiffResult,
+  validateGitRelativePath,
+} from '../git-readonly.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -527,4 +534,193 @@ test('MCP Apps exposes app-only panel_git_diff and exposes NO open-file Git tool
   assert.equal(payload.kind, 'diff');
   assert.equal(payload.additions, 1);
   assert.match(payload.content, /\+mcp-edit/);
+});
+
+test('POST /api/git/diff rejects .git segments, .gitignore secrets, and clean tracked files via untracked/conflict scopes', async (t) => {
+  const repo = await initGitRepo(t);
+  await writeFile(path.join(repo, '.gitignore'), '.env.secret\n');
+  await writeFile(path.join(repo, '.env.secret'), 'SUPER_SECRET_TOKEN=12345\n');
+  await git(repo, ['add', '.gitignore']);
+  await git(repo, ['commit', '-m', 'Add gitignore']);
+
+  // Unit check: validateGitRelativePath rejects .git segments case-insensitively
+  for (const badGitPath of ['.git', '.git/config', '.GIT/HEAD', 'sub/.git/index', 'sub/.Git/config']) {
+    assert.throws(
+      () => validateGitRelativePath(badGitPath),
+      (err) => err.status === 400,
+      `应拒绝 ${JSON.stringify(badGitPath)}`,
+    );
+  }
+
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
+  t.after(() => panel.close());
+  await post(panel, '/api/select-root', { root: repo });
+
+  // 1. .git/config rejected across all scopes
+  for (const scope of ['staged', 'unstaged', 'untracked', 'conflict']) {
+    const res = await post(panel, '/api/git/diff', { scope, path: '.git/config' });
+    assert.equal(res.status, 400, `scope=${scope} 必须拒绝 .git/config`);
+    const bodyText = await res.text();
+    assert.doesNotMatch(bodyText, /repositoryformatversion/);
+  }
+
+  // 2. .gitignore'd secret file rejected for untracked & conflict scopes (must never read file)
+  for (const scope of ['untracked', 'conflict']) {
+    const res = await post(panel, '/api/git/diff', { scope, path: '.env.secret' });
+    assert.equal(res.status, 403, `scope=${scope} 不得读取 .gitignore 忽略文件`);
+    const bodyText = await res.text();
+    assert.doesNotMatch(bodyText, /SUPER_SECRET_TOKEN/);
+  }
+
+  // 3. Clean tracked file rejected for untracked & conflict scopes
+  for (const scope of ['untracked', 'conflict']) {
+    const res = await post(panel, '/api/git/diff', { scope, path: 'README.md' });
+    assert.equal(res.status, 403, `scope=${scope} 不得读取干净已跟踪文件`);
+    const bodyText = await res.text();
+    assert.doesNotMatch(bodyText, /# Repo/);
+  }
+
+  // 4. Non-existent file rejected for untracked & conflict scopes
+  for (const scope of ['untracked', 'conflict']) {
+    const res = await post(panel, '/api/git/diff', { scope, path: 'does-not-exist.txt' });
+    assert.equal(res.status, 403, `scope=${scope} 应拒绝不存在的非变更路径`);
+  }
+});
+
+test('Git readonly commands pass --literal-pathspecs and core.fsmonitor=false, handle literal brackets, and neutralize pathspec magic', async (t) => {
+  assert.ok(GIT_FIXED_PREFIX_ARGS.includes('--literal-pathspecs'), 'GIT_FIXED_PREFIX_ARGS 必须包含 --literal-pathspecs');
+  assert.ok(GIT_FIXED_PREFIX_ARGS.includes('core.fsmonitor=false'), 'GIT_FIXED_PREFIX_ARGS 必须包含 core.fsmonitor=false');
+
+  const repo = await initGitRepo(t);
+  await mkdir(path.join(repo, 'app', '[id]'), { recursive: true });
+  await writeFile(path.join(repo, 'app', '[id]', 'page.tsx'), 'export default function Page() { return 1; }\n');
+  await git(repo, ['add', '.']);
+  await git(repo, ['commit', '-m', 'Add Next.js dynamic route file']);
+
+  await writeFile(path.join(repo, 'app', '[id]', 'page.tsx'), 'export default function Page() { return 2; }\n');
+  await writeFile(path.join(repo, 'base.txt'), 'alpha\nmodified-secret-line\ngamma\n');
+
+  const recordedCalls = [];
+  const panel = await createPanelServer({
+    dataDirectory: suiteDataDirectory,
+    gitRunner: async ({ args, cwd, env, timeoutMs, maxBytes }) => {
+      recordedCalls.push(args);
+      const { stdout, stderr } = await execFileAsync('git', args, {
+        cwd,
+        env,
+        timeout: timeoutMs,
+        maxBuffer: maxBytes * 2,
+        windowsHide: true,
+      });
+      return { exitCode: 0, stdout, stdoutBuffer: Buffer.from(stdout, 'utf8'), stderr, truncated: false };
+    },
+  });
+  t.after(() => panel.close());
+  await post(panel, '/api/select-root', { root: repo });
+
+  // Literal bracket filename diffs cleanly
+  const bracketRes = await post(panel, '/api/git/diff', { scope: 'unstaged', path: 'app/[id]/page.tsx' });
+  assert.equal(bracketRes.status, 200);
+  const bracketDiff = await bracketRes.json();
+  assert.equal(bracketDiff.kind, 'diff');
+  assert.equal(bracketDiff.additions, 1);
+  assert.equal(bracketDiff.deletions, 1);
+  assert.match(bracketDiff.content, /return 2/);
+
+  // Pathspec magic :(top,glob)* must NOT match arbitrary modified files
+  const magicRes = await post(panel, '/api/git/diff', { scope: 'unstaged', path: ':(top,glob)*' });
+  assert.equal(magicRes.status, 200);
+  const magicDiff = await magicRes.json();
+  assert.equal(magicDiff.kind, 'empty');
+  assert.equal(magicDiff.content, '');
+  assert.doesNotMatch(JSON.stringify(magicDiff), /modified-secret-line/);
+
+  // Every git invocation must include --literal-pathspecs and core.fsmonitor=false
+  assert.ok(recordedCalls.length > 0);
+  for (const args of recordedCalls) {
+    assert.ok(args.includes('--literal-pathspecs'), `git 调用缺少 --literal-pathspecs: ${args.join(' ')}`);
+    assert.ok(args.includes('core.fsmonitor=false'), `git 调用缺少 core.fsmonitor=false: ${args.join(' ')}`);
+  }
+});
+
+test('Transient git worktree list failure does not falsely classify a normal repo as unborn in staged diff or commit history', async (t) => {
+  const repo = await initGitRepo(t);
+  await writeFile(path.join(repo, 'base.txt'), 'alpha\nchanged-beta\ngamma\n');
+  await git(repo, ['add', 'base.txt']);
+
+  for (const failHeadProbeToo of [false, true]) {
+    await t.test(failHeadProbeToo ? 'worktree list + HEAD probe both fail' : 'only worktree list fails', async (t) => {
+      const panel = await createPanelServer({
+        dataDirectory: suiteDataDirectory,
+        gitRunner: async ({ args, cwd, env, timeoutMs, maxBytes }) => {
+          if (args.includes('worktree') && args.includes('list')) {
+            return { exitCode: 128, stdout: '', stdoutBuffer: Buffer.alloc(0), stderr: 'fatal: transient worktree lock', truncated: false };
+          }
+          if (failHeadProbeToo && args.includes('rev-parse') && args.includes('--verify') && args.includes('HEAD')) {
+            return { exitCode: 128, stdout: '', stdoutBuffer: Buffer.alloc(0), stderr: 'fatal: transient head probe error', truncated: false };
+          }
+          const { stdout, stderr } = await execFileAsync('git', args, {
+            cwd,
+            env,
+            timeout: timeoutMs,
+            maxBuffer: maxBytes * 2,
+            windowsHide: true,
+          });
+          return { exitCode: 0, stdout, stdoutBuffer: Buffer.from(stdout, 'utf8'), stderr, truncated: false };
+        },
+      });
+      t.after(() => panel.close());
+      await post(panel, '/api/select-root', { root: repo });
+
+      // Staged diff must diff against HEAD (1 deletion + 1 addition), NOT against empty tree (3 additions, 0 deletions)
+      const diffRes = await post(panel, '/api/git/diff', { scope: 'staged', path: 'base.txt' });
+      assert.equal(diffRes.status, 200);
+      const diff = await diffRes.json();
+      assert.equal(diff.kind, 'diff');
+      assert.equal(diff.additions, 1);
+      assert.equal(diff.deletions, 1);
+
+      // Commit history must return the real commit, NOT empty []
+      const commitsRes = await post(panel, '/api/git/commits', {});
+      assert.equal(commitsRes.status, 200);
+      const commits = await commitsRes.json();
+      assert.equal(commits.commits.length, 1);
+      assert.equal(commits.commits[0].subject, 'Initial commit');
+    });
+  }
+});
+
+test('parseGitDiffResult counts additions and deletions inside hunks accurately including SQL -- comments and ++ lines', async (t) => {
+  const rawDiff = [
+    'diff --git a/query.sql b/query.sql',
+    'index 1111111..2222222 100644',
+    '--- a/query.sql',
+    '+++ b/query.sql',
+    '@@ -1,3 +1,3 @@',
+    '--- old sql comment',
+    '+++ added double-plus line',
+    ' SELECT 1;',
+  ].join('\n');
+  const parsed = parseGitDiffResult(rawDiff, { scope: 'unstaged', path: 'query.sql' });
+  assert.equal(parsed.kind, 'diff');
+  assert.equal(parsed.additions, 1, '不应跳过 hunk 内以 ++ 开头的真实新增行');
+  assert.equal(parsed.deletions, 1, '不应跳过 hunk 内以 -- 开头的真实删除行');
+
+  // Also verify end-to-end with real git diff on a SQL file
+  const repo = await initGitRepo(t);
+  await writeFile(path.join(repo, 'query.sql'), '-- old sql comment\nSELECT 1;\n');
+  await git(repo, ['add', 'query.sql']);
+  await git(repo, ['commit', '-m', 'Add query.sql']);
+  await writeFile(path.join(repo, 'query.sql'), '++ added double-plus line\nSELECT 1;\n');
+
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
+  t.after(() => panel.close());
+  await post(panel, '/api/select-root', { root: repo });
+
+  const res = await post(panel, '/api/git/diff', { scope: 'unstaged', path: 'query.sql' });
+  assert.equal(res.status, 200);
+  const payload = await res.json();
+  assert.equal(payload.kind, 'diff');
+  assert.equal(payload.additions, 1);
+  assert.equal(payload.deletions, 1);
 });

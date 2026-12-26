@@ -29,10 +29,10 @@ import {
   findObservedWorktree, formatGitBranchLabel, formatGitFullTime, formatGitRelativeTime,
   formatGitScopeBadge, formatWorktreeLabel, getDefaultGitSplit, getEffectiveGitSubtab,
   getGitBranchCopyText, getNarrowRowActionState, getOppositeUncommittedScope, getWorktreeBadges,
-  getWorktreePopoverItemOptions, isGitRequestCurrent, isObservingOtherWorktree, isWorktreeUnavailableError,
+  getWorktreePopoverItemOptions, invalidateGitCaches, isGitRequestCurrent, isObservingOtherWorktree, isWorktreeUnavailableError,
   markGitViewStale, parseConflictTextLines, parsePlainTextLines, parseUnifiedDiff,
   reconcileSelectedCommit, reconcileSelectedCommitFile, reconcileSelectedEntry,
-  resetGitViewState, shouldLoadGitOnEnter, shouldShowWorktreeSwitcher, sliceCommitRefs,
+  resetGitViewState, shouldLoadGitHistory, shouldLoadGitOnEnter, shouldShowWorktreeSwitcher, sliceCommitRefs,
   splitGitPath, summarizeGitStatus,
 } from './git-view-state.mjs';
 import { directoryControlState, workspaceLabel } from './directory-control.mjs';
@@ -254,9 +254,9 @@ let gitCommitDetailAbortController = null;
 let gitCommitDiffAbortController = null;
 let gitActiveSplitterDrag = null;
 let gitRenderedNarrow = null;
-const gitHistorySearchDebounce = createDebounce(() => {
+const gitHistorySearchDebounce = createDebounce(GIT_HISTORY_SEARCH_DEBOUNCE_MS, () => {
   void loadGitCommits({ reset: true });
-}, GIT_HISTORY_SEARCH_DEBOUNCE_MS);
+});
 let tasksViewScroll = { list: 0, preview: 0, window: 0 };
 let docsViewScroll = { preview: 0 };
 
@@ -5342,6 +5342,10 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
     gitState.error = null;
     gitState.worktreeId = result.observedWorktreeId || null;
 
+    if (!result.worktreeFallback && (isRefresh || force)) {
+      invalidateGitCaches(gitState);
+    }
+
     let retainedEntry = null;
     if (result.worktreeFallback) {
       gitState.worktreeMenuOpen = false;
@@ -5376,7 +5380,7 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
     renderGitView();
     if (gitState.subtab === 'history' && !isNarrowCanvas() && (result.repoState === 'ready' || result.repoState === 'unborn')) {
       const hadSelectedCommit = Boolean(gitState.historySelectedHash);
-      if (result.worktreeFallback || isRefresh || gitState.historyStatus === 'idle') {
+      if (result.worktreeFallback || isRefresh || shouldLoadGitHistory(gitState)) {
         await loadGitCommits({ reset: true, isRefresh });
       }
       if (isRefresh && !hadSelectedCommit && !result.worktreeFallback && gitState.historyStatus !== 'error') {
@@ -5459,7 +5463,7 @@ function setPrimaryView(view) {
             const matched = reconcileSelectedEntry(gitState.data.groups, gitState.selectedEntry);
             if (matched.found) void loadGitDiff(matched.entry);
           } else if (gitState.subtab === 'history') {
-            if (gitState.historyStatus === 'idle') void loadGitCommits({ reset: true });
+            if (shouldLoadGitHistory(gitState)) void loadGitCommits({ reset: true });
             else if (gitState.historySelectedHash && gitState.historyDetailStatus === 'idle') {
               void loadGitCommitDetail(gitState.historySelectedHash);
             }
@@ -5662,7 +5666,7 @@ gitView.addEventListener('click', (event) => {
         const matched = reconcileSelectedEntry(gitState.data.groups, gitState.selectedEntry);
         if (matched.found) void loadGitDiff(matched.entry);
       } else if (nextTab === 'history' && gitState.data && !isNarrowCanvas()) {
-        if (gitState.historyStatus === 'idle') {
+        if (shouldLoadGitHistory(gitState)) {
           void loadGitCommits({ reset: true });
         } else if (gitState.historySelectedHash && gitState.historyDetailStatus === 'idle') {
           void loadGitCommitDetail(gitState.historySelectedHash);
@@ -5873,7 +5877,7 @@ window.matchMedia?.('(max-width: 800px)').addEventListener?.('change', () => {
       const matched = reconcileSelectedEntry(gitState.data.groups, gitState.selectedEntry);
       if (matched.found) void loadGitDiff(matched.entry);
     } else if (gitState.subtab === 'history') {
-      if (gitState.historyStatus === 'idle') {
+      if (shouldLoadGitHistory(gitState)) {
         void loadGitCommits({ reset: true });
       } else if (gitState.historySelectedHash && gitState.historyDetailStatus === 'idle') {
         void loadGitCommitDetail(gitState.historySelectedHash);

@@ -67,7 +67,7 @@ export function createGitViewState() {
     diffData: null,
     diffError: null,
     diffTargetKey: null,
-    historyStatus: 'idle', // idle | loading | loading-more | ready | error
+    historyStatus: 'idle', // idle | loading | loading-more | ready | stale | error
     historyError: null,
     historyCommits: [],
     historyHasMore: false,
@@ -142,15 +142,45 @@ export function resetGitViewState(state) {
   return state;
 }
 
+// 作废未提交 Diff 与提交历史缓存，同时保留选中项（selectedEntry / historySelectedHash / historySelectedFile），
+// 确保重新进入 Git 视图或跨二级页签切换时重新拉取最新数据。
+export function invalidateGitCaches(state) {
+  state.diffStatus = 'idle';
+  state.diffData = null;
+  state.diffError = null;
+  state.diffTargetKey = null;
+  if (state.historyStatus !== 'idle') {
+    state.historyStatus = 'stale';
+  }
+  state.historyError = null;
+  state.historyDetailStatus = 'idle';
+  state.historyDetail = null;
+  state.historyDetailError = null;
+  state.historyDiffStatus = 'idle';
+  state.historyDiffData = null;
+  state.historyDiffError = null;
+  state.historyDiffTargetKey = null;
+  state.requests.diff += 1;
+  state.requests.commits += 1;
+  state.requests.commitDetail += 1;
+  state.requests.commitDiff += 1;
+  return state;
+}
+
 export function markGitViewStale(state) {
-  if (state.status === 'ready' || state.status === 'error') {
+  if (state.status === 'ready' || state.status === 'error' || state.status === 'stale') {
     state.status = 'stale';
+    invalidateGitCaches(state);
   }
   return state;
 }
 
 export function shouldLoadGitOnEnter(state) {
   return state.status === 'idle' || state.status === 'stale';
+}
+
+export function shouldLoadGitHistory(state) {
+  return state.historyStatus === 'idle' || state.historyStatus === 'stale';
 }
 
 export function beginGitRequest(state, scope) {
@@ -371,7 +401,6 @@ export function clampGitSplit(id, value, containerRect) {
   return Math.round(Math.max(minPct, Math.min(maxPct, safeVal)) * 10) / 10;
 }
 
-const DIFF_PREAMBLE_RE = /^(?:diff --git |index |--- |\+\+\+ |old mode |new mode |new file mode |deleted file mode |rename from |rename to |copy from |copy to |similarity index |dissimilarity index |Binary files |GIT binary patch)/;
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 
 export function parseUnifiedDiff(text) {
@@ -399,10 +428,7 @@ export function parseUnifiedDiff(text) {
       rows.push({ type: 'hunk', oldLine: null, newLine: null, prefix: '', text: line });
       continue;
     }
-    if (!inHunk) {
-      if (DIFF_PREAMBLE_RE.test(line)) continue;
-      continue;
-    }
+    if (!inHunk) continue;
     const ch = line.charAt(0);
     if (ch === '+') {
       rows.push({ type: 'add', oldLine: null, newLine, prefix: '+', text: line.slice(1) });

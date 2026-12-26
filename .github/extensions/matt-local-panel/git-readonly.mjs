@@ -24,15 +24,16 @@ export const COMMIT_HASH_PATTERN = /^[0-9a-fA-F]{7,40}$/;
 
 export const GIT_FIXED_PREFIX_ARGS = Object.freeze([
   '--no-optional-locks',
+  '--literal-pathspecs',
   '-c', 'core.quotepath=false',
   '-c', 'i18n.logOutputEncoding=utf-8',
   '-c', 'color.ui=never',
+  '-c', 'core.fsmonitor=false',
 ]);
 
 // 供 #06 / #08 diff 与 show 复用：-c 配置项必须置于子命令（diff/show）之前，子命令选项置于其后。
 export const GIT_DIFF_CONFIG_ARGS = Object.freeze([
   '-c', 'diff.external=',
-  '-c', 'core.fsmonitor=false',
   '-c', 'diff.renameLimit=1000',
 ]);
 
@@ -43,6 +44,7 @@ export const GIT_DIFF_COMMAND_ARGS = Object.freeze([
 ]);
 
 export const GIT_DIFF_SAFETY_ARGS = Object.freeze([
+  '-c', 'core.fsmonitor=false',
   ...GIT_DIFF_CONFIG_ARGS,
   ...GIT_DIFF_COMMAND_ARGS,
 ]);
@@ -95,6 +97,9 @@ export function validateGitRelativePath(rawPath) {
   const segments = rawPath.split('/');
   if (segments.some((segment) => !segment || segment === '.' || segment === '..')) {
     throw new RequestError(400, '拒绝包含 .、.. 或空段的不安全路径。');
+  }
+  if (segments.some((segment) => segment.toLowerCase() === '.git')) {
+    throw new RequestError(400, '拒绝访问 .git 仓库元数据路径。');
   }
   return rawPath;
 }
@@ -451,7 +456,8 @@ async function resolveWorktreeList(toplevelRealPath, gitOptions) {
     const displayPath = normalizeDisplayPath(realPath || idTarget);
     const isCurrent = normalizePathKey(idTarget) === currentKey;
     const isPrunable = Boolean(entry.prunable || !accessible);
-    const shortHead = entry.head && !/^0+$/.test(entry.head) ? entry.head.slice(0, 7) : null;
+    const resolvedHead = entry.head && !/^0+$/.test(entry.head) ? entry.head : null;
+    const shortHead = resolvedHead ? resolvedHead.slice(0, 7) : null;
 
     resolved.push({
       id: computeWorktreeId(idTarget),
@@ -459,8 +465,9 @@ async function resolveWorktreeList(toplevelRealPath, gitOptions) {
       realPath,
       shortPath: shortWorktreeLabel(displayPath),
       branch: entry.branch,
-      head: entry.head && !/^0+$/.test(entry.head) ? entry.head : null,
+      head: resolvedHead,
       shortHead,
+      unborn: !resolvedHead,
       detached: Boolean(entry.detached),
       isMain: rawIndex === 0,
       isCurrent,
@@ -621,6 +628,7 @@ export async function resolveGitTarget(confirmedRoot, { worktreeId: rawWorktreeI
     branch: null,
     head: null,
     shortHead: null,
+    unborn: false,
     detached: false,
     isMain: true,
     isCurrent: true,
@@ -632,6 +640,26 @@ export async function resolveGitTarget(confirmedRoot, { worktreeId: rawWorktreeI
     accessible: true,
     available: true,
   };
+  if (discovered === null) {
+    try {
+      const headProbe = await runGit(['rev-parse', '--verify', '-q', 'HEAD'], {
+        cwd: toplevelRealPath,
+        ...gitOptions,
+      });
+      if (headProbe.exitCode === 0) {
+        const probedHead = headProbe.stdout.trim();
+        if (COMMIT_HASH_PATTERN.test(probedHead) && !/^0+$/.test(probedHead)) {
+          fallbackSelf.head = probedHead.toLowerCase();
+          fallbackSelf.shortHead = fallbackSelf.head.slice(0, 7);
+          fallbackSelf.unborn = false;
+        }
+      } else if (headProbe.exitCode === 1 && !headProbe.stderr.trim()) {
+        fallbackSelf.unborn = true;
+      }
+    } catch {
+      // 探测 HEAD 瞬态失败时保持 head=null 且 unborn=false，避免将正常仓库误判为未提交空仓。
+    }
+  }
   const worktrees = discovered && discovered.worktrees.length > 0 ? discovered.worktrees : [fallbackSelf];
   const bareIds = discovered?.bareIds ?? new Set();
   const currentWorktree = worktrees.find((item) => item.isCurrent) || worktrees[0];
@@ -1563,9 +1591,19 @@ export function parseGitDiffResult(rawStdout, {
     let additions = 0;
     let deletions = 0;
     if (preview.content) {
-      for (const row of preview.content.trimEnd().split('\n')) {
-        if (row.startsWith('+') && !row.startsWith('+++ ')) additions += 1;
-        else if (row.startsWith('-') && !row.startsWith('--- ')) deletions += 1;
+      let inHunk = false;
+      for (const row of preview.content.split('\n')) {
+        if (row.startsWith('@@ ')) {
+          inHunk = true;
+          continue;
+        }
+        if (row.startsWith('diff --git ')) {
+          inHunk = false;
+          continue;
+        }
+        if (!inHunk) continue;
+        if (row.startsWith('+')) additions += 1;
+        else if (row.startsWith('-')) deletions += 1;
       }
     }
 
@@ -1637,6 +1675,11 @@ export async function getGitDiff(confirmedRoot, { worktreeId, scope: rawScope, p
   const resolvedWorktreeId = target.targetWorktree.id;
 
   if (scope === 'untracked') {
+    const entries = await querySingleEntryStatus(target, repoPath, relPath, gitOptions);
+    const untrackedEntry = entries?.find((entry) => entry.group === 'untracked') || null;
+    if (!untrackedEntry) {
+      throw new RequestError(403, '目标路径不是当前未跟踪文件，已拒绝读取。');
+    }
     const fileInfo = await resolveSafeWorktreeFileNoSymlink(target, relPath);
     if (!fileInfo.exists) {
       return emptyDiffPayload({
@@ -1694,7 +1737,10 @@ export async function getGitDiff(confirmedRoot, { worktreeId, scope: rawScope, p
   if (scope === 'conflict') {
     const entries = await querySingleEntryStatus(target, repoPath, relPath, gitOptions);
     const conflictEntry = entries?.find((entry) => entry.group === 'conflict') || null;
-    const conflictType = conflictEntry?.conflictType || null;
+    if (!conflictEntry) {
+      throw new RequestError(403, '目标路径不处于合并冲突状态，已拒绝读取。');
+    }
+    const conflictType = conflictEntry.conflictType || null;
     if (conflictEntry?.isSubmodule) {
       return emptyDiffPayload({
         scope,
@@ -1766,7 +1812,7 @@ export async function getGitDiff(confirmedRoot, { worktreeId, scope: rawScope, p
   }
 
   // staged | unstaged
-  const isUnborn = !target.targetWorktree.head;
+  const isUnborn = target.targetWorktree.unborn === true;
   const pathspecs = repoOldPath && repoOldPath !== repoPath ? [repoOldPath, repoPath] : [repoPath];
   const diffArgs = scope === 'staged'
     ? [
@@ -2223,7 +2269,7 @@ export async function listGitCommits(confirmedRoot, params = {}, gitOptions = {}
   assertReadyTarget(target);
 
   const resolvedWorktreeId = target.targetWorktree.id;
-  if (!target.targetWorktree.head) {
+  if (target.targetWorktree.unborn === true) {
     return {
       worktreeId: resolvedWorktreeId,
       commits: [],

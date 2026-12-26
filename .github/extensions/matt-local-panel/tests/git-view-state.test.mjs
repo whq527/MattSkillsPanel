@@ -34,6 +34,7 @@ import {
   getOppositeUncommittedScope,
   getWorktreeBadges,
   getWorktreePopoverItemOptions,
+  invalidateGitCaches,
   isGitRequestCurrent,
   isObservingOtherWorktree,
   isWorktreeUnavailableError,
@@ -45,6 +46,7 @@ import {
   reconcileSelectedCommitFile,
   reconcileSelectedEntry,
   resetGitViewState,
+  shouldLoadGitHistory,
   shouldLoadGitOnEnter,
   shouldShowWorktreeSwitcher,
   sliceCommitRefs,
@@ -659,9 +661,109 @@ test('styles.css and client.js satisfy narrow-mode, forced-colors, reduced-motio
   // Reduced-motion disables Git view transitions & animations
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.gx\b[\s\S]*?transition:\s*none/);
 
-  // client.js wires Prototype D root class, narrow row actions, narrow hint, and effective subtab helper
+  // client.js wires Prototype D root class, narrow row actions, narrow hint, effective subtab helper,
+  // correct createDebounce(delay, run) argument order, and stale/cross-subtab cache invalidation
   assert.match(clientSource, /gx-v-D/);
   assert.match(clientSource, /gx-rowacts/);
   assert.match(clientSource, /GIT_NARROW_HINT_TEXT/);
   assert.match(clientSource, /getEffectiveGitSubtab/);
+  assert.match(clientSource, /createDebounce\(\s*GIT_HISTORY_SEARCH_DEBOUNCE_MS\s*,/);
+  assert.match(clientSource, /invalidateGitCaches\(gitState\)/);
+  assert.match(clientSource, /shouldLoadGitHistory\(gitState\)/);
+});
+
+test('markGitViewStale and invalidateGitCaches clear diff/history caches while preserving selections for cross-subtab refresh', () => {
+  const state = createGitViewState();
+  state.root = 'D:/repo';
+  state.status = 'ready';
+  state.subtab = 'history';
+  state.selectedEntry = { group: 'unstaged', path: 'src/app.js' };
+  state.diffStatus = 'ready';
+  state.diffData = { kind: 'diff', content: '@@ -1 +1 @@\n-a\n+b\n' };
+  state.diffError = 'old diff error';
+  state.diffTargetKey = 'wt1\0unstaged\0src/app.js\0';
+  state.historyStatus = 'ready';
+  state.historyError = 'old history error';
+  state.historyCommits = [{ hash: '1111111111111111111111111111111111111111', shortHash: '1111111', subject: 'init' }];
+  state.historySelectedHash = '1111111111111111111111111111111111111111';
+  state.historyDetailStatus = 'ready';
+  state.historyDetail = { hash: '1111111111111111111111111111111111111111', files: [{ path: 'src/app.js' }] };
+  state.historyDetailError = 'old detail error';
+  state.historySelectedFile = 'src/app.js';
+  state.historyDiffStatus = 'ready';
+  state.historyDiffData = { kind: 'diff', content: '+b\n' };
+  state.historyDiffError = 'old commit diff error';
+  state.historyDiffTargetKey = 'wt1\u00001111\u0000src/app.js\u0000';
+
+  assert.equal(shouldLoadGitHistory(state), false);
+
+  const statusGen = beginGitRequest(state, 'status');
+  const diffGen = beginGitRequest(state, 'diff');
+  const commitsGen = beginGitRequest(state, 'commits');
+  const detailGen = beginGitRequest(state, 'commitDetail');
+  const commitDiffGen = beginGitRequest(state, 'commitDiff');
+
+  // Refresh on Tasks/Docs marks Git view stale and invalidates both subtab caches while keeping selections
+  markGitViewStale(state);
+  assert.equal(state.status, 'stale');
+  assert.equal(shouldLoadGitOnEnter(state), true);
+  assert.equal(shouldLoadGitHistory(state), true);
+  assert.equal(state.historyStatus, 'stale');
+  assert.equal(state.diffStatus, 'idle');
+  assert.equal(state.diffData, null);
+  assert.equal(state.diffError, null);
+  assert.equal(state.diffTargetKey, null);
+  assert.equal(state.historyError, null);
+  assert.equal(state.historyDetailStatus, 'idle');
+  assert.equal(state.historyDetail, null);
+  assert.equal(state.historyDetailError, null);
+  assert.equal(state.historyDiffStatus, 'idle');
+  assert.equal(state.historyDiffData, null);
+  assert.equal(state.historyDiffError, null);
+  assert.equal(state.historyDiffTargetKey, null);
+  assert.deepEqual(state.selectedEntry, { group: 'unstaged', path: 'src/app.js' });
+  assert.equal(state.historySelectedHash, '1111111111111111111111111111111111111111');
+  assert.equal(state.historySelectedFile, 'src/app.js');
+  // status generation preserved for active status load; diff/history generations bumped
+  assert.equal(isGitRequestCurrent(state, 'status', statusGen), true);
+  assert.equal(isGitRequestCurrent(state, 'diff', diffGen), false);
+  assert.equal(isGitRequestCurrent(state, 'commits', commitsGen), false);
+  assert.equal(isGitRequestCurrent(state, 'commitDetail', detailGen), false);
+  assert.equal(isGitRequestCurrent(state, 'commitDiff', commitDiffGen), false);
+
+  // Cross-subtab refresh on uncommitted when history was never loaded keeps historyStatus='idle' (still shouldLoadGitHistory=true)
+  const freshState = createGitViewState();
+  freshState.status = 'ready';
+  freshState.historyStatus = 'idle';
+  freshState.selectedEntry = { group: 'staged', path: 'a.txt' };
+  freshState.diffStatus = 'ready';
+  freshState.diffData = { kind: 'diff', content: '+x\n' };
+  freshState.diffTargetKey = 'k';
+  invalidateGitCaches(freshState);
+  assert.equal(freshState.historyStatus, 'idle');
+  assert.equal(shouldLoadGitHistory(freshState), true);
+  assert.equal(freshState.diffStatus, 'idle');
+  assert.equal(freshState.diffData, null);
+  assert.equal(freshState.diffTargetKey, null);
+  assert.deepEqual(freshState.selectedEntry, { group: 'staged', path: 'a.txt' });
+});
+
+test('parseUnifiedDiff counts SQL -- comments and ++ lines inside hunks without skipping them', () => {
+  const raw = [
+    'diff --git a/query.sql b/query.sql',
+    'index 1111111..2222222 100644',
+    '--- a/query.sql',
+    '+++ b/query.sql',
+    '@@ -1,2 +1,2 @@',
+    '--- old comment',
+    '+++ ++value',
+    ' SELECT 1;',
+  ].join('\n');
+  const parsed = parseUnifiedDiff(raw);
+  assert.equal(parsed.additions, 1);
+  assert.equal(parsed.deletions, 1);
+  assert.equal(parsed.rows[1].type, 'del');
+  assert.equal(parsed.rows[1].text, '-- old comment');
+  assert.equal(parsed.rows[2].type, 'add');
+  assert.equal(parsed.rows[2].text, '++ ++value');
 });

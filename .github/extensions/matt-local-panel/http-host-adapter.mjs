@@ -193,7 +193,7 @@ export function createHttpHostAdapter(options = {}) {
       readDoc: (docPath) => postJson('/api/docs/read', { path: docPath }),
       getGitStatus: (params = {}, requestOptions = {}) => postJson(
         '/api/git/status',
-        params?.worktreeId !== undefined ? { worktreeId: params.worktreeId } : {},
+        params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {},
         requestOptions,
       ),
       getGitDiff: (params = {}, requestOptions = {}) => postJson(

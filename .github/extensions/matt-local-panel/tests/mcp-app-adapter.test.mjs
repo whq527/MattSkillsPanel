@@ -1438,4 +1438,18 @@ test('MCP App adapter disables canOpenGitFile and routes getGitDiff to app-only 
     scope: 'unstaged',
     path: 'README.md',
   });
+
+  // getGitStatus must omit worktreeId when null or undefined, matching the other 4 Git methods
+  await host.transport.getGitStatus({ worktreeId: null });
+  const nullStatusCall = [...client.callLog].reverse().find((entry) => entry.name === 'panel_git_status');
+  assert.ok(nullStatusCall, 'MCP App 适配器应调用 panel_git_status');
+  assert.deepEqual(nullStatusCall.arguments, { instanceId: adapter.instanceId });
+  assert.equal(Object.hasOwn(nullStatusCall.arguments, 'worktreeId'), false);
+
+  await host.transport.getGitStatus({ worktreeId: 'wt_0123456789abcdef' });
+  const withWtCall = [...client.callLog].reverse().find((entry) => entry.name === 'panel_git_status');
+  assert.deepEqual(withWtCall.arguments, {
+    instanceId: adapter.instanceId,
+    worktreeId: 'wt_0123456789abcdef',
+  });
 });
