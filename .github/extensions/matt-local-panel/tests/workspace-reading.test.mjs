@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -216,4 +216,73 @@ test('a failed item is retried separately without losing other documents', async
   assert.equal(result.documents.get(stable), ticket('Stable'));
   assert.ok(batches.length > 1);
   assert.ok(batches.slice(1).every((batch) => batch.length === 1 && batch[0] === 1));
+});
+
+test('same-sample MCP comparison includes relisting and continuation in the read-only budget', async (t) => {
+  const root = await createWorkspace(t);
+  const body = '历史自由文本、实施和收口。\n'.repeat(240) + '\n## Comments\n\n保留原文。';
+  // 固定合成样本沿用规格中的分类数量，避免依赖开发者的当前票据或改动工作区。
+  for (let i = 1; i <= 17; i++) {
+    const directory = path.join(root, '.scratch', 'feature-' + i);
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, 'spec.md'), '# Spec ' + i + '\n\nStatus: open\n\n' + body);
+    if (i <= 6) await writeFile(path.join(directory, 'map.md'), '# Map ' + i + '\n\nStatus: closed\n\n' + body);
+  }
+  for (let i = 1; i <= 136; i++) await put(root, i, ticket('Item ' + i, i === 1 ? body.repeat(24) : body));
+  const before = await readdir(root, { recursive: true });
+  const call = makeCaller(root);
+  const measure = async (run) => {
+    const list = { calls: 0, chars: 0 };
+    const read = { calls: 0, chars: 0 };
+    const attempted = new Set();
+    let retries = 0;
+    let singles = 0;
+    const started = performance.now();
+    const result = await run(async (name, args) => {
+      assert.ok(['issue_list', 'issue_get', 'issue_get_many'].includes(name));
+      const reply = await call(name, args);
+      if (name === 'issue_get') singles++;
+      if (name !== 'issue_list') {
+        const processed = name === 'issue_get' ? [args] : args.items.slice(0, reply.data.items.length);
+        for (const { feature, kind, number, cursor } of processed) {
+          const key = JSON.stringify([feature, kind, number, cursor]);
+          if (attempted.has(key)) retries++;
+          attempted.add(key);
+        }
+      }
+      const group = name === 'issue_list' ? list : read;
+      group.calls++;
+      group.chars += JSON.stringify(reply).length;
+      assert.equal(reply.status, 'saved', reply.message);
+      return reply;
+    });
+    const metrics = { list, read, retries, singles, calls: list.calls + read.calls, chars: list.chars + read.chars,
+      elapsedMs: Math.round(performance.now() - started) };
+    return { result, metrics };
+  };
+  const legacy = await measure(async (request) => {
+    const documents = new Map();
+    const { data } = await request('issue_list', {});
+    for (const { kind, number, relativePath } of data.items) {
+      const feature = relativePath.split('/')[1];
+      const single = await request('issue_get', { feature, kind, ...(number ? { number } : {}) });
+      documents.set(relativePath, single.data.markdown);
+    }
+    return documents;
+  });
+  const current = await measure(readWorkspace);
+  assert.equal(legacy.result.size, 159);
+  assert.deepEqual(current.result.errors, []);
+  assert.ok(current.result.scanComplete && current.result.readComplete);
+  assert.deepEqual(current.result.documents, legacy.result);
+  assert.deepEqual(current.result.changes, { added: [], modified: [], deleted: [] });
+  assert.deepEqual((await readdir(root, { recursive: true })).sort(), before.sort());
+  const callReduction = 1 - current.metrics.calls / legacy.metrics.calls;
+  const charReduction = 1 - current.metrics.chars / legacy.metrics.chars;
+  t.diagnostic(JSON.stringify({ legacy: legacy.metrics, current: current.metrics, callReduction, charReduction,
+    covered: current.result.documents.size, sample: legacy.result.size, fallback: current.metrics.singles > 0 }));
+  assert.equal(current.metrics.retries, 0);
+  assert.equal(current.metrics.singles, 0);
+  assert.ok(callReduction >= 0.8, '总调用次数应至少减少 80%');
+  assert.ok(charReduction >= 0.4, '总 JSON 回执字符量应至少减少 40%');
 });
