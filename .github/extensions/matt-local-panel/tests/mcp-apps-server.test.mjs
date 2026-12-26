@@ -251,6 +251,7 @@ test('UI mode enabled via flag or MCP Apps capability exposes resources, 5 model
         'panel_reset_project_order',
         'panel_resolve_doc',
         'panel_resolve_file',
+        'panel_resolve_git_file',
         'panel_save_project_order',
         'panel_save_prompt_template',
         'panel_save_ui_preferences',

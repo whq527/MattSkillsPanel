@@ -496,13 +496,48 @@ export function createMcpAppHostAdapter(options = {}) {
     return openResolvedFile(resolved);
   }
 
-  async function openResolvedFile(resolved) {
+  async function openGitFile(params) {
+    if (!isRecord(params) || typeof params.path !== 'string' || !params.path.trim()) {
+      throw new Error('缺少可打开的 Git 原文件路径。');
+    }
+    const args = { instanceId, path: params.path };
+    if (params.worktreeId !== undefined && params.worktreeId !== null && params.worktreeId !== '') {
+      args.worktreeId = params.worktreeId;
+    }
+    const resolved = await callTool('panel_resolve_git_file', args);
+    return openResolvedFile(resolved, 'git');
+  }
+
+  async function openResolvedFile(resolved, mode = 'markdown') {
     const { relativePath, filePath, uri } = resolved;
+    const copy = mode === 'git' ? {
+      invalidPath: '无法解析本地绝对路径。请继续使用面板 Diff 预览或「复制路径」。',
+      genericFallback: '当前宿主无法打开原文件；可继续使用面板 Diff 预览或点击「复制路径」在外部打开。',
+      codexSuccess: '已向 Codex 请求打开原文件。',
+      invalidUri: '未能解析有效的本地文件 file:// URI，请使用面板内置 Diff 预览或「复制路径」。',
+      noRequest: '当前宿主不支持侧边栏文件预览，已切换至面板内置 Diff 预览；也可点击「复制路径」在外部打开。',
+      noAux: '当前视图无侧边栏（如全页入口）或宿主未能打开该文件，已切换至面板内置 Diff 预览；也可点击「复制路径」在外部打开。',
+      auxSuccess: '已在 Antigravity 右侧辅助栏打开原文件。',
+      methodNotFound: '当前宿主不支持侧边栏文件预览（-32601），已切换至面板内置 Diff 预览；也可点击「复制路径」在外部打开。',
+      errorPrefix: '无法在侧边栏打开原文件：',
+      errorSuffix: '；请使用面板内置 Diff 预览或「复制路径」。',
+    } : {
+      invalidPath: '无法解析本地绝对路径。请继续使用 Markdown 预览。',
+      genericFallback: '当前宿主无法打开文件；可继续使用面板预览或复制路径。',
+      codexSuccess: '已向 Codex 请求打开 Markdown。',
+      invalidUri: '未能解析有效的本地文件 file:// URI，请使用面板内置 Markdown 预览或复制文件路径。',
+      noRequest: '当前宿主不支持侧边栏文件预览，已切换至面板内置 Markdown 预览；也可点击复制路径在外部打开。',
+      noAux: '当前视图无侧边栏（如全页入口）或宿主未能打开该文件，已切换至面板内置 Markdown 预览；也可点击复制路径在外部打开。',
+      auxSuccess: '已在 Antigravity 右侧辅助栏打开 Markdown 文件预览。',
+      methodNotFound: '当前宿主不支持侧边栏文件预览（-32601），已切换至面板内置 Markdown 预览；也可点击复制路径在外部打开。',
+      errorPrefix: '无法在侧边栏打开 Markdown 文件：',
+      errorSuffix: '；请使用面板内置 Markdown 预览或复制文件路径。',
+    };
     if (codexPluginMode) {
       if (typeof filePath !== 'string' || !/^(?:[a-z]:[\\/]|\/[^/])/i.test(filePath)) {
-        throw new Error('无法解析本地绝对路径。请继续使用 Markdown 预览。');
+        throw new Error(copy.invalidPath);
       }
-      const fallback = (reason, requested = false, message = '当前宿主无法打开文件；可继续使用面板预览或复制路径。') => ({
+      const fallback = (reason, requested = false, message = copy.genericFallback) => ({
         relativePath, filePath, uri, openedIn: 'preview-fallback', fallback: 'preview', reason, requested, message,
       });
       if (!app.getHostCapabilities?.()?.experimental?.['openai/files'] || typeof app.request !== 'function') {
@@ -511,14 +546,14 @@ export function createMcpAppHostAdapter(options = {}) {
       try {
         const result = await app.request({ method: 'openai/files/open', params: { path: filePath } }, FILE_OPEN_RESULT_SCHEMA);
         if (result?.isError) return fallback('open-failed', true);
-        return { relativePath, filePath, uri, openedIn: 'file', requested: true, message: '已向 Codex 请求打开 Markdown。' };
+        return { relativePath, filePath, uri, openedIn: 'file', requested: true, message: copy.codexSuccess };
       } catch (error) {
         return fallback(isMethodNotFoundError(error) ? 'method-not-supported' : 'open-failed', true);
       }
     }
 
     if (typeof uri !== 'string' || !uri.startsWith('file://')) {
-      throw new Error('未能解析有效的本地文件 file:// URI，请使用面板内置 Markdown 预览或复制文件路径。');
+      throw new Error(copy.invalidUri);
     }
 
     if (typeof app.request !== 'function') {
@@ -530,7 +565,7 @@ export function createMcpAppHostAdapter(options = {}) {
         fallback: 'preview',
         reason: 'method-not-supported',
         requested: false,
-        message: '当前宿主不支持侧边栏文件预览，已切换至面板内置 Markdown 预览；也可点击复制路径在外部打开。',
+        message: copy.noRequest,
       };
     }
 
@@ -554,7 +589,7 @@ export function createMcpAppHostAdapter(options = {}) {
           fallback: 'preview',
           reason: 'no-aux-pane',
           requested: false,
-          message: '当前视图无侧边栏（如全页入口）或宿主未能打开该文件，已切换至面板内置 Markdown 预览；也可点击复制路径在外部打开。',
+          message: copy.noAux,
         };
       }
       return {
@@ -563,7 +598,7 @@ export function createMcpAppHostAdapter(options = {}) {
         uri,
         openedIn: 'aux_pane',
         requested: true,
-        message: '已在 Antigravity 右侧辅助栏打开 Markdown 文件预览。',
+        message: copy.auxSuccess,
       };
     } catch (error) {
       if (isMethodNotFoundError(error)) {
@@ -575,10 +610,10 @@ export function createMcpAppHostAdapter(options = {}) {
           fallback: 'preview',
           reason: 'method-not-supported',
           requested: false,
-          message: '当前宿主不支持侧边栏文件预览（-32601），已切换至面板内置 Markdown 预览；也可点击复制路径在外部打开。',
+          message: copy.methodNotFound,
         };
       }
-      throw new Error(`无法在侧边栏打开 Markdown 文件：${errorMessage(error)}；请使用面板内置 Markdown 预览或复制文件路径。`);
+      throw new Error(`${copy.errorPrefix}${errorMessage(error)}${copy.errorSuffix}`);
     }
   }
 
@@ -727,6 +762,7 @@ export function createMcpAppHostAdapter(options = {}) {
     files: Object.freeze({
       openMarkdown,
       openDoc,
+      openGitFile,
       openActionLabel: (item) => `打开「${item?.title || '当前对象'}」Markdown 文件`,
       openActionTitle: () => '打开 Markdown 文件',
     }),

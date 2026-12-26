@@ -1,7 +1,7 @@
 # 面板新增「Git」一级只读视图
 
 Status: ready-for-agent
-Updated: 2026-12-26 10:15:08
+Updated: 2026-12-26 13:11:28
 
 ## Problem Statement
 
@@ -48,7 +48,7 @@ Updated: 2026-12-26 10:15:08
 26. 作为查看超大 Diff 或超大未跟踪文件的开发者，我希望面板在触发体积或行数上限时保留已安全截取的前部完整行正常渲染，并在顶/尾醒目提示已截断与引导使用外部编辑器/终端，且不提供绕过上限按钮，以便避免面板卡死或 MCP Apps 通道过载。
 27. 作为宽屏使用者，我希望可通过指针拖拽、方向键微调与双击复位调整三处分隔条（未提交文件清单↔Diff、历史提交列表↔详情、历史变更文件↔Diff），且比例在会话内存中保持不落盘，以便按屏幕尺寸与文件长度灵活分配阅读空间。
 28. 作为窄栏（`≤800px`，最小至 `360px`）使用者，我希望「Git」视图自动切换为精简模式：仅显示紧凑状态条（含极简工作树切换或单工作树分支按钮）、未提交文件清单与底部宽屏/全页轻提示，隐藏「历史」、Diff 预览与分隔条；选中文件行时 `复制路径` 与 `打开` 同行不换行固定靠最右、长路径左截断无横向溢出，以便在狭窄侧栏里快速核对改动清单并复制路径。
-29. 作为需要衔接终端或编辑器的开发者，我希望拥有无副作用快捷动作：点击当前分支复制分支名（detached 复制短 hash）、复制文件相对路径、在历史摘要条与展开面板复制短/完整 hash 与提交摘要、以及在支持宿主（独立浏览器 / VS Code）对未提交非删除文件点击「打开原文件」，在不支持的 Agent 宿主（Antigravity / Codex）明确禁用该按钮并引导复制路径，以便顺畅衔接后续开发。
+29. 作为需要衔接终端或编辑器的开发者，我希望拥有无副作用快捷动作：点击当前分支复制分支名（detached 复制短 hash）、复制文件相对路径、在历史摘要条与展开面板复制短/完整 hash 与提交摘要、以及在全部宿主（独立浏览器、VS Code、Antigravity、Codex）对未提交非删除真实文件点击「打开原文件」（宿主无法打开时给出改用复制路径的提示），以便顺畅衔接后续开发。
 30. 作为遇到异常或边缘仓库环境的使用者，我希望非 Git 目录、未安装 `git`、权限/`dubious ownership`/损坏错误、0 提交空仓（`unborn`，仍可查看已暂存与未跟踪改动）与子目录缺失都能以清晰状态显式呈现，且面板绝不代改用户 gitconfig，以便准确排查问题而不被模糊报错误导。
 31. 作为注重本机安全的开发者，我希望所有 `git` 执行均禁用 shell 拼接、交互弹窗、可选锁、外挂 diff/textconv 与 fsmonitor，所有工作树与文件读取均经服务端白名单与逐段 `lstat` 禁符号链接/`realpath` 校验，以便打开不可信仓库时也不会触发命令注入、任意命令执行或越界文件泄露。
 
@@ -76,7 +76,7 @@ Updated: 2026-12-26 10:15:08
 - 每次请求均现查 porcelain 重建白名单，校验目标非 `bare`、非 `prunable` 且 `realpath` 目录可读；非法 ID 一律 `400`；观测工作树失效时，`getGitStatus` 自动回退采集当前项目工作树并附带 `worktreeFallback: { reason, previousWorktreeId, message }`，其余 4 个明细接口返回 `409` + `code: 'WORKTREE_UNAVAILABLE'` 驱动前端回退刷新。
 - 子目录隔离：经单次 `rev-parse --show-toplevel --show-prefix --git-dir --is-shallow-repository` 与 `realpath` 确定 `scopePrefix`。切换关联工作树后逐段 `lstat` 校验同相对子目录真实存在且无符号链接越界，缺失则返回 `repoState: 'subdir-missing'`（保留工作树切换器，不放宽全仓）。所有 `git` 命令均以观测工作树根为 `cwd` 并附加 `-- <scopePrefix>`；单文件接口接收相对当前工作区路径、服务端拼回 `<scopePrefix><relPath>` 二次断言不越界；响应出口剥离 `scopePrefix`，跨子目录重命名丢弃越界 `oldPath` 归一为 `A` / `D`。
 
-### 4. 双端对称只读传输契约与「打开原文件」宿主边界
+### 4. 双端对称只读传输契约与「打开原文件」宿主能力
 - 在宿主抽象层新增 5 个对称只读方法，HTTP 侧映射为 `POST /api/git/*`（强校验同源与 `x-panel-instance`），MCP Apps 侧映射为 `panel_git_*`（`visibility: ["app"]` 对模型隐藏，必传 `instanceId`），统一复用实例失效自动恢复链：
 
 ```text
@@ -90,7 +90,7 @@ getGitCommitFileDiff({ worktreeId?, hash, path, oldPath? }) <-> POST /api/git/co
 - `scope` 取值：`staged` | `unstaged` | `untracked` | `conflict`。
 - `listGitCommits` 默认 `limit=50`、上限 `100`；带 `query` 时采用单次流式 `git log` + Node 侧大小写不敏感纯子串 OR 匹配（完整提交说明 `%B` / 作者名与邮箱 `%an`/`%ae` / 40 位 hash 前缀 `%H`），凑足 `skip + limit + 1` 早停，扫描上限 `5000` 条（或触达 `15s` / `4 MiB`）时返回 `searchTruncated: true` 与已扫条数。
 - `getGitCommitDetail` 单次执行 `git show --first-parent -m --raw --numstat -z` 返回元信息与扁平变更文件清单（含 `+N / -M`，不含 diff）；`getGitCommitFileDiff` 按单文件执行 `--first-parent -m --patch`。
-- **打开原文件宿主能力边界**：抽象独立能力 `canOpenGitFile` 与 `openGitFile({ worktreeId?, path })`。仅 HTTP / VS Code 宿主启用（`POST /api/git/open-file`，经白名单工作树 + 子目录 + 逐段 `lstat` 禁符号链接 + `realpath` 校验且仅限未提交非删除真实文件）；MCP Apps 宿主（Antigravity / Codex）首版固定 `canOpenGitFile = false`，不新增可解析任意源码路径的 MCP 工具，也不复用仅限项目文档白名单的 `openDocFile`。
+- **打开原文件宿主能力**：抽象独立能力 `canOpenGitFile` 与 `openGitFile({ worktreeId?, path })`，在 HTTP / VS Code 与 MCP Apps（Antigravity / Codex）宿主全部启用：HTTP / VS Code 宿主经 `POST /api/git/open-file`；MCP Apps 宿主新增仅应用内部可见的 `panel_resolve_git_file`（`visibility: ["app"]`，必传 `instanceId`，可选 `worktreeId`），复用同一白名单工作树 + 子目录 + 逐段 `lstat` 禁符号链接 + `realpath` 校验且仅限未提交非删除真实常规文件，返回 `file://` URI 后沿用宿主既有文件打开协议（Antigravity `toggle-aux-pane` `fileView` / Codex `openai/files/open`）。不开放可解析任意源码路径的 MCP 工具，也不复用仅限项目文档白名单的 `openDocFile`。
 
 ### 5. 边缘仓库矩阵、特殊内容降级与保护阈值
 - `getGitStatus` 对可预期环境态统一返回 `200` + `repoState` 判别枚举：
@@ -130,7 +130,7 @@ getGitCommitFileDiff({ worktreeId?, hash, path, oldPath? }) <-> POST /api/git/co
 1. **双端集成主接缝（HTTP 服务 + MCP Apps 会话 + 真实临时 Git 仓库）**：
    - 复用现有面板 HTTP 服务工厂与 MCP 会话工厂，在临时目录搭建真实 Git 夹具（含常规脏仓、冲突、`MM` 双态、重命名、二进制、子模块、0 提交 `unborn`、多关联工作树、删除工作树触发失效回退、子目录工作区与 `subdir-missing`、符号链接越界等）。
    - 经由 HTTP 端点（`POST /api/git/*`）验证同源与 `x-panel-instance` 校验、5 个只读接口与 `open-file` 白名单校验、切项目在途 `409`、独立并发不阻塞「任务 / 文档」、子目录出口剥离不泄露兄弟目录、列表 `2000` / 提交文件 `500` / Diff `256 KiB` 或 `2000` 行截断与历史流式 OR 过滤（含 `5000` 条上限截断标记）。
-   - 经由 MCP Apps 会话验证 5 个 `panel_git_*` 工具注册、`visibility: ["app"]` 对模型隐藏、复用实例失效恢复链，以及 `canOpenGitFile = false` 且不暴露任意源码打开工具。
+   - 经由 MCP Apps 会话验证 5 个 `panel_git_*` 工具与 `panel_resolve_git_file` 注册、`visibility: ["app"]` 对模型隐藏、复用实例失效恢复链，以及 `canOpenGitFile` 在 Antigravity / Codex 宿主启用：经 `panel_resolve_git_file` 解析白名单内未提交非删除原文件后沿用宿主既有文件打开协议，并拒绝干净/越界路径（不暴露任意源码打开工具）。
    - **最小边界注入**：在服务入口沿用本地文件打开回调注入方式，仅对 `git` 缺失（`ENOENT`）、命令超时强杀、字节熔断、`dubious ownership` 与 `openFile` 调用注入可替换替身，其余全链路走真实逻辑。
 2. **前端纯状态与 Diff 解析接缝（无 DOM 纯模块测试）**：
    - 针对 Git 视图状态机、未提交本地多词过滤与空组隐藏、宽/窄栏分层与三处分隔条比例钳制、Unified Diff 双行号与冲突/截断解析编写纯单元断言，不引入无头浏览器测试框架依赖。
@@ -141,7 +141,7 @@ getGitCommitFileDiff({ worktreeId?, hash, path, oldPath? }) <-> POST /api/git/co
      2. `1100px` 多关联工作树：左对齐弹层（含复制分支、排序不跳动、`prunable` 禁用标 `已失效`、`locked` 可读、复制路径）+ `观测中` 徽标 + 失效自动回退顶部非阻塞提示；
      3. `1100px` 历史：Fork 式上下/左右双分隔条（`38%` / `260px`）+ 摘要条 + 限高 `34%` 内滚元信息小面板 + 自动选中首文件 + Unified Diff 双行号/`+`/`-`/横滚/折行/截断；
      4. `800px` 与 `360px` 窄栏：无「历史」无 Diff 无分隔条、一级标签单行无溢出、选中行 `复制路径` / `打开` 同行不换行靠最右、长路径左截断无横向溢出；
-     5. 边缘与特殊态：干净工作区（有提交引导切历史，空仓不引导）、子目录/`subdir-missing`、`not-a-repo`、`git-unavailable`、`MM` 互切、冲突标记高亮、二进制/空文件/仅权限/纯重命名/子模块占位、Agent 宿主禁用「打开原文件」；
+     5. 边缘与特殊态：干净工作区（有提交引导切历史，空仓不引导）、子目录/`subdir-missing`、`not-a-repo`、`git-unavailable`、`MM` 互切、冲突标记高亮、二进制/空文件/仅权限/纯重命名/子模块占位、全部宿主（含 Antigravity / Codex）对未提交非删除真实文件启用「打开原文件」；
      6. 主题与无障碍：亮色 / 暗色 / 跟随系统 / 减少动效 / 真实 `forced-colors` 下的增删行、印章页签与分隔条可辨性，以及 Diff 头部超长文件名不截尾部。
 
 ### 既有测试先例
@@ -157,14 +157,14 @@ getGitCommitFileDiff({ worktreeId?, hash, path, oldPath? }) <-> POST /api/git/co
 - 后台定时轮询、常驻文件监听（`fs.watch`）或在「任务 / 文档」标签页常驻实时脏计数角标。
 - 工作树切换列表预探测其他工作树脏状态、工作树列表中提供「作为项目打开」动作、或将观测工作树持久化落盘。
 - 在窄栏（`≤800px`）提供「历史」二级视图或两段式 Diff 预览。
-- 在 MCP Apps 宿主（Antigravity / Codex）开放任意源码文件「打开原文件」工具，或在历史提交变更文件上提供「打开原文件」。
+- 在 MCP Apps 宿主（Antigravity / Codex）开放不受未提交变更白名单约束的任意源码路径解析或打开工具（仅开放经同等校验的 `panel_resolve_git_file`），或在历史提交变更文件上提供「打开原文件」。
 - 递归展开子模块内部状态或 Diff，以及绕过 Diff 体积/行数上限强行加载全量内容。
 - 首版扩展可编辑提示词模板体系以容纳 Git 专用模板，或与「任务」视图做按提交票号跳转的轻关联。
 
 ## Further Notes
 
 - **领域术语与架构决策**：本规格沿用 `GLOSSARY.md` 中已定型的 **Git 视图**、**关联工作树**、**观测工作树** 与既有面板术语；底层安全边界与协议权衡已固化于 ADR 0014（并遵守 ADR 0006、0007、0011、0013）。
-- **原型定版资产**：一次性原型快照位于分支 `prototype/git-status-view` 提交 `402072c`（不合入 `main`），其中变体 D（混搭 A+B）为唯一视觉与交互照做基准，由拍板维护者本人复核最终实施结果。
+- **原型定版资产**：一次性原型快照位于 `.scratch/git-status-view/prototype/`（随 `main` 受版本管理），其中变体 D（混搭 A+B）为唯一视觉与交互照做基准，由拍板维护者本人复核最终实施结果。
 - **后续延后评估项**：首版稳定落地后，可另行独立评估是否补充「任务」视图与提交票号的轻关联，以及是否增设独立的 Git 提示词模板组；当前不预切票。
 - **来源探索地图与已收口决策票**：探索地图 `map.md` 与 4 张决策/原型票（`#01` 关联工作树口径、`#02` 未提交/历史/Diff 交互与快捷动作、`#03` 只读协议/安全护栏/边缘矩阵、`#04` 宽窄栏可丢弃原型 D 定版）均已完整收口并汇入本规格。
-- **拆票进度**：已拆成 5 张实施 issue（`#05`、`#06`、`#07`、`#08`、`#09`），均处于 `ready-for-agent` 状态。
+- **拆票进度**：已拆成 5 张实施 issue（`#05`、`#06`、`#07`、`#08`、`#09`），均已关闭（`done`）。

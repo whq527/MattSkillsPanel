@@ -25,16 +25,16 @@
    - 失效回退：`getGitStatus({ worktreeId })` 遇失效直接回退采集当前项目工作树并附带 `worktreeFallback`；明细接口返 `409 WORKTREE_UNAVAILABLE` 驱动前端回退刷新。
    - 当顶栏当前项目 `root` 位于仓库子目录（`scopePrefix` 非空）时，所有 `git` 命令均强制附带 `-- <scopePrefix>`，切至关联工作树继续沿用同相对子目录（缺失则返 `repoState: 'subdir-missing'` 不放宽）；服务端出口统一剥离 `scopePrefix`，跨子目录重命名丢弃越界 `oldPath` 归一为 `A`/`D`，杜绝兄弟目录路径或内容泄露。
 
-4. **双端最小只读契约、流式 OR 过滤与打开原文件宿主收口**
+4. **双端最小只读契约、流式 OR 过滤与打开原文件宿主能力**
    - `panel-host.mjs` / `POST /api/git/*` / `panel_git_*`（`visibility: ["app"]`）对称拆分 5 个轻量只读接口（`getGitStatus`、`getGitDiff`、`listGitCommits`、`getGitCommitDetail`、`getGitCommitFileDiff`），列表与单文件 diff 彻底分离；单文件预览受 `256 KiB` / `2000` 行截断保护，未提交清单上限 `2000` 条（优先保留冲突/已暂存/未暂存），单次提交变更文件上限 `500` 条；未跟踪与冲突文本采用逐段 `lstat` 禁符号链接 + `realpath` 校验 + `fs.open`/`handle.read` 分块流式读取（首批 `8 KiB` 含 NUL 字节判二进制）。
    - `listGitCommits` 过滤采用单次流式 `git log` + Node 侧纯子串 OR 匹配（提交说明 / 作者 / hash 前缀），凑满 `skip + limit + 1` 早停、上限扫描 `5000` 条并显式标 `searchTruncated: true`。
-   - 未提交非删除文件的「打开原文件」抽象为独立能力 `canOpenGitFile` + `openGitFile`：仅在 HTTP / VS Code 宿主启用（`POST /api/git/open-file`），MCP Apps 宿主（Antigravity / Codex）首版固定禁用且不新增可解析任意源码路径的 MCP 工具。
+   - 未提交非删除真实常规文件的「打开原文件」抽象为独立能力 `canOpenGitFile` + `openGitFile({ worktreeId?, path })`，在四端宿主全部启用：HTTP / VS Code 经 `POST /api/git/open-file`；MCP Apps（Antigravity / Codex）新增仅应用内部可见的 `panel_resolve_git_file`（`visibility: ["app"]`，必传 `instanceId`、可选 `worktreeId`），复用同一白名单工作树 + 子目录 + 逐段 `lstat` 禁符号链接 + `realpath` 校验且仅限未提交非删除真实常规文件，返回 `file://` URI 后沿用宿主既有文件打开协议（Antigravity `toggle-aux-pane` 的 `fileView` / Codex `openai/files/open`）。不新增可解析任意源码路径的 MCP 工具，也不复用仅限项目文档白名单的 `openDocFile`。
 
 ## 影响
 
 - 后续实现「Git」视图的四端协议、安全单测与错误处理均以本边界为硬约束；任何新增 Git 读取能力都必须经过统一只读执行器、白名单工作树校验与 `scopePrefix` 出口归一。
 - 慢 `git` 查询不会拖慢「任务 / 文档」切换或项目切换，且所有可预期环境态（`ready` / `unborn` / `not-a-repo` / `git-unavailable` / `git-error` / `subdir-missing`）遵循 ADR 0007 显式表达。
-- Antigravity / Codex 侧首版无法直接从「Git」视图一键打开任意源码文件，需通过「复制相对路径」衔接外部编辑器；未来若宿主提供稳定的全类型文件打开协议，可仅在适配层开启 `canOpenGitFile` 而不破坏现有只读契约。
+- Antigravity / Codex 可从「Git」视图对未提交非删除真实文件直接「打开原文件」，沿用面板既有文件打开协议；宿主缺少能力或协议调用失败时回退提示使用面板 Diff 预览或「复制路径」，不谎称已打开。历史提交变更文件仍不提供「打开原文件」，仅通过「复制路径」衔接外部编辑器。
 
 ## 备选方案
 
@@ -42,4 +42,8 @@
 - **通过 `GIT_CONFIG_GLOBAL=/dev/null` 彻底隔离用户 gitconfig**：会破坏 Windows 用户已配的 `core.longpaths` 与 `safe.directory`，导致合法仓库大面积报错。拒绝。
 - **使用 `git log --grep` 与 `--author` 原生过滤**：两者在 Git 中为 AND 关系且不支持 hash 前缀，无法满足单输入框同时搜说明/作者/hash 前缀的需求。拒绝。
 - **将 Git 只读查询塞入 `enqueueOn(instance)` 主串行队列**：大仓库 `git status` / `git log` 会阻塞「任务 / 文档」读取与顶栏切项目。拒绝。
-- **复用 `openDocFile` 或在 MCP Apps 侧开放任意源码 `file://` 解析工具**：前者受限于项目文档发现白名单无法打开源码与关联工作树文件，后者扩大了 Agent 宿主任意源码解析攻击面且跨非 Markdown 文件兼容性不可控。拒绝。
+- **复用 `openDocFile` 或在 MCP Apps 侧开放任意源码 `file://` 解析工具**：前者受限于项目文档发现白名单无法打开源码与关联工作树文件，后者扩大了 Agent 宿主任意源码解析攻击面且跨非 Markdown 文件兼容性不可控。拒绝；改用经同一未提交白名单与路径校验约束的 `panel_resolve_git_file`。
+
+## 修订记录
+
+- 2026-12-26：维护者确认 Antigravity / Codex 既有票面与文档文件打开正常，调整决策 4 与影响：两端同样启用 Git「打开原文件」，经 app-only `panel_resolve_git_file` 复用白名单校验并沿用宿主既有文件打开协议；仍不开放任意源码路径解析工具，也不复用 `openDocFile`。

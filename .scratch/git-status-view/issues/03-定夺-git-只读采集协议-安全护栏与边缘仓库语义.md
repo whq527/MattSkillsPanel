@@ -5,7 +5,7 @@ Status: resolved
 Label: wayfinder:grilling
 Blocked by: 01, 02
 Assignees: Antigravity
-Updated: 2026-12-25 22:46:41
+Updated: 2026-12-26 13:14:15
 
 ## Question
 
@@ -75,3 +75,11 @@ Updated: 2026-12-25 22:46:41
 
 ### 下游交棒（无需新建额外子票）
 - 三张决策票 `#01`、`#02`、`#03` 均已 `resolved`；剩余开放票仅剩可丢弃原型票 `#04`（`04-宽窄栏-git-视图与-diff-worktree-交互可丢弃原型.md`），本票产出的完整协议、护栏与边缘矩阵配合 `docs/adr/0014-git-readonly-execution-and-worktree-boundary.md` 可直接作为 `/to-spec` 的输入。
+
+## Comments
+
+### agent — 2026-12-26T05:14:15.373Z
+
+决策修订（2026-12-26）：维护者确认 Antigravity / Codex 既有票面与文档文件打开链路正常，原「MCP Apps 禁用 Git 打开原文件」决议已由 ADR 0014 修订记录与规格当前正文取代：两端同样启用，经 app-only `panel_resolve_git_file` 复用未提交白名单/路径校验后沿用宿主既有文件打开协议；仍不开放任意源码路径解析工具，也不复用 `openDocFile`。
+本票历史正文保留作原决议记录，不重开；当前口径以规格与 ADR 0014 为准。
+

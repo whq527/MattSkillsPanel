@@ -1478,6 +1478,15 @@ export async function createPanelService({
         sharedGitOptions,
       ));
     },
+    resolveGitFilePath: async (params, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const { worktreeId, path: relPath } = params && typeof params === 'object' ? params : {};
+      return runGitOn(instance, (root) => resolveOpenableGitFile(
+        root,
+        { worktreeId, path: relPath },
+        sharedGitOptions,
+      ));
+    },
     openGitFile: async (params, rawInstanceId) => {
       const instance = resolveExistingInstance(rawInstanceId);
       const { worktreeId, path: relPath } = params && typeof params === 'object' ? params : {};

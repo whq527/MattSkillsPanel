@@ -498,7 +498,7 @@ test('POST /api/git/open-file invokes injected openFile only for uncommitted non
   assert.equal(xOrigin.status, 403);
 });
 
-test('MCP Apps exposes app-only panel_git_diff and exposes NO open-file Git tool', async (t) => {
+test('MCP Apps exposes app-only panel_git_diff and constrained panel_resolve_git_file resolver', async (t) => {
   const repo = await initGitRepo(t);
   await writeFile(path.join(repo, 'base.txt'), 'alpha\nmcp-edit\ngamma\n');
 
@@ -510,6 +510,9 @@ test('MCP Apps exposes app-only panel_git_diff and exposes NO open-file Git tool
   const gitDiffTool = tools.find((tool) => tool.name === 'panel_git_diff');
   assert.ok(gitDiffTool, 'panel_git_diff should be registered');
   assert.deepEqual(gitDiffTool._meta?.ui?.visibility, ['app']);
+  const resolveGitFileTool = tools.find((tool) => tool.name === 'panel_resolve_git_file');
+  assert.ok(resolveGitFileTool, 'panel_resolve_git_file should be registered for app-internal file opening');
+  assert.deepEqual(resolveGitFileTool._meta?.ui?.visibility, ['app']);
   assert.equal(tools.some((tool) => /git.*open/i.test(tool.name)), false, 'MCP Apps must NOT expose any git open-file tool');
 
   const instanceId = 'mcp-git-diff-test';
@@ -534,6 +537,48 @@ test('MCP Apps exposes app-only panel_git_diff and exposes NO open-file Git tool
   assert.equal(payload.kind, 'diff');
   assert.equal(payload.additions, 1);
   assert.match(payload.content, /\+mcp-edit/);
+
+  // The resolver only returns local file URIs for whitelisted uncommitted files; the host opens them through its own file protocol.
+  const resolveCall = await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: {
+      name: 'panel_resolve_git_file',
+      arguments: { instanceId, path: 'base.txt' },
+    },
+  });
+  assert.equal(resolveCall.result.isError, false);
+  const resolved = resolveCall.result.structuredContent;
+  assert.equal(resolved.relativePath, 'base.txt');
+  assert.equal(typeof resolved.worktreeId, 'string');
+  assert.ok(resolved.filePath.endsWith('base.txt'));
+  assert.ok(resolved.uri.startsWith('file:///'));
+  assert.ok(decodeURIComponent(resolved.uri).endsWith('/base.txt'));
+
+  const cleanCall = await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'tools/call',
+    params: {
+      name: 'panel_resolve_git_file',
+      arguments: { instanceId, path: 'README.md' },
+    },
+  });
+  assert.equal(cleanCall.result.isError, true);
+  assert.equal(cleanCall.result.structuredContent.status, 403);
+
+  const traversalCall = await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: 6,
+    method: 'tools/call',
+    params: {
+      name: 'panel_resolve_git_file',
+      arguments: { instanceId, path: '../outside.txt' },
+    },
+  });
+  assert.equal(traversalCall.result.isError, true);
+  assert.equal(traversalCall.result.structuredContent.status, 400);
 });
 
 test('POST /api/git/diff rejects .git segments, .gitignore secrets, and clean tracked files via untracked/conflict scopes', async (t) => {

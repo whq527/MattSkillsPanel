@@ -867,6 +867,37 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
       }),
     },
     {
+      name: 'panel_resolve_git_file',
+      title: '解析 Git 未提交原文件本地 URI',
+      description: '仅应用内部调用：校验目标为白名单工作树（含关联工作树与子目录限定）中当前未提交、未删除且逐段无符号链接越界的真实常规文件，并返回可供宿主打开原文件的 file:// URI；不解析任意源码路径。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'path'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          worktreeId: { type: 'string', description: '可选：不透明观测工作树标识（wt_<16hex>）。' },
+          path: { type: 'string', description: '未提交变更清单中相对当前工作区根的文件路径（以 / 分隔）。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        const { worktreeId, relativePath, filePath } = await service.resolveGitFilePath({
+          worktreeId: args.worktreeId,
+          path: args.path,
+        }, instanceId);
+        return {
+          worktreeId,
+          relativePath,
+          filePath,
+          uri: pathToFileURL(filePath).href,
+        };
+      }),
+    },
+    {
       name: 'panel_get_ui_preferences',
       title: '读取界面偏好设置',
       description: '仅应用内部调用：从插件数据目录读取已持久化的主题与字号界面偏好。',

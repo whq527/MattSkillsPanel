@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import vm from 'node:vm';
 import { createMcpSession } from '../mcp-server.mjs';
 import {
@@ -21,6 +23,13 @@ import {
   assertSelfContainedAppHtml,
   buildSingleFileHtml,
 } from '../../../../scripts/build-mcp-app.mjs';
+
+const execFileAsync = promisify(execFile);
+
+async function runGit(cwd, ...args) {
+  const { stdout } = await execFileAsync('git', args, { cwd, windowsHide: true });
+  return stdout;
+}
 
 async function createTempDir(t, prefix = 'matt-mcp-app-test-') {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -172,6 +181,7 @@ test('single-file HTML build produces CSP-safe artifact under 10 MiB without ext
     'panel_write_clipboard',
     'panel_resolve_file',
     'panel_resolve_doc',
+    'panel_resolve_git_file',
     'panel_get_ui_preferences',
     'panel_save_ui_preferences',
     'panel_git_status',
@@ -1413,7 +1423,7 @@ test('MCP App adapter resets project order via app-only panel_reset_project_orde
   );
 });
 
-test('MCP App adapter disables canOpenGitFile and routes getGitDiff to app-only panel_git_diff', async (t) => {
+test('MCP App adapter enables canOpenGitFile and routes getGitDiff to app-only panel_git_diff', async (t) => {
   const ws = await createSampleWorkspace(t, 'git-diff-mcp-adapter');
   const dataDir = await createTempDir(t, 'matt-git-diff-adapter-data-');
   const session = createMcpSession({ root: ws, dataDirectory: dataDir, enableUi: true, env: {} });
@@ -1423,8 +1433,8 @@ test('MCP App adapter disables canOpenGitFile and routes getGitDiff to app-only 
   t.after(() => adapter.dispose());
   const host = createHostSession(adapter);
 
-  assert.equal(host.canOpenGitFile, false, 'MCP Apps 宿主首版固定禁用 canOpenGitFile');
-  await assert.rejects(() => host.openGitFile({ path: 'README.md' }), /不支持直接打开工作树文件/);
+  assert.equal(host.canOpenGitFile, true, 'MCP Apps 宿主应启用 canOpenGitFile');
+  assert.equal(typeof host.openGitFile, 'function');
 
   await host.transport.getSession();
   await assert.rejects(
@@ -1452,4 +1462,113 @@ test('MCP App adapter disables canOpenGitFile and routes getGitDiff to app-only 
     instanceId: adapter.instanceId,
     worktreeId: 'wt_0123456789abcdef',
   });
+});
+
+async function createDirtyGitRepo(t) {
+  const repo = await createTempDir(t, 'matt-git-open-adapter-repo-');
+  await runGit(repo, 'init', '-b', 'main');
+  await runGit(repo, 'config', 'user.name', 'Test Author');
+  await runGit(repo, 'config', 'user.email', 'test@example.com');
+  await runGit(repo, 'config', 'core.autocrlf', 'false');
+  await mkdir(path.join(repo, 'src'), { recursive: true });
+  await writeFile(path.join(repo, 'README.md'), '# Repo\n', 'utf8');
+  await writeFile(path.join(repo, 'src', 'app.js'), 'export const value = 1;\n', 'utf8');
+  await runGit(repo, 'add', '.');
+  await runGit(repo, 'commit', '-m', 'Initial commit');
+  await writeFile(path.join(repo, 'src', 'app.js'), 'export const value = 2;\n', 'utf8');
+  await writeFile(path.join(repo, '说明 文件.txt'), 'hello\n', 'utf8');
+  return repo;
+}
+
+test('MCP App adapter opens whitelisted uncommitted Git files via panel_resolve_git_file in Antigravity and Codex hosts', async (t) => {
+  const repo = await createDirtyGitRepo(t);
+  const dataDir = await createTempDir(t, 'matt-git-open-adapter-data-');
+
+  // Antigravity-style MCP App host: resolve the file through the app-only tool, then request the aux-pane file view.
+  const antigravitySession = createMcpSession({ root: repo, dataDirectory: dataDir, enableUi: true, env: {} });
+  t.after(() => antigravitySession.dispose());
+  const antigravityClient = createMockMcpAppClient(antigravitySession, { onRequest: async () => ({}) });
+  const antigravityAdapter = createMcpAppHostAdapter({ app: antigravityClient.app });
+  t.after(() => antigravityAdapter.dispose());
+  const antigravityHost = createHostSession(antigravityAdapter);
+  await antigravityHost.transport.selectRoot(repo);
+
+  assert.equal(antigravityHost.canOpenGitFile, true);
+  const tracked = await antigravityHost.openGitFile({ path: 'src/app.js' });
+  assert.equal(tracked.openedIn, 'aux_pane');
+  assert.equal(tracked.requested, true);
+  assert.match(tracked.message, /原文件/);
+  const trackedResolveCall = [...antigravityClient.callLog].reverse().find((entry) => entry.name === 'panel_resolve_git_file');
+  assert.ok(trackedResolveCall, 'Antigravity 宿主应经 panel_resolve_git_file 解析原文件');
+  assert.deepEqual(trackedResolveCall.arguments, { instanceId: antigravityAdapter.instanceId, path: 'src/app.js' });
+  assert.equal(antigravityClient.requestLog.length, 1);
+  assert.equal(antigravityClient.requestLog[0].request.method, TOGGLE_AUX_PANE_METHOD);
+  assert.equal(antigravityClient.requestLog[0].request.params.tabType, 'fileView');
+  assert.ok(antigravityClient.requestLog[0].request.params.uri.startsWith('file:///'));
+  assert.ok(decodeURIComponent(antigravityClient.requestLog[0].request.params.uri).endsWith('/src/app.js'));
+
+  // Untracked files with non-ASCII and spaces are also valid uncommitted originals; URI must be properly encoded.
+  const untracked = await antigravityHost.openGitFile({ path: '说明 文件.txt' });
+  assert.equal(untracked.openedIn, 'aux_pane');
+  assert.equal(antigravityClient.requestLog.length, 2);
+  const untrackedUri = antigravityClient.requestLog[1].request.params.uri;
+  assert.equal(untrackedUri.includes(' '), false);
+  assert.ok(decodeURIComponent(untrackedUri).endsWith('/说明 文件.txt'));
+
+  // An observed linked worktree resolves the original file inside that worktree when worktreeId is forwarded.
+  const linkedDir = path.join(await createTempDir(t, 'matt-git-open-linked-parent-'), 'linked');
+  await runGit(repo, 'worktree', 'add', '-b', 'linked-open', linkedDir);
+  await writeFile(path.join(linkedDir, 'src', 'app.js'), 'export const value = 3;\n', 'utf8');
+  const linkedStatus = await antigravityHost.transport.getGitStatus({});
+  const linkedWorktree = linkedStatus.worktrees.find((item) => !item.isMain);
+  assert.ok(linkedWorktree, '应发现关联工作树');
+  const linkedOpened = await antigravityHost.openGitFile({ worktreeId: linkedWorktree.id, path: 'src/app.js' });
+  assert.equal(linkedOpened.openedIn, 'aux_pane');
+  const linkedResolveCall = [...antigravityClient.callLog].reverse().find((entry) => entry.name === 'panel_resolve_git_file');
+  assert.deepEqual(linkedResolveCall.arguments, {
+    instanceId: antigravityAdapter.instanceId,
+    worktreeId: linkedWorktree.id,
+    path: 'src/app.js',
+  });
+  assert.equal(antigravityClient.requestLog.length, 3);
+  assert.ok(decodeURIComponent(antigravityClient.requestLog[2].request.params.uri).replaceAll('\\', '/').endsWith('/linked/src/app.js'));
+
+  // Clean tracked files, path traversal, and malformed params are rejected before any host open request.
+  await assert.rejects(() => antigravityHost.openGitFile({ path: 'README.md' }), /仅允许打开当前未提交变更清单中的文件/);
+  await assert.rejects(() => antigravityHost.openGitFile({ path: '../outside.txt' }), /不安全|拒绝|路径/);
+  await assert.rejects(() => antigravityHost.openGitFile({}), /路径/);
+  assert.equal(antigravityClient.requestLog.length, 3, '被拒绝的原文件不得请求宿主打开');
+
+  // Codex desktop plugin: resolve the file and request the host's native file-open method with the absolute path.
+  const codexSession = createMcpSession({ root: repo, dataDirectory: dataDir, codexPlugin: true, enableUi: true, env: {} });
+  t.after(() => codexSession.dispose());
+  const codexClient = createMockMcpAppClient(codexSession, { onRequest: async () => ({}) });
+  codexClient.app.getHostCapabilities = () => ({ experimental: { 'openai/files': true } });
+  const codexAdapter = createMcpAppHostAdapter({ app: codexClient.app });
+  t.after(() => codexAdapter.dispose());
+  const codexHost = createHostSession(codexAdapter);
+  await codexHost.transport.getSession();
+  await codexHost.transport.selectRoot(repo);
+
+  assert.equal(codexHost.canOpenGitFile, true);
+  const codexOpened = await codexHost.openGitFile({ path: 'src/app.js' });
+  assert.equal(codexOpened.openedIn, 'file');
+  assert.equal(codexOpened.requested, true);
+  assert.match(codexOpened.message, /已向 Codex 请求打开原文件/);
+  const codexResolveCall = [...codexClient.callLog].reverse().find((entry) => entry.name === 'panel_resolve_git_file');
+  assert.ok(codexResolveCall, 'Codex 宿主应经 panel_resolve_git_file 解析原文件');
+  assert.deepEqual(codexResolveCall.arguments, { instanceId: codexAdapter.instanceId, path: 'src/app.js' });
+  assert.equal(codexClient.requestLog.length, 1);
+  assert.equal(codexClient.requestLog[0].request.method, 'openai/files/open');
+  assert.equal(path.basename(codexClient.requestLog[0].request.params.path), 'app.js');
+
+  // Codex without the file-open host capability degrades to a clear preview/copy-path message without claiming success.
+  codexClient.app.getHostCapabilities = () => ({ experimental: {} });
+  const fallback = await codexHost.openGitFile({ path: 'src/app.js' });
+  assert.equal(fallback.openedIn, 'preview-fallback');
+  assert.equal(fallback.fallback, 'preview');
+  assert.equal(fallback.requested, false);
+  assert.match(fallback.message, /无法打开原文件/);
+  assert.match(fallback.message, /复制路径/);
+  assert.equal(codexClient.requestLog.length, 1, '宿主不支持时不得发出文件打开请求');
 });
