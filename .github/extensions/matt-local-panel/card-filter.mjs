@@ -283,20 +283,31 @@ export function deriveCardFilterView(snapshot, filters = {}) {
         }
       }
     }
-    const initiallyShownParentIds = new Set(orderedParents
-      .filter((parent) => visibleIds.has(parent.id) || contextParentIds.has(parent.id))
-      .map((parent) => parent.id));
-    const hasFacetFilter = selectedTypes.size > 0 || selectedLabels.size > 0 || hasSearchTerms(terms);
+    // 先把未完成状态自身会展示的父票范围定下来（不看 Type、Label、检索词）：
+    // 未结束父票，以及命中未完成子票的上下文父票。只有这些父票的已完成子票
+    // 才先并入候选，之后再和普通卡片一起接受 Type、Label、文本筛选。
+    const statusScopeParentIds = new Set();
+    if (status === 'unfinished') {
+      for (const parent of orderedParents) {
+        if (!isEndedCard(parent)) statusScopeParentIds.add(parent.id);
+      }
+      for (const child of allChildren) {
+        if (isEndedCard(child)) continue;
+        if (child.parentId) {
+          statusScopeParentIds.add(child.parentId);
+        } else {
+          for (const parent of orderedParents) {
+            if ((parent.childIds || []).includes(child.id)) statusScopeParentIds.add(parent.id);
+          }
+        }
+      }
+    }
 
-    // 未完成模式先应用检索词、Type、Label，再套用「未完成」状态：
-    // 有筛选时，已完成子票命中就能带出所属父票（包括已结束父票）作为上下文；
-    // 没有任何检索词、Type、Label 时不凭已完成子票把已结束父票带进未完成基线；
-    // 原先已经作为未完成子票上下文显示的父票保持原样。
     const completedSections = [];
     if (status === 'unfinished') {
       const claimedCompletedIds = new Set();
       for (const parent of orderedParents) {
-        if (isEndedCard(parent) && !initiallyShownParentIds.has(parent.id) && !hasFacetFilter) continue;
+        if (!statusScopeParentIds.has(parent.id)) continue;
         const completed = [];
         for (const childId of parent.childIds || []) {
           if (claimedCompletedIds.has(childId)) continue;

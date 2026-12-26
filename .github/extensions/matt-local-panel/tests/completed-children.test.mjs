@@ -129,7 +129,7 @@ test('completed child matching keeps applying text, type and label filters and d
   assert.deepEqual(sectionSummary(zeroMatch).find((s) => s.parentId === map.id).children, ['r2']);
 });
 
-test('facets run before unfinished status so completed-only matches bring their parent as context', () => {
+test('completed children inside the unfinished scope are included before facets bring their parent as context', () => {
   const { snapshot, spec, map } = fixture();
   const deployOf = (filters) => deriveCardFilterView(snapshot, { status: 'unfinished', ...filters });
 
@@ -171,8 +171,8 @@ test('facets run before unfinished status so completed-only matches bring their 
   assert.equal(none.visibleCount, 0);
 });
 
-test('active filters bring completed matches under ended parents without changing the unfiltered baseline', () => {
-  const { snapshot, spec, map } = fixture();
+test('status scope decides which parents can surface completed children before facets apply', () => {
+  const { snapshot, spec } = fixture();
   const endedSnapshot = {
     ...snapshot,
     parents: snapshot.parents.map((parent) => ({ ...parent, status: 'done' })),
@@ -183,20 +183,33 @@ test('active filters bring completed matches under ended parents without changin
   assert.deepEqual(
     baselineDeploy.parents.map(({ parent }) => parent.id),
     [spec.id],
-    '没有任何筛选时，已结束地图父票不会仅凭其已完成子票进入未完成基线',
+    '无筛选未完成视图只保留命中未完成子票的上下文父票',
   );
 
-  const filtered = deriveCardFilterView(endedSnapshot, { status: 'unfinished', text: '04' });
-  const filteredDeploy = filtered.groups.find((group) => group.key === 'feature:deploy');
-  assert.deepEqual(filteredDeploy.children, []);
-  assert.deepEqual(filteredDeploy.parents.map(({ parent, matched }) => [parent.id, matched]), [[map.id, false]]);
-  assert.deepEqual(sectionSummary(filteredDeploy), [{
-    parentId: map.id,
+  const outsideScope = deriveCardFilterView(endedSnapshot, { status: 'unfinished', text: '04' });
+  assert.equal(outsideScope.groups.length, 0, '已结束父票不在未完成范围时，其已完成子票不会因检索词被带进未完成视图');
+
+  const insideScope = deriveCardFilterView(endedSnapshot, { status: 'unfinished', types: ['ticket:research'] });
+  const insideDeploy = insideScope.groups.find((group) => group.key === 'feature:deploy');
+  assert.deepEqual(insideDeploy.children, [], '未完成的实施 t1 不匹配类型，被排除');
+  assert.deepEqual(insideDeploy.parents.map(({ parent, matched }) => [parent.id, matched]), [[spec.id, false]], '规格仍是未完成子票 t1 的上下文父票');
+  assert.deepEqual(sectionSummary(insideDeploy), [{
+    parentId: spec.id,
     count: 1,
-    children: ['t4'],
-    tiers: [['implementation', ['t4']]],
-  }], '检索词只命中已结束父票下的已完成子票时，也带出该父票上下文');
-  assert.equal(filtered.visibleCount, 1);
+    children: ['r1'],
+    tiers: [['decision', ['r1']]],
+  }], '状态范围确定后并入已完成子票，再按类型筛选；范围外的地图及其已完成子票都不出现');
+  assert.equal(insideScope.visibleCount, 1);
+
+  const byNumber = deriveCardFilterView(endedSnapshot, { status: 'unfinished', text: '02' });
+  const numberDeploy = byNumber.groups.find((group) => group.key === 'feature:deploy');
+  assert.deepEqual(numberDeploy.parents.map(({ parent }) => parent.id), [spec.id]);
+  assert.deepEqual(sectionSummary(numberDeploy), [{
+    parentId: spec.id,
+    count: 1,
+    children: ['t2'],
+    tiers: [['implementation', ['t2']]],
+  }], '同为已结束的地图不在未完成状态范围内，不因也含 02 子票出现');
 });
 
 test('only the unfinished mode derives completed child sections', () => {
