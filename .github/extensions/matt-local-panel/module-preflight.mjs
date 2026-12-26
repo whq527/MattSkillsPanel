@@ -32,6 +32,7 @@ const MODULES = [
   'project-tabs.mjs',
   'notice-state.mjs',
   'filter-menu-position.mjs',
+  'list-scroll-anchor.mjs',
 ];
 
 const IMPORT_RE = /import\s*\{([^}]+)\}\s*from\s*['"]\.\/([\w.-]+)['"]/g;

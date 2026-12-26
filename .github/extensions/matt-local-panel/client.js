@@ -44,6 +44,9 @@ import { formatDocumentTitle } from './tab-instance.mjs';
 import { noticeDismissPolicy, noticeKindFor } from './notice-state.mjs';
 import { placeCardFilterMenu } from './filter-menu-position.mjs';
 import {
+  captureListAnchor, resolveListScrollAnchor,
+} from './list-scroll-anchor.mjs';
+import {
   FONT_SIZE_SPECS,
   MANUAL_CLIPBOARD_COPY_REQUIRED,
   createHostSession,
@@ -244,6 +247,8 @@ function resetListExpansion() {
   collapsedParents.clear();
   expandedCompletedParents.clear();
 }
+// 全局状态切换时由 renderListAtAnchor 临时带入的顶部锚点；undefined 表示普通重画仍按 scrollTop 原样保留。
+let pendingListScrollAnchor;
 let selectedId = null;
 let selectedContentHash = null;
 let narrowPreviewOpen = false;
@@ -2736,6 +2741,55 @@ function syncChildrenMasterToggle(view) {
   childrenMasterToggle.replaceChildren(makeIcon(expanded ? 'collapseAll' : 'expandAll'));
 }
 
+// 列表视口里的票据盒：只算实际显示出来的 .object-entry，折叠区里的隐藏卡片不参与锚点。
+function collectListAnchorCards() {
+  const cards = [];
+  for (const entry of objectList.querySelectorAll('.object-entry')) {
+    const button = entry.querySelector('[data-object-id]');
+    if (!button) continue;
+    const rect = entry.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const id = button.dataset.objectId;
+    cards.push({
+      id,
+      parentId: findObject(id)?.parentId || null,
+      top: rect.top,
+      bottom: rect.bottom,
+    });
+  }
+  return cards;
+}
+
+function captureListScrollAnchor() {
+  if (!listScroll) return null;
+  return captureListAnchor({
+    cards: collectListAnchorCards(),
+    viewportTop: listScroll.getBoundingClientRect().top,
+  });
+}
+
+function restoreListScrollAnchor(anchor) {
+  if (!listScroll) return;
+  const resolved = resolveListScrollAnchor({
+    anchor,
+    cards: collectListAnchorCards(),
+    viewportTop: listScroll.getBoundingClientRect().top,
+    currentScrollTop: listScroll.scrollTop,
+    scrollHeight: listScroll.scrollHeight,
+    clientHeight: listScroll.clientHeight,
+  });
+  setListScrollTop(resolved.scrollTop);
+}
+
+function renderListAtAnchor(scrollAnchor) {
+  pendingListScrollAnchor = scrollAnchor;
+  try {
+    renderList();
+  } finally {
+    pendingListScrollAnchor = undefined;
+  }
+}
+
 function renderList() {
   if (window.__mlpDiag) console.debug('[mlp-diag] renderList', { selectedId, status: cardFilters.status, parents: snapshot?.parents?.length, tickets: snapshot?.tickets?.length });
   const scrollTop = listScrollTop();
@@ -2807,6 +2861,7 @@ function renderList() {
   renderBodySearchResult(view);
   setListScrollTop(scrollTop);
   window.scrollTo(0, pageScrollTop);
+  if (pendingListScrollAnchor !== undefined) restoreListScrollAnchor(pendingListScrollAnchor);
   // 等票据重新占满列表后再量工具栏：窄版面滚动条出现会改变换行与工具栏底边。
   if (cardFilterSections.extra) positionCardFilterMoreMenu();
   // 列表重排、筛选或药丸变化后，刻度按新的卡片位置重算。
@@ -7176,9 +7231,10 @@ objectList.addEventListener('click', (event) => {
   const resetFilterButton = event.target.closest('[data-card-filter-reset]');
   if (resetFilterButton && objectList.contains(resetFilterButton)) {
     const previousStatus = cardFilters.status;
+    const scrollAnchor = previousStatus !== 'all' ? captureListScrollAnchor() : undefined;
     cardFilters = { status: 'all', types: [], labels: [] };
     if (previousStatus !== 'all') resetListExpansion();
-    renderList();
+    renderListAtAnchor(scrollAnchor);
     [...cardFilterControls.querySelectorAll('button[data-filter-group]')]
       .find((button) => button.dataset.filterGroup === 'status' && button.dataset.filterValue === 'all')
       ?.focus({ preventScroll: true });
@@ -7313,12 +7369,13 @@ cardSearchClear.addEventListener('click', () => {
 bodySearchSwitchAll.addEventListener('click', () => {
   bodySearchDebounce.cancel();
   const previousStatus = cardFilters.status;
+  const scrollAnchor = previousStatus !== 'all' ? captureListScrollAnchor() : undefined;
   cardFilters = switchToAllResults(cardFilters);
   if (cardFilters.status !== previousStatus) resetListExpansion();
   cardSearch = { ...cardSearch, text: '' };
   cardSearchInput.value = '';
   syncSearchResetButton();
-  renderList();
+  renderListAtAnchor(scrollAnchor);
   renderPreviewSearchHighlight();
 });
 
@@ -7363,9 +7420,17 @@ cardFilterControls.addEventListener('click', (event) => {
 
   const { filterGroup, filterValue, filterClear } = button.dataset;
   if (filterGroup === 'status') {
-    if (filterValue !== cardFilters.status) resetListExpansion();
+    if (filterValue === cardFilters.status) {
+      renderList();
+      return;
+    }
+    const scrollAnchor = captureListScrollAnchor();
+    resetListExpansion();
     cardFilters.status = filterValue;
-  } else if (filterGroup === 'types' || filterGroup === 'labels') {
+    renderListAtAnchor(scrollAnchor);
+    return;
+  }
+  if (filterGroup === 'types' || filterGroup === 'labels') {
     const current = cardFilters[filterGroup];
     if (filterClear === 'true') cardFilters[filterGroup] = [];
     else cardFilters[filterGroup] = current.includes(filterValue)

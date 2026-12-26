@@ -126,6 +126,7 @@ const STATIC_ASSETS = [
   ['/project-tabs.mjs', 'project-tabs.mjs', 'text/javascript; charset=utf-8'],
   ['/notice-state.mjs', 'notice-state.mjs', 'text/javascript; charset=utf-8'],
   ['/filter-menu-position.mjs', 'filter-menu-position.mjs', 'text/javascript; charset=utf-8'],
+  ['/list-scroll-anchor.mjs', 'list-scroll-anchor.mjs', 'text/javascript; charset=utf-8'],
   ['/module-preflight.mjs', 'module-preflight.mjs', 'text/javascript; charset=utf-8'],
 ];
 

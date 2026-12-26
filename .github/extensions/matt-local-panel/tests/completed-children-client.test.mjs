@@ -53,7 +53,7 @@ test('client keeps completed expansion state across preview, refresh and groupin
   const filterClick = sliceBetween(client, "cardFilterControls.addEventListener('click'", 'function updateCopyCardHeading(');
   assert.match(
     filterClick,
-    /if \(filterGroup === 'status'\) \{\s*if \(filterValue !== cardFilters\.status\) resetListExpansion\(\);\s*cardFilters\.status = filterValue;/,
+    /if \(filterGroup === 'status'\) \{\s*if \(filterValue === cardFilters\.status\) \{\s*renderList\(\);\s*return;\s*\}\s*const scrollAnchor = captureListScrollAnchor\(\);\s*resetListExpansion\(\);\s*cardFilters\.status = filterValue;\s*renderListAtAnchor\(scrollAnchor\);\s*return;/,
     '切换全局状态时清掉折叠与已完成展开状态；点已选中的状态不误清',
   );
 
@@ -66,7 +66,10 @@ test('client keeps completed expansion state across preview, refresh and groupin
   assert.match(resetFilter, /const previousStatus = cardFilters\.status;/);
   assert.match(resetFilter, /if \(previousStatus !== 'all'\) resetListExpansion\(\);/);
   const switchAll = sliceBetween(client, 'bodySearchSwitchAll.addEventListener', 'cardSearchModes.addEventListener');
-  assert.match(switchAll, /const previousStatus = cardFilters\.status;\s*cardFilters = switchToAllResults\(cardFilters\);\s*if \(cardFilters\.status !== previousStatus\) resetListExpansion\(\);/);
+  assert.match(
+    switchAll,
+    /const previousStatus = cardFilters\.status;\s*const scrollAnchor = previousStatus !== 'all' \? captureListScrollAnchor\(\) : undefined;\s*cardFilters = switchToAllResults\(cardFilters\);\s*if \(cardFilters\.status !== previousStatus\) resetListExpansion\(\);/,
+  );
 });
 
 test('collapsing a parent hides only rows: preview eligibility follows the filters, not the collapse state', async () => {
