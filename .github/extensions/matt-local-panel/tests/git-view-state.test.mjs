@@ -11,12 +11,15 @@ import {
   applyGitWorktreeFallback,
   applyGitWorktreeSwitch,
   beginGitRequest,
+  buildCommitSummaryCopyText,
   canOpenUncommittedEntry,
   clampGitSplit,
   createGitViewState,
   filterUncommittedGroups,
   findObservedWorktree,
   formatGitBranchLabel,
+  formatGitFullTime,
+  formatGitRelativeTime,
   formatWorktreeLabel,
   getDefaultGitSplit,
   getGitBranchCopyText,
@@ -29,10 +32,13 @@ import {
   parseConflictTextLines,
   parsePlainTextLines,
   parseUnifiedDiff,
+  reconcileSelectedCommit,
+  reconcileSelectedCommitFile,
   reconcileSelectedEntry,
   resetGitViewState,
   shouldLoadGitOnEnter,
   shouldShowWorktreeSwitcher,
+  sliceCommitRefs,
   splitGitPath,
   summarizeGitStatus,
 } from '../git-view-state.mjs';
@@ -429,4 +435,130 @@ test('getOppositeUncommittedScope and canOpenUncommittedEntry enforce MM toggle 
   const mcpDisabled = canOpenUncommittedEntry({ group: 'unstaged', code: 'M', isSubmodule: false }, false);
   assert.equal(mcpDisabled.enabled, false);
   assert.match(mcpDisabled.reason, /复制/);
+});
+
+test('history state resets cleanly on worktree switch, fallback, and root switch', () => {
+  const state = createGitViewState();
+  assert.equal(state.historyStatus, 'idle');
+  assert.deepEqual(state.historyCommits, []);
+  assert.equal(state.historyHasMore, false);
+  assert.equal(state.historySearchTruncated, false);
+  assert.equal(state.historyScannedCount, 0);
+  assert.equal(state.historyDetailStatus, 'idle');
+  assert.equal(state.historyDetail, null);
+  assert.equal(state.historyDiffStatus, 'idle');
+  assert.equal(state.historyDiffData, null);
+
+  state.root = 'D:/repo';
+  state.historyStatus = 'ready';
+  state.historyCommits = [{ hash: '1111111111111111111111111111111111111111', shortHash: '1111111', subject: 'test' }];
+  state.historyHasMore = true;
+  state.historySearchTruncated = true;
+  state.historyScannedCount = 5000;
+  state.historyQuery = 'fix';
+  state.historyAppliedQuery = 'fix';
+  state.historySelectedHash = '1111111111111111111111111111111111111111';
+  state.historyDetailStatus = 'ready';
+  state.historyDetail = { hash: '1111111111111111111111111111111111111111', files: [] };
+  state.historySelectedFile = 'a.js';
+  state.historyDiffStatus = 'ready';
+  state.historyDiffData = { kind: 'diff', content: '+a\n' };
+  state.historyDiffTargetKey = 'k';
+
+  const commitDetailGen = beginGitRequest(state, 'commitDetail');
+  const commitDiffGen = beginGitRequest(state, 'commitDiff');
+
+  // Switching worktree clears history list/detail/diff & invalidates requests while preserving query
+  applyGitWorktreeSwitch(state, 'wt_0000000000000002');
+  assert.equal(state.historyStatus, 'idle');
+  assert.deepEqual(state.historyCommits, []);
+  assert.equal(state.historyHasMore, false);
+  assert.equal(state.historySearchTruncated, false);
+  assert.equal(state.historyScannedCount, 0);
+  assert.equal(state.historySelectedHash, null);
+  assert.equal(state.historyDetailStatus, 'idle');
+  assert.equal(state.historyDetail, null);
+  assert.equal(state.historySelectedFile, null);
+  assert.equal(state.historyDiffStatus, 'idle');
+  assert.equal(state.historyDiffData, null);
+  assert.equal(state.historyDiffTargetKey, null);
+  assert.equal(isGitRequestCurrent(state, 'commitDetail', commitDetailGen), false);
+  assert.equal(isGitRequestCurrent(state, 'commitDiff', commitDiffGen), false);
+
+  // Full root reset clears query too
+  state.historyQuery = 'search-term';
+  state.historyAppliedQuery = 'search-term';
+  resetGitViewState(state);
+  assert.equal(state.historyQuery, '');
+  assert.equal(state.historyAppliedQuery, '');
+  assert.equal(state.historyStatus, 'idle');
+});
+
+test('formatGitRelativeTime and formatGitFullTime format local timestamps and relative intervals', () => {
+  const base = new Date(2026, 11, 26, 15, 30, 45).getTime();
+  assert.equal(formatGitFullTime(base), '2026-12-26 15:30:45');
+  assert.equal(formatGitFullTime(null), '');
+
+  assert.equal(formatGitRelativeTime(base - 25 * 1000, base), '刚刚');
+  assert.equal(formatGitRelativeTime(base - 5 * 60 * 1000, base), '5 分钟前');
+  assert.equal(formatGitRelativeTime(base - 3 * 3600 * 1000, base), '3 小时前');
+  assert.equal(formatGitRelativeTime(base - 7 * 86400 * 1000, base), '7 天前');
+  assert.equal(formatGitRelativeTime(new Date(2026, 0, 9, 8, 5, 0).getTime(), base), '2026-01-09');
+});
+
+test('sliceCommitRefs caps visible badges at 2 and folds overflow into +N with tooltip', () => {
+  const refs = [
+    { name: 'main', kind: 'head' },
+    { name: 'origin/main', kind: 'remote' },
+    { name: 'v1.2.0', kind: 'tag' },
+    { name: 'feat/demo', kind: 'branch' },
+  ];
+  const sliced = sliceCommitRefs(refs);
+  assert.deepEqual(sliced.visible, refs.slice(0, 2));
+  assert.equal(sliced.overflowCount, 2);
+  assert.equal(sliced.overflowTooltip, 'v1.2.0, feat/demo');
+
+  const small = sliceCommitRefs(refs.slice(0, 2));
+  assert.equal(small.visible.length, 2);
+  assert.equal(small.overflowCount, 0);
+  assert.equal(small.overflowTooltip, '');
+});
+
+test('reconcileSelectedCommit, reconcileSelectedCommitFile, and buildCommitSummaryCopyText behave deterministically', () => {
+  const commits = [
+    { hash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', shortHash: 'aaaaaaa', subject: 'First' },
+    { hash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', shortHash: 'bbbbbbb', subject: 'Second' },
+  ];
+  assert.equal(reconcileSelectedCommit(commits, commits[1].hash).found, true);
+  assert.equal(reconcileSelectedCommit(commits, commits[1].hash).commit.shortHash, 'bbbbbbb');
+  assert.equal(reconcileSelectedCommit(commits, 'cccccccccccccccccccccccccccccccccccccccc').found, false);
+
+  const files = [
+    { status: 'M', path: 'src/a.mjs' },
+    { status: 'A', path: 'src/b.mjs' },
+  ];
+  assert.equal(reconcileSelectedCommitFile(files, 'src/b.mjs').path, 'src/b.mjs');
+  assert.equal(reconcileSelectedCommitFile(files, 'src/missing.mjs').path, 'src/a.mjs');
+  assert.equal(reconcileSelectedCommitFile([], 'src/a.mjs'), null);
+
+  const ts = new Date(2026, 11, 26, 10, 5, 9).getTime();
+  const copyText = buildCommitSummaryCopyText({
+    hash: '1234567890abcdef1234567890abcdef12345678',
+    shortHash: '1234567',
+    subject: 'Implement history view',
+    authorName: 'Alice',
+    authoredAt: ts,
+  });
+  assert.equal(copyText, '1234567 Implement history view (Alice, 2026-12-26 10:05:09)');
+});
+
+test('clampGitSplit enforces tight container bounds for history splitters h and hf', () => {
+  // Compact wide (801-960px) defaults
+  assert.equal(getDefaultGitSplit('hf', 801), 200);
+  assert.equal(getDefaultGitSplit('hf', 960), 200);
+  assert.equal(getDefaultGitSplit('hf', 961), 260);
+
+  // Small height (400px): minPct = max(18, 110/400*100 = 27.5) = 27.5, maxPct = min(72, 100 - 140/400*100 = 65) = 65
+  assert.equal(clampGitSplit('h', 10, { width: 1000, height: 400 }), 27.5);
+  assert.equal(clampGitSplit('h', 80, { width: 1000, height: 400 }), 65);
 });

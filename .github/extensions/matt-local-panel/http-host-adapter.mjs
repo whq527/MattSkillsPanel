@@ -206,6 +206,34 @@ export function createHttpHostAdapter(options = {}) {
         },
         requestOptions,
       ),
+      listGitCommits: (params = {}, requestOptions = {}) => postJson(
+        '/api/git/commits',
+        {
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          ...(params?.limit !== undefined && params.limit !== null ? { limit: params.limit } : {}),
+          ...(params?.skip !== undefined && params.skip !== null ? { skip: params.skip } : {}),
+          ...(params?.query !== undefined && params.query !== null ? { query: params.query } : {}),
+        },
+        requestOptions,
+      ),
+      getGitCommitDetail: (params = {}, requestOptions = {}) => postJson(
+        '/api/git/commit',
+        {
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          hash: params?.hash,
+        },
+        requestOptions,
+      ),
+      getGitCommitFileDiff: (params = {}, requestOptions = {}) => postJson(
+        '/api/git/commit-diff',
+        {
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          hash: params?.hash,
+          path: params?.path,
+          ...(params?.oldPath !== undefined && params.oldPath !== null ? { oldPath: params.oldPath } : {}),
+        },
+        requestOptions,
+      ),
       listRecentWorkspaces: () => getJson('/api/recent-workspaces'),
       removeRecentWorkspace: (root) => postJson('/api/recent-workspaces/remove', { root }),
       saveProjectOrder: (projectOrder) => postJson(

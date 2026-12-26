@@ -355,6 +355,34 @@ export async function createPanelServer({
       }, instanceId));
     }
 
+    if (url.pathname === '/api/git/commits') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.listGitCommits({
+        worktreeId: body.worktreeId,
+        limit: body.limit,
+        skip: body.skip,
+        query: body.query,
+      }, instanceId));
+    }
+
+    if (url.pathname === '/api/git/commit') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.getGitCommitDetail({
+        worktreeId: body.worktreeId,
+        hash: body.hash,
+      }, instanceId));
+    }
+
+    if (url.pathname === '/api/git/commit-diff') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.getGitCommitFileDiff({
+        worktreeId: body.worktreeId,
+        hash: body.hash,
+        path: body.path,
+        oldPath: body.oldPath,
+      }, instanceId));
+    }
+
     if (url.pathname === '/api/git/open-file') {
       const instanceId = readInstanceIdHeader(request);
       return jsonResponse(response, 200, await service.openGitFile({

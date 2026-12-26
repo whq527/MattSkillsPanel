@@ -33,8 +33,11 @@ import { loadUiPreferences, saveUiPreferences as persistUiPreferences } from './
 import { writeSystemClipboard } from './system-clipboard.mjs';
 import {
   GIT_MAX_CONCURRENCY,
+  getGitCommitDetail as queryGitCommitDetail,
+  getGitCommitFileDiff as queryGitCommitFileDiff,
   getGitDiff as queryGitDiff,
   getGitStatus as queryGitStatus,
+  listGitCommits as queryGitCommits,
   resolveOpenableGitFile,
 } from './git-readonly.mjs';
 
@@ -612,6 +615,7 @@ export async function createPanelService({
   openFile = openMarkdownInVSCode,
   writeClipboard = writeSystemClipboard,
   gitRunner,
+  gitOptions,
   dataDirectory,
   codexInstallDirectory,
   env = process.env,
@@ -631,6 +635,10 @@ export async function createPanelService({
   if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
   if (typeof writeClipboard !== 'function') throw new TypeError('writeClipboard 必须是函数。');
   if (gitRunner !== undefined && typeof gitRunner !== 'function') throw new TypeError('gitRunner 必须是函数。');
+  if (gitOptions !== undefined && (!gitOptions || typeof gitOptions !== 'object' || Array.isArray(gitOptions))) {
+    throw new TypeError('gitOptions 必须是对象。');
+  }
+  const sharedGitOptions = { ...(gitOptions || {}), gitRunner, env };
   if (typeof now !== 'function') throw new TypeError('now 必须是函数。');
   if (!Number.isInteger(maxTabInstances) || maxTabInstances < 1) {
     throw new TypeError('maxTabInstances 必须是大于等于 1 的整数。');
@@ -1428,11 +1436,11 @@ export async function createPanelService({
         return { relativePath, requested: true, message: '已请求在 VS Code 中打开项目文档。' };
       });
     },
-    // Git 只读状态与 Diff：经独立每实例并发限流执行，不阻塞任务/文档与切项目。
+    // Git 只读状态、Diff 与提交历史：经独立每实例并发限流执行，不阻塞任务/文档与切项目。
     getGitStatus: async (params, rawInstanceId) => {
       const instance = resolveExistingInstance(rawInstanceId);
       const worktreeId = params && typeof params === 'object' ? params.worktreeId : undefined;
-      return runGitOn(instance, (root) => queryGitStatus(root, { worktreeId, gitRunner, env }));
+      return runGitOn(instance, (root) => queryGitStatus(root, { worktreeId, ...sharedGitOptions }));
     },
     getGitDiff: async (params, rawInstanceId) => {
       const instance = resolveExistingInstance(rawInstanceId);
@@ -1440,7 +1448,34 @@ export async function createPanelService({
       return runGitOn(instance, (root) => queryGitDiff(
         root,
         { worktreeId, scope, path: filePath, oldPath },
-        { gitRunner, env },
+        sharedGitOptions,
+      ));
+    },
+    listGitCommits: async (params, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const { worktreeId, limit, skip, query } = params && typeof params === 'object' ? params : {};
+      return runGitOn(instance, (root) => queryGitCommits(
+        root,
+        { worktreeId, limit, skip, query },
+        sharedGitOptions,
+      ));
+    },
+    getGitCommitDetail: async (params, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const { worktreeId, hash } = params && typeof params === 'object' ? params : {};
+      return runGitOn(instance, (root) => queryGitCommitDetail(
+        root,
+        { worktreeId, hash },
+        sharedGitOptions,
+      ));
+    },
+    getGitCommitFileDiff: async (params, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const { worktreeId, hash, path: filePath, oldPath } = params && typeof params === 'object' ? params : {};
+      return runGitOn(instance, (root) => queryGitCommitFileDiff(
+        root,
+        { worktreeId, hash, path: filePath, oldPath },
+        sharedGitOptions,
       ));
     },
     openGitFile: async (params, rawInstanceId) => {
@@ -1450,7 +1485,7 @@ export async function createPanelService({
         const resolved = await resolveOpenableGitFile(
           root,
           { worktreeId, path: relPath },
-          { gitRunner, env },
+          sharedGitOptions,
         );
         try {
           await openFile(resolved.filePath);

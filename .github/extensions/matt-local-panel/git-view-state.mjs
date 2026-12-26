@@ -25,6 +25,7 @@ export const GIT_STATUS_CODE_LABELS = Object.freeze({
   D: '已删除',
   R: '重命名',
   C: '复制',
+  T: '类型变更',
   '?': '未跟踪',
 });
 
@@ -62,9 +63,23 @@ export function createGitViewState() {
     diffData: null,
     diffError: null,
     diffTargetKey: null,
+    historyStatus: 'idle', // idle | loading | loading-more | ready | error
+    historyError: null,
+    historyCommits: [],
+    historyHasMore: false,
+    historySearchTruncated: false,
+    historyScannedCount: 0,
     historyQuery: '',
+    historyAppliedQuery: '',
     historySelectedHash: null,
+    historyDetailStatus: 'idle', // idle | loading | ready | error
+    historyDetail: null,
+    historyDetailError: null,
     historySelectedFile: null,
+    historyDiffStatus: 'idle', // idle | loading | ready | error
+    historyDiffData: null,
+    historyDiffError: null,
+    historyDiffTargetKey: null,
     metaOpen: false,
     wrap: false,
     splits: { u: null, h: null, hf: null },
@@ -95,9 +110,23 @@ export function resetGitViewState(state) {
   state.diffData = null;
   state.diffError = null;
   state.diffTargetKey = null;
+  state.historyStatus = 'idle';
+  state.historyError = null;
+  state.historyCommits = [];
+  state.historyHasMore = false;
+  state.historySearchTruncated = false;
+  state.historyScannedCount = 0;
   state.historyQuery = '';
+  state.historyAppliedQuery = '';
   state.historySelectedHash = null;
+  state.historyDetailStatus = 'idle';
+  state.historyDetail = null;
+  state.historyDetailError = null;
   state.historySelectedFile = null;
+  state.historyDiffStatus = 'idle';
+  state.historyDiffData = null;
+  state.historyDiffError = null;
+  state.historyDiffTargetKey = null;
   state.metaOpen = false;
   state.wrap = false;
   state.splits = { u: null, h: null, hf: null };
@@ -270,8 +299,21 @@ function resetWorktreeScopedFields(state) {
   state.diffData = null;
   state.diffError = null;
   state.diffTargetKey = null;
+  state.historyStatus = 'idle';
+  state.historyError = null;
+  state.historyCommits = [];
+  state.historyHasMore = false;
+  state.historySearchTruncated = false;
+  state.historyScannedCount = 0;
   state.historySelectedHash = null;
+  state.historyDetailStatus = 'idle';
+  state.historyDetail = null;
+  state.historyDetailError = null;
   state.historySelectedFile = null;
+  state.historyDiffStatus = 'idle';
+  state.historyDiffData = null;
+  state.historyDiffError = null;
+  state.historyDiffTargetKey = null;
   state.metaOpen = false;
   state.scroll = { listTop: 0, diffTop: 0, historyListTop: 0, historyFilesTop: 0, windowY: 0 };
   invalidateGitRequests(state);
@@ -461,4 +503,68 @@ export function canOpenUncommittedEntry(entry, hostCanOpenGitFile, { workingTree
     return { enabled: false, reason: '当前宿主不支持直接打开工作树文件，请改用「复制相对路径」。' };
   }
   return { enabled: true, reason: '' };
+}
+
+function pad2(value) {
+  return String(value).padStart(2, '0');
+}
+
+export function formatGitFullTime(timestampMs) {
+  if (typeof timestampMs !== 'number' || !Number.isFinite(timestampMs)) return '';
+  const date = new Date(timestampMs);
+  if (Number.isNaN(date.getTime())) return '';
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
+export function formatGitRelativeTime(timestampMs, nowMs = Date.now()) {
+  if (typeof timestampMs !== 'number' || !Number.isFinite(timestampMs)) return '';
+  const date = new Date(timestampMs);
+  if (Number.isNaN(date.getTime())) return '';
+  const diffSec = Math.floor((nowMs - timestampMs) / 1000);
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 30 * 86400) return `${Math.floor(diffSec / 86400)} 天前`;
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+export function sliceCommitRefs(refs, maxVisible = 2) {
+  const list = Array.isArray(refs) ? refs : [];
+  const cap = Math.max(0, Number.isInteger(maxVisible) ? maxVisible : 2);
+  const visible = list.slice(0, cap);
+  const overflow = list.slice(cap);
+  return {
+    visible,
+    overflow,
+    overflowCount: overflow.length,
+    overflowTooltip: overflow.map((ref) => (typeof ref === 'string' ? ref : ref?.name || '')).filter(Boolean).join(', '),
+  };
+}
+
+export function reconcileSelectedCommit(commits, selectedHash) {
+  if (!selectedHash || !Array.isArray(commits)) {
+    return { found: false, commit: null };
+  }
+  const match = commits.find((item) => item?.hash === selectedHash) || null;
+  return { found: Boolean(match), commit: match };
+}
+
+export function reconcileSelectedCommitFile(files, selectedPath) {
+  if (!Array.isArray(files) || files.length === 0) return null;
+  if (selectedPath) {
+    const matched = files.find((file) => file?.path === selectedPath);
+    if (matched) return matched;
+  }
+  return files[0] || null;
+}
+
+export function buildCommitSummaryCopyText(commit) {
+  if (!commit || typeof commit !== 'object') return '';
+  const shortHash = commit.shortHash || (typeof commit.hash === 'string' ? commit.hash.slice(0, 7) : '');
+  const subject = typeof commit.subject === 'string' ? commit.subject.trim() : '';
+  const author = typeof commit.authorName === 'string' ? commit.authorName.trim() : '';
+  const timeText = formatGitFullTime(commit.authoredAt);
+  const metaParts = [author, timeText].filter(Boolean).join(', ');
+  const head = [shortHash, subject].filter(Boolean).join(' ');
+  return metaParts ? `${head} (${metaParts})` : head;
 }

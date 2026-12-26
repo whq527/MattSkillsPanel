@@ -961,5 +961,88 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
         }, instanceId);
       }),
     },
+    {
+      name: 'panel_git_commits',
+      title: '分页查询当前 HEAD 的 Git 提交历史',
+      description: '仅应用内部调用：只读分页查询当前工作区（或白名单内关联工作树）当前 HEAD 的提交历史，支持服务端流式关键词 OR 过滤。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          worktreeId: { type: 'string', description: '可选：不透明观测工作树标识（wt_<16hex>）。' },
+          limit: { type: 'integer', minimum: 1, maximum: 100, description: '可选：每页条数，默认 50，上限 100。' },
+          skip: { type: 'integer', minimum: 0, description: '可选：跳过条数，默认 0。' },
+          query: { type: 'string', description: '可选：关键词（对提交说明 / 作者名与邮箱 / hash 前缀执行大小写不敏感 OR 匹配）。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.listGitCommits({
+          worktreeId: args.worktreeId,
+          limit: args.limit,
+          skip: args.skip,
+          query: args.query,
+        }, instanceId);
+      }),
+    },
+    {
+      name: 'panel_git_commit',
+      title: '读取单条 Git 提交元信息与变更文件清单',
+      description: '仅应用内部调用：只读获取单条提交的完整元信息与扁平变更文件清单（含单文件 +/- 行数统计，不含 diff 正文）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'hash'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          worktreeId: { type: 'string', description: '可选：不透明观测工作树标识（wt_<16hex>）。' },
+          hash: { type: 'string', description: '7–40 位提交十六进制哈希。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.getGitCommitDetail({
+          worktreeId: args.worktreeId,
+          hash: args.hash,
+        }, instanceId);
+      }),
+    },
+    {
+      name: 'panel_git_commit_diff',
+      title: '读取历史提交单文件只读 Unified Diff',
+      description: '仅应用内部调用：只读获取单条提交中单个变更文件的 Unified Diff（相对第一父提交，受体积与行数截断保护）。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'hash', 'path'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          worktreeId: { type: 'string', description: '可选：不透明观测工作树标识（wt_<16hex>）。' },
+          hash: { type: 'string', description: '7–40 位提交十六进制哈希。' },
+          path: { type: 'string', description: '相对当前工作区根的文件路径（以 / 分隔）。' },
+          oldPath: { type: 'string', description: '可选：重命名或复制时的原相对路径。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.getGitCommitFileDiff({
+          worktreeId: args.worktreeId,
+          hash: args.hash,
+          path: args.path,
+          oldPath: args.oldPath,
+        }, instanceId);
+      }),
+    },
   ];
 }

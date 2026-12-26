@@ -6,6 +6,11 @@ import path from 'node:path';
 import { RequestError, isWithin } from './workspace.mjs';
 
 export const GIT_DEFAULT_TIMEOUT_MS = 10_000;
+export const GIT_HISTORY_SEARCH_TIMEOUT_MS = 15_000;
+export const GIT_HISTORY_DEFAULT_LIMIT = 50;
+export const GIT_HISTORY_MAX_LIMIT = 100;
+export const GIT_HISTORY_SEARCH_MAX_SCAN = 5000;
+export const GIT_COMMIT_MAX_FILES = 500;
 export const GIT_LIST_MAX_BYTES = 4 * 1024 * 1024;
 export const GIT_DIFF_RAW_MAX_BYTES = 512 * 1024;
 export const GIT_PREVIEW_MAX_BYTES = 256 * 1024;
@@ -15,6 +20,7 @@ export const GIT_STATUS_MAX_ENTRIES = 2000;
 export const GIT_MAX_CONCURRENCY = 2;
 export const GIT_EMPTY_TREE_HASH = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 export const GIT_DIFF_SCOPES = Object.freeze(['staged', 'unstaged', 'untracked', 'conflict']);
+export const COMMIT_HASH_PATTERN = /^[0-9a-fA-F]{7,40}$/;
 
 export const GIT_FIXED_PREFIX_ARGS = Object.freeze([
   '--no-optional-locks',
@@ -1846,5 +1852,765 @@ export async function resolveOpenableGitFile(confirmedRoot, { worktreeId, path: 
     worktreeId: target.targetWorktree.id,
     relativePath: relPath,
     filePath: fileInfo.filePath,
+  };
+}
+
+const COMMIT_LOG_FORMAT = '%H%x00%P%x00%an%x00%ae%x00%at%x00%aI%x00%D%x00%s%x00%B';
+const COMMIT_LOG_FIELD_COUNT = 9;
+
+export function validateCommitHash(rawHash) {
+  if (typeof rawHash !== 'string' || !COMMIT_HASH_PATTERN.test(rawHash)) {
+    throw new RequestError(400, '提交哈希（hash）无效，必须是 7–40 位十六进制字符。');
+  }
+  return rawHash.toLowerCase();
+}
+
+export function validateHistoryQueryParams({ limit: rawLimit, skip: rawSkip, query: rawQuery } = {}) {
+  let limit = GIT_HISTORY_DEFAULT_LIMIT;
+  if (rawLimit !== undefined && rawLimit !== null) {
+    if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > GIT_HISTORY_MAX_LIMIT) {
+      throw new RequestError(400, `分页条数（limit）必须是 1–${GIT_HISTORY_MAX_LIMIT} 的整数。`);
+    }
+    limit = rawLimit;
+  }
+
+  let skip = 0;
+  if (rawSkip !== undefined && rawSkip !== null) {
+    if (typeof rawSkip !== 'number' || !Number.isInteger(rawSkip) || rawSkip < 0) {
+      throw new RequestError(400, '分页偏移（skip）必须是大于等于 0 的整数。');
+    }
+    skip = rawSkip;
+  }
+
+  let query = '';
+  if (rawQuery !== undefined && rawQuery !== null) {
+    if (typeof rawQuery !== 'string') {
+      throw new RequestError(400, '历史搜索词（query）必须是字符串。');
+    }
+    query = rawQuery.trim();
+  }
+
+  return { limit, skip, query };
+}
+
+export function parseCommitRefs(rawDecoration) {
+  const text = String(rawDecoration ?? '').trim();
+  if (!text) return [];
+  const refs = [];
+  for (const part of text.split(',')) {
+    const item = part.trim();
+    if (!item) continue;
+    if (item.startsWith('HEAD -> ')) {
+      const target = item.slice('HEAD -> '.length).trim();
+      const name = target.startsWith('refs/heads/') ? target.slice('refs/heads/'.length) : target;
+      if (name) refs.push({ name, kind: 'head' });
+    } else if (item === 'HEAD') {
+      refs.push({ name: 'HEAD', kind: 'head' });
+    } else if (item.startsWith('tag: ')) {
+      const target = item.slice('tag: '.length).trim();
+      const name = target.startsWith('refs/tags/') ? target.slice('refs/tags/'.length) : target;
+      if (name) refs.push({ name, kind: 'tag' });
+    } else if (item.startsWith('refs/heads/')) {
+      refs.push({ name: item.slice('refs/heads/'.length), kind: 'branch' });
+    } else if (item.startsWith('refs/remotes/')) {
+      const remoteName = item.slice('refs/remotes/'.length);
+      if (!remoteName.endsWith('/HEAD')) {
+        refs.push({ name: remoteName, kind: 'remote' });
+      }
+    } else if (item.startsWith('refs/tags/')) {
+      refs.push({ name: item.slice('refs/tags/'.length), kind: 'tag' });
+    } else {
+      refs.push({ name: item, kind: 'branch' });
+    }
+  }
+  return refs;
+}
+
+function buildCommitRecordFromFields(fields) {
+  const hash = (fields[0] || '').trim().toLowerCase();
+  if (!hash) return null;
+  const parentsRaw = (fields[1] || '').trim();
+  const parents = parentsRaw ? parentsRaw.split(/\s+/).filter(Boolean).map((p) => p.toLowerCase()) : [];
+  const authorName = fields[2] || '';
+  const authorEmail = fields[3] || '';
+  const authoredSec = Number(fields[4]);
+  const authoredAt = Number.isFinite(authoredSec) ? authoredSec * 1000 : null;
+  const authoredIso = (fields[5] || '').trim() || null;
+  const refs = parseCommitRefs(fields[6]);
+  const subject = normalizeLineEndings(fields[7] || '').trimEnd();
+  const body = normalizeLineEndings(fields[8] || '').replace(/\n+$/, '');
+
+  return {
+    summary: {
+      hash,
+      shortHash: hash.slice(0, 7),
+      parents,
+      isMerge: parents.length > 1,
+      authorName,
+      authorEmail,
+      authoredAt,
+      authoredIso,
+      refs,
+      subject,
+    },
+    body,
+  };
+}
+
+function parseNulDelimitedCommits(stdoutBuffer) {
+  const records = [];
+  let fields = [];
+  let offset = 0;
+
+  while (offset < stdoutBuffer.length) {
+    const nulIndex = stdoutBuffer.indexOf(0, offset);
+    if (nulIndex < 0) break;
+    fields.push(stdoutBuffer.subarray(offset, nulIndex).toString('utf8'));
+    offset = nulIndex + 1;
+    if (fields.length === COMMIT_LOG_FIELD_COUNT) {
+      const parsed = buildCommitRecordFromFields(fields);
+      if (parsed) records.push(parsed);
+      fields = [];
+    }
+  }
+  return records;
+}
+
+function matchesCommitQuery(record, queryLower) {
+  if (!queryLower) return true;
+  if (record.body.toLowerCase().includes(queryLower)) return true;
+  if (record.summary.authorName.toLowerCase().includes(queryLower)) return true;
+  if (record.summary.authorEmail.toLowerCase().includes(queryLower)) return true;
+  if (record.summary.hash.startsWith(queryLower)) return true;
+  return false;
+}
+
+function isUnbornLogStderr(stderr) {
+  return /does not have any commits yet|bad default revision|your current branch .* does not have any commits/i.test(stderr || '');
+}
+
+function isMissingCommitStderr(stderr) {
+  return /bad object|unknown revision|ambiguous argument|not a valid object name|invalid object name/i.test(stderr || '');
+}
+
+async function streamGitLogSearch(args, {
+  cwd,
+  query,
+  limit,
+  skip,
+  timeoutMs = GIT_HISTORY_SEARCH_TIMEOUT_MS,
+  maxBytes = GIT_LIST_MAX_BYTES,
+  maxScan = GIT_HISTORY_SEARCH_MAX_SCAN,
+  env = process.env,
+  gitRunner,
+}) {
+  const queryLower = query.toLowerCase();
+  const neededMatches = skip + limit + 1;
+
+  if (typeof gitRunner === 'function') {
+    let result;
+    try {
+      result = await runGit(args, {
+        cwd,
+        timeoutMs,
+        maxBytes,
+        allowTruncate: true,
+        env,
+        gitRunner,
+      });
+    } catch (error) {
+      if (error instanceof GitExecutionError && (error.gitCode === 'TIMEOUT' || error.gitCode === 'BYTE_LIMIT')) {
+        return { commits: [], hasMore: false, searchTruncated: true, scannedCount: 0 };
+      }
+      throw error;
+    }
+
+    if (result.exitCode !== 0 && !result.truncated) {
+      if (isUnbornLogStderr(result.stderr)) {
+        return { commits: [], hasMore: false, searchTruncated: false, scannedCount: 0 };
+      }
+      const classified = classifyGitError(result.stderr);
+      const err = new RequestError(500, classified.message);
+      if (classified.errorCode) err.code = classified.errorCode;
+      throw err;
+    }
+
+    const records = parseNulDelimitedCommits(result.stdoutBuffer);
+    const matched = [];
+    let scannedCount = 0;
+    let searchTruncated = Boolean(result.truncated);
+
+    for (const record of records) {
+      if (scannedCount >= maxScan) {
+        searchTruncated = true;
+        break;
+      }
+      scannedCount += 1;
+      if (matchesCommitQuery(record, queryLower)) {
+        matched.push(record.summary);
+        if (matched.length >= neededMatches) {
+          searchTruncated = false;
+          break;
+        }
+      }
+    }
+
+    return {
+      commits: matched.slice(skip, skip + limit),
+      hasMore: matched.length > skip + limit,
+      searchTruncated,
+      scannedCount,
+    };
+  }
+
+  const fullArgs = [...GIT_FIXED_PREFIX_ARGS, ...args];
+  const gitEnv = buildGitEnv(env);
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let earlyStopped = false;
+    let searchTruncated = false;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let scannedCount = 0;
+    let pending = Buffer.alloc(0);
+    let fields = [];
+    const matched = [];
+    const stderrChunks = [];
+
+    let child;
+    try {
+      child = spawn('git', fullArgs, {
+        shell: false,
+        windowsHide: true,
+        cwd,
+        env: gitEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        reject(new GitExecutionError('GIT_UNAVAILABLE', '未检测到可用的 git 可执行文件。', { cause: error }));
+      } else {
+        reject(new GitExecutionError('EXEC_ERROR', `无法启动 git：${error.message}`, { cause: error }));
+      }
+      return;
+    }
+
+    const finishResolve = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        commits: matched.slice(skip, skip + limit),
+        hasMore: matched.length > skip + limit,
+        searchTruncated,
+        scannedCount,
+      });
+    };
+
+    const finishReject = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      searchTruncated = true;
+      killChildProcess(child);
+      finishResolve();
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.once('error', (error) => {
+      if (error?.code === 'ENOENT') {
+        finishReject(new GitExecutionError('GIT_UNAVAILABLE', '未检测到可用的 git 可执行文件。', { cause: error }));
+      } else {
+        finishReject(new GitExecutionError('EXEC_ERROR', `Git 执行失败：${error.message}`, { cause: error }));
+      }
+    });
+
+    child.stdout?.on('data', (chunk) => {
+      if (settled || earlyStopped || searchTruncated) return;
+
+      let slice = chunk;
+      let hitBytes = false;
+      if (stdoutBytes + chunk.length > maxBytes) {
+        const remaining = Math.max(0, maxBytes - stdoutBytes);
+        slice = remaining > 0 ? chunk.subarray(0, remaining) : Buffer.alloc(0);
+        stdoutBytes = maxBytes;
+        hitBytes = true;
+      } else {
+        stdoutBytes += chunk.length;
+      }
+
+      if (slice.length > 0) {
+        pending = pending.length > 0 ? Buffer.concat([pending, slice]) : slice;
+        let offset = 0;
+        while (offset < pending.length) {
+          const nulIndex = pending.indexOf(0, offset);
+          if (nulIndex < 0) break;
+          fields.push(pending.subarray(offset, nulIndex).toString('utf8'));
+          offset = nulIndex + 1;
+          if (fields.length === COMMIT_LOG_FIELD_COUNT) {
+            const record = buildCommitRecordFromFields(fields);
+            fields = [];
+            if (record) {
+              if (scannedCount >= maxScan) {
+                searchTruncated = true;
+                killChildProcess(child);
+                pending = Buffer.alloc(0);
+                return;
+              }
+              scannedCount += 1;
+              if (matchesCommitQuery(record, queryLower)) {
+                matched.push(record.summary);
+                if (matched.length >= neededMatches) {
+                  earlyStopped = true;
+                  killChildProcess(child);
+                  pending = Buffer.alloc(0);
+                  return;
+                }
+              }
+            }
+          }
+        }
+        pending = offset > 0 ? pending.subarray(offset) : pending;
+      }
+
+      if (hitBytes && !earlyStopped) {
+        searchTruncated = true;
+        killChildProcess(child);
+      }
+    });
+
+    child.stderr?.on('data', (chunk) => {
+      if (settled || stderrBytes >= MAX_STDERR_BYTES) return;
+      const remaining = MAX_STDERR_BYTES - stderrBytes;
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      stderrBytes += slice.length;
+      stderrChunks.push(slice);
+    });
+
+    child.once('close', (code) => {
+      if (settled) return;
+      if (earlyStopped || searchTruncated) {
+        finishResolve();
+        return;
+      }
+      if (code !== 0) {
+        const stderr = normalizeLineEndings(Buffer.concat(stderrChunks).toString('utf8')).trim();
+        if (isUnbornLogStderr(stderr)) {
+          finishResolve();
+          return;
+        }
+        const classified = classifyGitError(stderr);
+        const err = new RequestError(500, classified.message);
+        if (classified.errorCode) err.code = classified.errorCode;
+        finishReject(err);
+        return;
+      }
+      finishResolve();
+    });
+  });
+}
+
+export async function listGitCommits(confirmedRoot, params = {}, gitOptions = {}) {
+  const { limit, skip, query } = validateHistoryQueryParams(params);
+  const worktreeId = params && typeof params === 'object' ? params.worktreeId : undefined;
+  const target = await resolveGitTarget(confirmedRoot, { worktreeId, allowFallback: false }, gitOptions);
+  assertReadyTarget(target);
+
+  const resolvedWorktreeId = target.targetWorktree.id;
+  if (!target.targetWorktree.head) {
+    return {
+      worktreeId: resolvedWorktreeId,
+      commits: [],
+      hasMore: false,
+      searchTruncated: false,
+      scannedCount: 0,
+      limit,
+      skip,
+      query,
+    };
+  }
+
+  const scopeArgs = target.scopePrefix ? ['--', target.scopePrefix] : [];
+
+  if (query) {
+    const searchArgs = [
+      'log',
+      '--decorate=full',
+      '-z',
+      `--format=tformat:${COMMIT_LOG_FORMAT}`,
+      ...scopeArgs,
+    ];
+    let searchResult;
+    try {
+      searchResult = await streamGitLogSearch(searchArgs, {
+        cwd: target.targetWorktree.realPath,
+        query,
+        limit,
+        skip,
+        timeoutMs: gitOptions.historyTimeoutMs ?? GIT_HISTORY_SEARCH_TIMEOUT_MS,
+        maxBytes: gitOptions.historyMaxBytes ?? GIT_LIST_MAX_BYTES,
+        maxScan: gitOptions.historyMaxScan ?? GIT_HISTORY_SEARCH_MAX_SCAN,
+        env: gitOptions.env,
+        gitRunner: gitOptions.gitRunner,
+      });
+    } catch (error) {
+      if (error instanceof RequestError) throw error;
+      throw new RequestError(500, error instanceof Error ? error.message : String(error));
+    }
+    return {
+      worktreeId: resolvedWorktreeId,
+      ...searchResult,
+      limit,
+      skip,
+      query,
+    };
+  }
+
+  const logArgs = [
+    'log',
+    '--decorate=full',
+    '-z',
+    `--max-count=${limit + 1}`,
+    `--skip=${skip}`,
+    `--format=tformat:${COMMIT_LOG_FORMAT}`,
+    ...scopeArgs,
+  ];
+
+  let logResult;
+  try {
+    logResult = await runGit(logArgs, {
+      cwd: target.targetWorktree.realPath,
+      maxBytes: gitOptions.historyMaxBytes ?? GIT_LIST_MAX_BYTES,
+      ...gitOptions,
+    });
+  } catch (error) {
+    throw new RequestError(500, error instanceof Error ? error.message : String(error));
+  }
+
+  if (logResult.exitCode !== 0) {
+    if (isUnbornLogStderr(logResult.stderr)) {
+      return {
+        worktreeId: resolvedWorktreeId,
+        commits: [],
+        hasMore: false,
+        searchTruncated: false,
+        scannedCount: 0,
+        limit,
+        skip,
+        query: '',
+      };
+    }
+    const classified = classifyGitError(logResult.stderr);
+    const error = new RequestError(500, classified.message);
+    if (classified.errorCode) error.code = classified.errorCode;
+    throw error;
+  }
+
+  const records = parseNulDelimitedCommits(logResult.stdoutBuffer);
+  const hasMore = records.length > limit;
+  const commits = records.slice(0, limit).map((record) => record.summary);
+
+  return {
+    worktreeId: resolvedWorktreeId,
+    commits,
+    hasMore,
+    searchTruncated: false,
+    scannedCount: commits.length,
+    limit,
+    skip,
+    query: '',
+  };
+}
+
+const RAW_LINE_RE = /^\n?:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([ACDMRTUXB])(\d*)$/;
+const NUMSTAT_LINE_RE = /^\n?(\d+|-)\t(\d+|-)\t(.*)$/;
+
+function normalizeCommitFileStatus(code) {
+  if (code === 'A' || code === 'M' || code === 'D' || code === 'R' || code === 'C' || code === 'T') {
+    return code;
+  }
+  return 'M';
+}
+
+export function parseGitCommitDetailOutput(stdoutBuffer, {
+  scopePrefix = '',
+  maxFiles = GIT_COMMIT_MAX_FILES,
+} = {}) {
+  const tokens = [];
+  let offset = 0;
+  while (offset < stdoutBuffer.length) {
+    const nulIndex = stdoutBuffer.indexOf(0, offset);
+    if (nulIndex < 0) {
+      const tail = stdoutBuffer.subarray(offset).toString('utf8');
+      if (tail) tokens.push(tail);
+      break;
+    }
+    tokens.push(stdoutBuffer.subarray(offset, nulIndex).toString('utf8'));
+    offset = nulIndex + 1;
+  }
+
+  if (tokens.length < COMMIT_LOG_FIELD_COUNT) {
+    return null;
+  }
+
+  const commitRecord = buildCommitRecordFromFields(tokens.slice(0, COMMIT_LOG_FIELD_COUNT));
+  if (!commitRecord) return null;
+
+  const rawFiles = [];
+  const numstatByKey = new Map();
+  const numstatOrder = [];
+
+  for (let i = COMMIT_LOG_FIELD_COUNT; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token || token === '\n') continue;
+
+    const rawMatch = RAW_LINE_RE.exec(token);
+    if (rawMatch) {
+      const oldMode = rawMatch[1];
+      const newMode = rawMatch[2];
+      const status = normalizeCommitFileStatus(rawMatch[5]);
+      const isSubmodule = oldMode === '160000' || newMode === '160000';
+      if (status === 'R' || status === 'C') {
+        const rawOldPath = tokens[i + 1] ?? '';
+        const rawNewPath = tokens[i + 2] ?? '';
+        i += 2;
+        rawFiles.push({
+          status,
+          rawPath: rawNewPath,
+          rawOldPath,
+          oldMode,
+          newMode,
+          isSubmodule,
+        });
+      } else {
+        const rawPath = tokens[i + 1] ?? '';
+        i += 1;
+        rawFiles.push({
+          status,
+          rawPath,
+          rawOldPath: null,
+          oldMode,
+          newMode,
+          isSubmodule,
+        });
+      }
+      continue;
+    }
+
+    const numMatch = NUMSTAT_LINE_RE.exec(token);
+    if (numMatch) {
+      const isBinary = numMatch[1] === '-' && numMatch[2] === '-';
+      const additions = isBinary ? null : Number(numMatch[1]);
+      const deletions = isBinary ? null : Number(numMatch[2]);
+      let rawPath = numMatch[3];
+      let rawOldPath = null;
+      if (rawPath === '') {
+        rawOldPath = tokens[i + 1] ?? '';
+        rawPath = tokens[i + 2] ?? '';
+        i += 2;
+      }
+      const stat = { additions, deletions, isBinary };
+      const key = `${normalizeDisplayPath(rawPath)}\0${rawOldPath ? normalizeDisplayPath(rawOldPath) : ''}`;
+      numstatByKey.set(key, stat);
+      numstatOrder.push(stat);
+    }
+  }
+
+  const scopedFiles = [];
+  for (let idx = 0; idx < rawFiles.length; idx += 1) {
+    const entry = rawFiles[idx];
+    const key = `${normalizeDisplayPath(entry.rawPath)}\0${entry.rawOldPath ? normalizeDisplayPath(entry.rawOldPath) : ''}`;
+    const stat = numstatByKey.get(key) || numstatOrder[idx] || { additions: 0, deletions: 0, isBinary: false };
+
+    const mappedNew = mapScopedPath(entry.rawPath, scopePrefix);
+    if (entry.rawOldPath) {
+      const mappedOld = mapScopedPath(entry.rawOldPath, scopePrefix);
+      if (mappedNew.inScope && mappedOld.inScope) {
+        scopedFiles.push({
+          status: entry.status,
+          path: mappedNew.relPath,
+          oldPath: mappedOld.relPath,
+          additions: stat.additions,
+          deletions: stat.deletions,
+          isBinary: stat.isBinary,
+          isSubmodule: entry.isSubmodule,
+        });
+      } else if (mappedNew.inScope && !mappedOld.inScope) {
+        // 跨子目录迁入：丢弃越界 oldPath，归一为 A。
+        scopedFiles.push({
+          status: 'A',
+          path: mappedNew.relPath,
+          oldPath: null,
+          additions: stat.additions,
+          deletions: stat.deletions,
+          isBinary: stat.isBinary,
+          isSubmodule: entry.isSubmodule,
+        });
+      } else if (!mappedNew.inScope && mappedOld.inScope && entry.status === 'R') {
+        // 跨子目录迁出：丢弃越界 newPath，归一为 D。
+        scopedFiles.push({
+          status: 'D',
+          path: mappedOld.relPath,
+          oldPath: null,
+          additions: stat.additions,
+          deletions: stat.deletions,
+          isBinary: stat.isBinary,
+          isSubmodule: entry.isSubmodule,
+        });
+      }
+    } else if (mappedNew.inScope && mappedNew.relPath) {
+      scopedFiles.push({
+        status: entry.status,
+        path: mappedNew.relPath,
+        oldPath: null,
+        additions: stat.additions,
+        deletions: stat.deletions,
+        isBinary: stat.isBinary,
+        isSubmodule: entry.isSubmodule,
+      });
+    }
+  }
+
+  const totalFileCount = scopedFiles.length;
+  const filesTruncated = totalFileCount > maxFiles;
+  const files = filesTruncated ? scopedFiles.slice(0, maxFiles) : scopedFiles;
+
+  return {
+    ...commitRecord.summary,
+    body: commitRecord.body,
+    files,
+    filesTruncated,
+    totalFileCount,
+  };
+}
+
+export async function getGitCommitDetail(confirmedRoot, { worktreeId, hash: rawHash } = {}, gitOptions = {}) {
+  const hash = validateCommitHash(rawHash);
+  const target = await resolveGitTarget(confirmedRoot, { worktreeId, allowFallback: false }, gitOptions);
+  assertReadyTarget(target);
+
+  const showArgs = [
+    ...GIT_DIFF_CONFIG_ARGS,
+    'show',
+    ...GIT_DIFF_COMMAND_ARGS,
+    '--first-parent',
+    '-m',
+    '--raw',
+    '--numstat',
+    '-z',
+    '--decorate=full',
+    `--format=tformat:${COMMIT_LOG_FORMAT}`,
+    hash,
+    ...(target.scopePrefix ? ['--', target.scopePrefix] : []),
+  ];
+
+  let showResult;
+  try {
+    showResult = await runGit(showArgs, {
+      cwd: target.targetWorktree.realPath,
+      maxBytes: GIT_LIST_MAX_BYTES,
+      ...gitOptions,
+    });
+  } catch (error) {
+    throw new RequestError(500, error instanceof Error ? error.message : String(error));
+  }
+
+  if (showResult.exitCode !== 0) {
+    if (isMissingCommitStderr(showResult.stderr)) {
+      throw new RequestError(404, '未找到指定的提交记录。');
+    }
+    const classified = classifyGitError(showResult.stderr);
+    const error = new RequestError(500, classified.message);
+    if (classified.errorCode) error.code = classified.errorCode;
+    throw error;
+  }
+
+  const parsed = parseGitCommitDetailOutput(showResult.stdoutBuffer, {
+    scopePrefix: target.scopePrefix,
+    maxFiles: gitOptions.commitMaxFiles ?? GIT_COMMIT_MAX_FILES,
+  });
+  if (!parsed) {
+    throw new RequestError(404, '未找到指定的提交记录。');
+  }
+
+  return {
+    worktreeId: target.targetWorktree.id,
+    ...parsed,
+  };
+}
+
+export async function getGitCommitFileDiff(confirmedRoot, {
+  worktreeId,
+  hash: rawHash,
+  path: rawPath,
+  oldPath: rawOldPath,
+} = {}, gitOptions = {}) {
+  const hash = validateCommitHash(rawHash);
+  const relPath = validateGitRelativePath(rawPath);
+  const relOldPath = rawOldPath !== undefined && rawOldPath !== null && rawOldPath !== ''
+    ? validateGitRelativePath(rawOldPath)
+    : null;
+
+  const target = await resolveGitTarget(confirmedRoot, { worktreeId, allowFallback: false }, gitOptions);
+  assertReadyTarget(target);
+
+  const repoPath = buildScopedRepoPath(target, relPath);
+  const repoOldPath = relOldPath ? buildScopedRepoPath(target, relOldPath) : null;
+  const pathspecs = repoOldPath && repoOldPath !== repoPath ? [repoOldPath, repoPath] : [repoPath];
+
+  const showArgs = [
+    ...GIT_DIFF_CONFIG_ARGS,
+    'show',
+    ...GIT_DIFF_COMMAND_ARGS,
+    '--first-parent',
+    '-m',
+    '--patch',
+    '--format=',
+    '--unified=3',
+    hash,
+    '--',
+    ...pathspecs,
+  ];
+
+  let showResult;
+  try {
+    showResult = await runGit(showArgs, {
+      cwd: target.targetWorktree.realPath,
+      maxBytes: GIT_DIFF_RAW_MAX_BYTES,
+      allowTruncate: true,
+      ...gitOptions,
+    });
+  } catch (error) {
+    throw new RequestError(500, error instanceof Error ? error.message : String(error));
+  }
+
+  if (showResult.exitCode !== 0 && !showResult.truncated) {
+    if (isMissingCommitStderr(showResult.stderr)) {
+      throw new RequestError(404, '未找到指定的提交记录。');
+    }
+    const classified = classifyGitError(showResult.stderr);
+    const error = new RequestError(500, classified.message);
+    if (classified.errorCode) error.code = classified.errorCode;
+    throw error;
+  }
+
+  const parsed = parseGitDiffResult(showResult.stdout, {
+    scope: 'commit',
+    path: relPath,
+    oldPath: relOldPath,
+    worktreeId: target.targetWorktree.id,
+    scopePrefix: target.scopePrefix,
+    rawTruncated: showResult.truncated,
+  });
+
+  return {
+    hash,
+    ...parsed,
   };
 }

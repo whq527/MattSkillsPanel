@@ -654,6 +654,34 @@ export function createMcpAppHostAdapter(options = {}) {
           ...(params?.oldPath !== undefined && params.oldPath !== null ? { oldPath: params.oldPath } : {}),
         },
       ),
+      listGitCommits: (params = {}) => callTool(
+        'panel_git_commits',
+        {
+          instanceId,
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          ...(params?.limit !== undefined && params.limit !== null ? { limit: params.limit } : {}),
+          ...(params?.skip !== undefined && params.skip !== null ? { skip: params.skip } : {}),
+          ...(params?.query !== undefined && params.query !== null ? { query: params.query } : {}),
+        },
+      ),
+      getGitCommitDetail: (params = {}) => callTool(
+        'panel_git_commit',
+        {
+          instanceId,
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          hash: params?.hash,
+        },
+      ),
+      getGitCommitFileDiff: (params = {}) => callTool(
+        'panel_git_commit_diff',
+        {
+          instanceId,
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          hash: params?.hash,
+          path: params?.path,
+          ...(params?.oldPath !== undefined && params.oldPath !== null ? { oldPath: params.oldPath } : {}),
+        },
+      ),
       listRecentWorkspaces: () => callTool('panel_list_recent_workspaces', {}, { allowRecovery: false }),
       removeRecentWorkspace: (root) => callTool('panel_remove_recent_workspace', { root, instanceId }, { allowRecovery: false }),
       saveProjectOrder: (projectOrder) => callTool(
