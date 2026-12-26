@@ -616,25 +616,18 @@ function refreshBackToParent() {
     hideBackToParent();
     return;
   }
-  const container = narrow ? listPanel : listScroll;
+  const container = listScroll;
   const listRect = container?.getBoundingClientRect();
   if (!listRect || listRect.width <= 0 || listRect.height <= 0) {
     hideBackToParent();
     return;
   }
-  const viewport = narrow
-    ? {
-      top: Math.max(0, listRect.top),
-      bottom: Math.min(window.innerHeight, listRect.bottom),
-      left: listRect.left,
-      right: listRect.right,
-    }
-    : {
-      top: listRect.top,
-      bottom: listRect.bottom,
-      left: listRect.left,
-      right: listRect.right,
-    };
+  const viewport = {
+    top: listRect.top,
+    bottom: listRect.bottom,
+    left: listRect.left,
+    right: listRect.right,
+  };
   const target = resolveBackToParentTarget({
     viewport,
     groups: collectExpandedGroupMetrics(),
@@ -723,14 +716,7 @@ async function scrollBackToParent(event) {
   const prefersReducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
   const behavior = resolveScrollBehavior(prefersReducedMotion);
   const groupTop = scrollTargetNode.getBoundingClientRect().top;
-  if (isNarrowCanvas()) {
-    const top = computeBackToParentScrollTop({
-      currentScrollTop: window.scrollY,
-      viewportTop: 0,
-      groupTop,
-    });
-    window.scrollTo({ top, left: 0, behavior });
-  } else if (listScroll) {
+  if (listScroll) {
     const top = computeBackToParentScrollTop({
       currentScrollTop: listScroll.scrollTop,
       viewportTop: listScroll.getBoundingClientRect().top,
@@ -763,16 +749,7 @@ function scrollToLastChild(event) {
   const prefersReducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
   const behavior = resolveScrollBehavior(prefersReducedMotion);
   const lastRect = lastChild.getBoundingClientRect();
-  if (isNarrowCanvas()) {
-    const top = computeJumpToLastChildScrollTop({
-      currentScrollTop: window.scrollY,
-      viewportTop: 0,
-      viewportBottom: window.innerHeight,
-      targetTop: lastRect.top,
-      targetBottom: lastRect.bottom,
-    });
-    window.scrollTo({ top, left: 0, behavior });
-  } else if (listScroll) {
+  if (listScroll) {
     const scrollRect = listScroll.getBoundingClientRect();
     const top = computeJumpToLastChildScrollTop({
       currentScrollTop: listScroll.scrollTop,

@@ -74,3 +74,42 @@ test('client positions the more menu and closes it without disturbing the list',
   );
   assert.doesNotMatch(closeBlock, /renderList\(|objectList\./);
 });
+
+test('narrow task list locks the viewport and scrolls only the ticket list', async () => {
+  const styles = await readPanelFile('styles.css');
+  const narrow = styles.slice(
+    styles.indexOf('@media (max-width: 800px) {'),
+    styles.indexOf('@media (max-width: 520px) {'),
+  );
+  const scope = String.raw`body:has\(#workspace-view:not\(\[hidden\]\) \.columns:not\(\.preview-view\)\)`;
+  assert.match(narrow, new RegExp(`${scope} \\{[^}]*height: 100vh;[^}]*overflow: hidden;`), '窄版面列表视图锁住整页高度');
+  assert.match(narrow, new RegExp(`${scope} \\.shell \\{[^}]*display: flex;[^}]*flex-direction: column;[^}]*height: 100vh;[^}]*min-height: 0;`), '窄版面外壳成为受限高度的纵向弹性布局');
+  assert.match(narrow, new RegExp(`${scope} #workspace-view \\{[^}]*display: flex;[^}]*flex: 1;[^}]*flex-direction: column;[^}]*min-height: 0;`), '任务区占满剩余高度');
+  assert.match(narrow, new RegExp(`${scope} #workspace-view \\.columns \\{[^}]*flex: 1;[^}]*grid-template-rows: minmax\\(0, 1fr\\);[^}]*align-items: stretch;[^}]*min-height: 0;`), '列表面板获得受限行高');
+  assert.match(narrow, new RegExp(`${scope} #workspace-view \\.list-panel \\{[^}]*display: flex;[^}]*flex-direction: column;[^}]*min-height: 0;`), '列表面板内部可收缩');
+  assert.match(narrow, new RegExp(`${scope} \\.list-panel > \\.panel-heading \\{[^}]*flex: none;`), '标题与检索固定不滚动');
+  assert.match(narrow, new RegExp(`${scope} \\.list-panel > \\.card-filter-controls \\{[^}]*flex: none;`), '状态工具栏固定不滚动');
+  assert.match(narrow, new RegExp(`${scope} #workspace-view \\.list-scroll \\{[^}]*flex: 1;[^}]*min-height: 0;[^}]*overflow: auto;`), '票据列表是唯一滚动容器');
+});
+
+test('narrow task scrolling and parent navigation use the list container, not the window', async () => {
+  const client = await readPanelFile('client.js');
+  const backBlock = client.slice(
+    client.indexOf('function refreshBackToParent()'),
+    client.indexOf('async function scrollBackToParent('),
+  );
+  assert.match(backBlock, /const container = listScroll;/, '窄版面浮动按钮也按列表滚动可视区计算');
+  assert.doesNotMatch(backBlock, /container = narrow \? listPanel : listScroll/);
+  const toParent = client.slice(
+    client.indexOf('async function scrollBackToParent('),
+    client.indexOf('function scrollToLastChild('),
+  );
+  assert.match(toParent, /listScroll\.scrollTo\(/, '回到父票滚动列表容器');
+  assert.doesNotMatch(toParent, /window\.scrollTo|isNarrowCanvas\(\)/, '回到父票不再滚动整页');
+  const toLast = client.slice(
+    client.indexOf('function scrollToLastChild('),
+    client.indexOf('let noticeTimer = 0;'),
+  );
+  assert.match(toLast, /listScroll\.scrollTo\(/, '跳到末尾子票滚动列表容器');
+  assert.doesNotMatch(toLast, /window\.scrollTo|isNarrowCanvas\(\)/, '跳到末尾子票不再滚动整页');
+});

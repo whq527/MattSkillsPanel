@@ -2219,6 +2219,44 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
     white-space: nowrap;
     border: 0;
   }
+  /* 窄版面任务列表：受限高度只作用于列表视图，同样只让票据列表滚动；预览仍可整页滚动。 */
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) { height: 100vh; overflow: hidden; }
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) .shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    min-height: 0;
+    padding-bottom: 12px;
+  }
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) .toolbar,
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) #snapshot-stale,
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) .session-boundary,
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) #read-errors { flex: none; }
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) #read-errors { max-height: 22vh; overflow: auto; }
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) #workspace-view {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) #workspace-view .columns {
+    flex: 1;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    min-height: 0;
+  }
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) #workspace-view .list-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) .list-panel > .panel-heading { flex: none; }
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) .list-panel > .card-filter-controls { flex: none; }
+  body:has(#workspace-view:not([hidden]) .columns:not(.preview-view)) #workspace-view .list-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
 }
 
 @media (max-width: 520px) {
