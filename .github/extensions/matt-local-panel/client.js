@@ -110,6 +110,7 @@ const requirementButton = document.getElementById('new-requirement');
 const bugButton = document.getElementById('new-bug');
 const handoffButton = document.getElementById('handoff');
 const fixateButton = document.getElementById('fixate');
+const suggestionReviewButton = document.getElementById('suggestionReview');
 const checkupButton = document.getElementById('checkup');
 const entryChooser = document.getElementById('entry-chooser');
 const closeEntryChooserButton = document.getElementById('close-entry-chooser');
@@ -6823,6 +6824,7 @@ promptTemplateCancelButton.addEventListener('click', closePromptTemplateEditor);
 bugButton.addEventListener('click', () => void copyPrompt('newBugWayfinder', '新增 Bug'));
 handoffButton.addEventListener('click', () => void copyShortcut('handoff'));
 fixateButton.addEventListener('click', () => void copyShortcut('fixate'));
+suggestionReviewButton.addEventListener('click', () => void copyShortcut('suggestionReview'));
 checkupButton.addEventListener('click', () => void copyShortcut('checkup'));
 
 requirementButton.addEventListener('click', () => {

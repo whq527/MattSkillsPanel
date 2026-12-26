@@ -2088,9 +2088,9 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .preview-meta { grid-template-columns: minmax(80px, 105px) minmax(0, 1fr); }
 }
 
-/* 360–440px：第二行 6 枚按钮沿用 480px 的间距与内边距会折成两行（=工具条三行）。
-   这里只压缩第二行的间距、内边距与字号；按钮集合、顺序、图标与行为不动。 */
+/* 360–440px：刷新和新增 Bug 保留图标与无障碍名称，让七个快捷操作同排显示。 */
 @media (max-width: 440px) {
+  .toolbar-shortcuts-row :is(#refresh-workspace, #new-bug) .toolbar-button-label { display: none; }
   .toolbar-shortcuts-row { flex-wrap: nowrap; gap: 4px; }
   .toolbar-shortcuts-row .toolbar-button { gap: 4px; min-width: 0; padding: 5px; font-size: .72rem; }
   .toolbar-shortcuts-row .refresh-icon { font-size: .95rem; }

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildActionPrompt } from '../actions.mjs';
+import { buildActionPrompt, buildShortcutPrompt } from '../actions.mjs';
 import { buildCopyPrompt } from '../prompts.mjs';
 import {
   PROMPT_DEFAULTS_FILENAME,
@@ -100,7 +100,7 @@ test('the template catalog covers each existing prompt entry and shared section'
     'tpl.diagnose', 'tpl.takeover', 'tpl.supplement', 'tpl.fix',
     'tpl.grill', 'tpl.research', 'tpl.prototype', 'tpl.implement', 'tpl.review', 'tpl.route',
     'specSupplement', 'specSplit', 'specExecute', 'mapInspect', 'mapExecute', 'mapToSpec', 'complete',
-    'tpl.handoff1', 'tpl.handoff2', 'fixate', 'checkup',
+    'tpl.handoff1', 'tpl.handoff2', 'fixate', 'suggestionReview', 'checkup',
     'shared.firstPrinciples', 'shared.ponytail', 'shared.investigation', 'shared.sharedTools',
   ]) assert.ok(ids.has(id), `missing prompt template ${id}`);
   assert.ok(templates.find(({ id }) => id === 'shared.firstPrinciples').usedBy.includes('新增需求 · 探索地图'));
@@ -301,6 +301,17 @@ test('every bundled template and shared section previews without unresolved mark
     const text = previewPromptTemplate(template.id, template.text);
     assert.doesNotMatch(text, /\{\{shared:|\{[A-Za-z][A-Za-z0-9]*\}/, template.id);
   }
+});
+
+test('suggestion review edits survive reload and expand shared tools when copied', async (t) => {
+  const directory = await createDirectory(t);
+  const template = listPromptTemplates().find(({ id }) => id === 'suggestionReview');
+  await savePromptTemplate(directory, template.id, template.text + '\n我的盘点规则');
+  const { config } = await loadPromptConfiguration(directory);
+  const { text } = buildShortcutPrompt(template.id, {}, config);
+  assert.match(text, /我的盘点规则$/);
+  assert.match(text, /matt-issue_get/);
+  assert.doesNotMatch(text, /\{\{shared:/);
 });
 
 test('saving persists a validated override and reloading returns it', async (t) => {

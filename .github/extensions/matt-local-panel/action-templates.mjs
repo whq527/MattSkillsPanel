@@ -34,5 +34,6 @@ export const CONTAINER_TEMPLATES = Object.freeze({
 
 export const OTHER_TEMPLATES = Object.freeze({
   fixate: Object.freeze({ template: 'fixate' }),
+  suggestionReview: Object.freeze({ template: 'suggestionReview' }),
   checkup: Object.freeze({ template: 'checkup' }),
 });

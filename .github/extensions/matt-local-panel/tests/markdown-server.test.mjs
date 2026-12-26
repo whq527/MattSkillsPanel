@@ -1210,7 +1210,9 @@ test('two-row toolbar: row one holds the menu toggle, project tabs and right-end
   assert.doesNotMatch(primaryRow, /id="refresh-workspace"/, '刷新已移入第二行');
 
   // 第二行：刷新在首位，其余快捷操作保持既有顺序与文案。
-  const shortcutIds = ['refresh-workspace', 'new-requirement', 'new-bug', 'handoff', 'fixate', 'checkup'];
+  const shortcutIds = ['refresh-workspace', 'new-requirement', 'new-bug', 'handoff', 'fixate', 'suggestionReview', 'checkup'];
+  assert.match(shortcutsRow, /id="suggestionReview"[^>]*aria-label="建议盘点"/);
+  assert.match(client, /suggestionReviewButton\.addEventListener\('click', \(\) => void copyShortcut\('suggestionReview'\)\)/);
   let previous = -1;
   for (const id of shortcutIds) {
     const position = shortcutsRow.indexOf(`id="${id}"`);

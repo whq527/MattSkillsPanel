@@ -381,6 +381,20 @@ test('a prompt whose first line is not a command never becomes an executable car
   }
 });
 
+test('suggestion review copies a read-only workspace discussion or the edited prompt', () => {
+  const review = buildShortcutPrompt('suggestionReview');
+  assert.equal(review.label, '建议盘点');
+  assert.equal(review.command, '/grill-me');
+  assertFullyExpanded(review.text);
+  for (const rule of [/不跟随面板筛选/, /已关闭/, /失败项/, /不得声称全量/, /全部出处/, /只问一次/, /暂缓.*条件满足/, /已转票、已实现、已放弃、已合并/, /每轮.*等待/, /不建票、不写回/, /matt-issue_list/]) {
+    assert.match(review.text, rule);
+  }
+  const custom = '/grill-me\n自定义盘点';
+  assert.equal(buildShortcutPrompt('suggestionReview', {}, {
+    ...defaultPromptConfiguration, overrides: { suggestionReview: custom },
+  }).text, custom);
+});
+
 test('every built-in prompt starts with the command its card shows', () => {
   const statuses = [
     ['needs-triage', ['bug']], ['ready-for-human', []], ['needs-info', []], ['open', ['bug']],
@@ -390,7 +404,7 @@ test('every built-in prompt starts with the command its card shows', () => {
     const result = buildActionPrompt(ticket({ status, labels }));
     assert.equal(result.command, result.text.split('\n', 1)[0].trim(), `${result.actionKind}`);
   }
-  for (const kind of ['handoff1', 'handoff2', 'fixate', 'checkup']) {
+  for (const kind of ['handoff1', 'handoff2', 'fixate', 'suggestionReview', 'checkup']) {
     const result = buildShortcutPrompt(kind, { timestamp: '20260101-000000-000', path: '.scratch/handoff/x.md' });
     // 交接提示词首行带时间戳等参数，卡片上只显示命令本身。
     assert.ok(result.command.startsWith('/') && result.text.startsWith(result.command.split(' ')[0]), kind);
