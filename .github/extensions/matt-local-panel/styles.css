@@ -1610,9 +1610,20 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   overflow-wrap: anywhere;
 }
 .object-group-heading p { margin: 0; color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.group-hit-count {
+  padding: 2px 7px;
+  border: 1px solid var(--hit-line);
+  border-radius: 999px;
+  background: var(--hit-soft);
+  color: var(--ink);
+  font-size: .75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
 .object-group-heading-actions {
   display: flex;
   flex: none;
+  max-width: 100%;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;

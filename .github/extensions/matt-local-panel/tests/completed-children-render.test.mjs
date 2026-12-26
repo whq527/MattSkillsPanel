@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { deriveCardFilterView } from '../card-filter.mjs';
+import { bodyHitHits } from '../card-search-state.mjs';
 
 class FakeElement {
   constructor(tagName) {
@@ -111,9 +113,53 @@ function render(options = {}) {
     },
     (candidate) => collapsed && candidate === group.key,
     (parentId) => expandedSet.has(parentId),
+    options.hitCounts,
   );
   return host.children[0];
 }
+
+test('one collapsed heading sums only its hidden children, counting a shared completed ticket once', () => {
+  const hitCounts = { 'task-2': 1, 'task-10': 2, 'done-task': 2, 'done-research': 4, spec: 8, map: 9, elsewhere: 10 };
+  const check = (collapsed, expanded, expected) => {
+    const section = render({ collapsed, expanded, hitCounts });
+    const heading = collect(section, (node) => node.className === 'object-group-heading')[0];
+    assert.deepEqual(collect(heading, (node) => node.className === 'group-hit-count').map(textOf), expected);
+  };
+  check(true, [], ['3 处命中']);
+  check(true, ['map'], ['5 处命中']);
+  check(false, ['map'], []);
+  check(true, ['map'], ['5 处命中']);
+  check(true, ['spec'], ['9 处命中']);
+  check(true, ['spec', 'map'], ['9 处命中']);
+  check(true, [], ['3 处命中']);
+});
+
+test('collapsed totals follow status and label filters and disappear with inactive or empty results', () => {
+  const snapshot = {
+    parents: [{ id: 'spec', kind: 'spec', featureName: 'deploy', status: 'open', childIds: ['a', 'b', 'c'] }],
+    tickets: [
+      { id: 'a', kind: 'ticket', parentId: 'spec', status: 'open', labels: ['bug'] },
+      { id: 'b', kind: 'ticket', parentId: 'spec', status: 'done', labels: ['bug'] },
+      { id: 'c', kind: 'ticket', parentId: 'spec', status: 'done', labels: ['enhancement'] },
+    ],
+  };
+  const search = { viewText: '部署', hits: { a: 1, b: 2, c: 4 } };
+  const summary = (status, mode = 'search', stale = false) => {
+    const [group] = deriveCardFilterView(snapshot, { status, labels: ['bug'] }).groups;
+    const hitCounts = bodyHitHits(search, { mode, stale });
+    const section = render({ group, collapsed: true, expanded: ['spec'], hitCounts });
+    return collect(section, (node) => node.className === 'group-hit-count').map(textOf);
+  };
+  assert.deepEqual(summary('unfinished'), ['3 处命中']);
+  assert.deepEqual(summary('all'), ['3 处命中']);
+  assert.deepEqual(summary('ended'), ['2 处命中']);
+  assert.deepEqual(summary('all', 'filter'), []);
+  assert.deepEqual(summary('all', 'search', true), []);
+  Object.assign(search, { viewText: '规划', hits: { spec: 2, c: 4 } });
+  assert.deepEqual(summary('all'), []);
+  Object.assign(search, { viewText: '', hits: {} });
+  assert.deepEqual(summary('all'), []);
+});
 
 test('unfinished parent cards carry a 已完成 N switch and only expanded parents append a 已完成 (N) section', () => {
   const section = render({ expanded: ['spec'] });

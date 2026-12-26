@@ -2598,7 +2598,7 @@ function syncPreviewVisibility(view) {
 // 定位完成后与 module-preflight.mjs 一起删除。
 window.__mlpDiag = false;
 
-function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, isCompletedExpanded = () => false) {
+function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, isCompletedExpanded = () => false, hitCounts) {
   for (const [groupIndex, folderGroup] of groups.entries()) {
     const {
       key, featureName, virtual, parents: groupParents, children, childTiers,
@@ -2621,6 +2621,17 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, is
       ? `${totalChildCount} 张归属未确定票据`
       : `${totalChildCount} 张目录内票据`;
     heading.appendChild(makeElement('p', '', countLabel));
+    if (collapsed && hitCounts) {
+      const childIds = new Set(children.map((child) => child.id));
+      for (const section of expandedSections) {
+        for (const child of section.children) childIds.add(child.id);
+      }
+      let hiddenHits = 0;
+      for (const id of childIds) {
+        if (Number.isFinite(hitCounts[id])) hiddenHits += hitCounts[id];
+      }
+      if (hiddenHits > 0) heading.appendChild(makeElement('span', 'group-hit-count', `${hiddenHits} 处命中`));
+    }
     const headingActions = makeElement('div', 'object-group-heading-actions');
     // 「已完成 N」开关放在分组标题行、收起子票按钮左侧，不再占用父票卡片的一整行。
     for (const { parent } of groupParents) {
@@ -2819,6 +2830,8 @@ function renderList() {
   // 搜索模式只在命中的卡片上做标记，不改变可见集合：未命中的卡片与改动前逐像素一致。
   const hitCounts = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
   const createMarkedCard = (item, child = false) => createCard(item, child, hitCounts[item.id] || 0);
+  // 在途或失败时逐卡徽标可保留上次结果，分组不把旧次数当作当前查询的汇总。
+  const settledHits = bodySearch.viewText && !bodySearch.searching && !bodySearch.error ? hitCounts : null;
   renderCardFilterControls(view);
   appendObjectGroups(
     objectList,
@@ -2826,6 +2839,7 @@ function renderList() {
     createMarkedCard,
     (key) => collapsedParents.has(key),
     (parentId) => expandedCompletedParents.has(parentId),
+    settledHits,
   );
 
   if (view.unowned.length) {
