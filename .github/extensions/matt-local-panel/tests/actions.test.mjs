@@ -390,6 +390,9 @@ test('suggestion review copies a read-only workspace discussion or the edited pr
   for (const rule of [/不跟随面板筛选/, /已关闭/, /失败项/, /不得声称全量/, /全部出处/, /只问一次/, /暂缓.*条件满足/, /已转票、已实现、已放弃、已合并/, /每轮.*等待/, /不建票、不写回/, /issue_list/]) {
     assert.match(review.text, rule);
   }
+  assert.match(review.text, /digest.*丢弃.*片段.*从头/s);
+  assert.match(review.text, /复列.*新增.*修改.*删除.*补读/s);
+  assert.match(review.text, /枚举完整性.*读取完整性.*期间变化/);
   assert.match(review.text, /明确确认.*组合.*去向.*写回范围/);
   assert.match(review.text, /issue_get.*核实目标.*未落实.*不得写回/s);
   assert.match(review.text, /所有来源.*状态、日期、依据和去向.*原票状态.*不重开/s);
