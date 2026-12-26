@@ -1025,3 +1025,53 @@ test('HTTP host adapter getGitStatus preserves error.status and error.code and f
     (error) => error.status === 409 && error.code === 'WORKTREE_UNAVAILABLE',
   );
 });
+
+test('HTTP host adapter wires getGitDiff with signal and enables canOpenGitFile / openGitFile', async () => {
+  assert.ok(REQUIRED_TRANSPORT_METHODS.includes('getGitDiff'), '宿主传输契约要求 getGitDiff');
+  const calls = [];
+  const controller = new AbortController();
+  const adapter = createHttpHostAdapter({
+    instanceId: 'http-git-diff-tab',
+    fetch: async (endpoint, init) => {
+      calls.push({ endpoint, body: JSON.parse(init.body), signal: init.signal });
+      if (endpoint === '/api/git/diff') {
+        return new Response(JSON.stringify({ kind: 'diff', content: '@@ -1 +1 @@\n-a\n+b\n', additions: 1, deletions: 1 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (endpoint === '/api/git/open-file') {
+        return new Response(JSON.stringify({ requested: true, relativePath: 'src/a.js' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404, headers: { 'content-type': 'application/json' } });
+    },
+    location: { href: 'http://127.0.0.1:4321/', pathname: '/', search: '' },
+    history: { replaceState() {} },
+    navigator: {},
+    window: {},
+  });
+  const host = createHostSession(adapter);
+  assert.equal(host.canOpenGitFile, true);
+
+  const diff = await host.transport.getGitDiff(
+    { worktreeId: 'wt_0123456789abcdef', scope: 'staged', path: 'src/a.js', oldPath: 'src/old.js' },
+    { signal: controller.signal },
+  );
+  assert.equal(diff.kind, 'diff');
+  assert.equal(calls[0].endpoint, '/api/git/diff');
+  assert.deepEqual(calls[0].body, {
+    worktreeId: 'wt_0123456789abcdef',
+    scope: 'staged',
+    path: 'src/a.js',
+    oldPath: 'src/old.js',
+  });
+  assert.equal(calls[0].signal, controller.signal);
+
+  const opened = await host.openGitFile({ worktreeId: 'wt_0123456789abcdef', path: 'src/a.js' });
+  assert.equal(opened.requested, true);
+  assert.equal(calls[1].endpoint, '/api/git/open-file');
+  assert.deepEqual(calls[1].body, { worktreeId: 'wt_0123456789abcdef', path: 'src/a.js' });
+});

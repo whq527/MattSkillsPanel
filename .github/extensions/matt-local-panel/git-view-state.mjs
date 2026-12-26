@@ -28,6 +28,21 @@ export const GIT_STATUS_CODE_LABELS = Object.freeze({
   '?': '未跟踪',
 });
 
+export const GIT_SPLIT_DEFAULTS = Object.freeze({
+  u: 320,
+  uCompact: 280,
+  h: 38,
+  hf: 260,
+  hfCompact: 200,
+});
+
+export const GIT_DIFF_SCOPE_LABELS = Object.freeze({
+  staged: '已暂存变更 · 暂存区 vs HEAD',
+  unstaged: '未暂存变更 · 工作区 vs 暂存区',
+  untracked: '未跟踪文件（只读预览）',
+  conflict: '合并冲突 · 工作区文本（含冲突标记）',
+});
+
 export function createGitViewState() {
   return {
     root: null,
@@ -38,6 +53,10 @@ export function createGitViewState() {
     subtab: 'uncommitted',
     filter: '',
     selectedEntry: null, // { group, path } | null
+    diffStatus: 'idle', // idle | loading | ready | error
+    diffData: null,
+    diffError: null,
+    diffTargetKey: null,
     historyQuery: '',
     historySelectedHash: null,
     historySelectedFile: null,
@@ -66,6 +85,10 @@ export function resetGitViewState(state) {
   state.subtab = 'uncommitted';
   state.filter = '';
   state.selectedEntry = null;
+  state.diffStatus = 'idle';
+  state.diffData = null;
+  state.diffError = null;
+  state.diffTargetKey = null;
   state.historyQuery = '';
   state.historySelectedHash = null;
   state.historySelectedFile = null;
@@ -175,4 +198,168 @@ export function summarizeGitStatus(data) {
     return { kind: 'clean', conflictCount: 0, totalCount: 0, shownCount: 0, entriesTruncated: false };
   }
   return { kind: 'dirty', conflictCount, totalCount, shownCount, entriesTruncated };
+}
+
+export function getDefaultGitSplit(id, containerWidth = 1100) {
+  const isCompactWide = containerWidth > 800 && containerWidth <= 960;
+  if (id === 'u') return isCompactWide ? GIT_SPLIT_DEFAULTS.uCompact : GIT_SPLIT_DEFAULTS.u;
+  if (id === 'hf') return isCompactWide ? GIT_SPLIT_DEFAULTS.hfCompact : GIT_SPLIT_DEFAULTS.hf;
+  return GIT_SPLIT_DEFAULTS.h;
+}
+
+export function clampGitSplit(id, value, containerRect) {
+  const width = Math.max(1, Number(containerRect?.width) || 0);
+  const height = Math.max(1, Number(containerRect?.height) || 0);
+  const numeric = Number(value);
+  const safeVal = Number.isFinite(numeric) ? numeric : getDefaultGitSplit(id, width);
+
+  if (id === 'u') {
+    const maxPx = Math.max(200, Math.min(width - 280, width * 0.65));
+    return Math.round(Math.max(200, Math.min(maxPx, safeVal)));
+  }
+  if (id === 'hf') {
+    const maxPx = Math.max(160, Math.min(width - 280, width * 0.55));
+    return Math.round(Math.max(160, Math.min(maxPx, safeVal)));
+  }
+  const minPct = Math.max(18, (110 / height) * 100);
+  const maxPct = Math.max(minPct, Math.min(72, 100 - (140 / height) * 100));
+  return Math.round(Math.max(minPct, Math.min(maxPct, safeVal)) * 10) / 10;
+}
+
+const DIFF_PREAMBLE_RE = /^(?:diff --git |index |--- |\+\+\+ |old mode |new mode |new file mode |deleted file mode |rename from |rename to |copy from |copy to |similarity index |dissimilarity index |Binary files |GIT binary patch)/;
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+export function parseUnifiedDiff(text) {
+  const normalized = String(text ?? '').replace(/\r\n/g, '\n');
+  if (!normalized) return { rows: [], additions: 0, deletions: 0 };
+
+  const lines = normalized.split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  const rows = [];
+  let oldLine = 0;
+  let newLine = 0;
+  let additions = 0;
+  let deletions = 0;
+  let inHunk = false;
+
+  for (const line of lines) {
+    const hunkMatch = HUNK_HEADER_RE.exec(line);
+    if (hunkMatch) {
+      oldLine = Number(hunkMatch[1]);
+      newLine = Number(hunkMatch[2]);
+      inHunk = true;
+      rows.push({ type: 'hunk', oldLine: null, newLine: null, prefix: '', text: line });
+      continue;
+    }
+    if (!inHunk) {
+      if (DIFF_PREAMBLE_RE.test(line)) continue;
+      continue;
+    }
+    const ch = line.charAt(0);
+    if (ch === '+') {
+      rows.push({ type: 'add', oldLine: null, newLine, prefix: '+', text: line.slice(1) });
+      newLine += 1;
+      additions += 1;
+    } else if (ch === '-') {
+      rows.push({ type: 'del', oldLine, newLine: null, prefix: '-', text: line.slice(1) });
+      oldLine += 1;
+      deletions += 1;
+    } else if (ch === '\\') {
+      rows.push({ type: 'meta', oldLine: null, newLine: null, prefix: '', text: line });
+    } else if (line.startsWith('diff --git ')) {
+      inHunk = false;
+    } else {
+      rows.push({
+        type: 'ctx',
+        oldLine,
+        newLine,
+        prefix: ' ',
+        text: ch === ' ' ? line.slice(1) : line,
+      });
+      oldLine += 1;
+      newLine += 1;
+    }
+  }
+
+  return { rows, additions, deletions };
+}
+
+export function parsePlainTextLines(text) {
+  const normalized = String(text ?? '').replace(/\r\n/g, '\n');
+  if (!normalized) return [];
+  const lines = normalized.split('\n');
+  if (lines.length > 1 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines.map((line, index) => ({
+    type: 'plain',
+    oldLine: null,
+    newLine: index + 1,
+    prefix: '',
+    text: line,
+  }));
+}
+
+export function parseConflictTextLines(text) {
+  const normalized = String(text ?? '').replace(/\r\n/g, '\n');
+  if (!normalized) return [];
+  const lines = normalized.split('\n');
+  if (lines.length > 1 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  let section = '';
+  return lines.map((line, index) => {
+    const lineNo = index + 1;
+    if (/^<{7}(?:\s|$)/.test(line)) {
+      section = 'ours';
+      return { type: 'conflict-marker', oldLine: null, newLine: lineNo, prefix: '◀', text: line };
+    }
+    if (/^\|{7}(?:\s|$)/.test(line)) {
+      section = 'base';
+      return { type: 'conflict-marker', oldLine: null, newLine: lineNo, prefix: '‖', text: line };
+    }
+    if (/^={7}$/.test(line)) {
+      section = 'theirs';
+      return { type: 'conflict-marker', oldLine: null, newLine: lineNo, prefix: '‖', text: line };
+    }
+    if (/^>{7}(?:\s|$)/.test(line)) {
+      section = '';
+      return { type: 'conflict-marker', oldLine: null, newLine: lineNo, prefix: '▶', text: line };
+    }
+    if (section === 'ours') {
+      return { type: 'conflict-ours', oldLine: null, newLine: lineNo, prefix: '1', text: line };
+    }
+    if (section === 'base') {
+      return { type: 'conflict-ours', oldLine: null, newLine: lineNo, prefix: '0', text: line };
+    }
+    if (section === 'theirs') {
+      return { type: 'conflict-theirs', oldLine: null, newLine: lineNo, prefix: '2', text: line };
+    }
+    return { type: 'plain', oldLine: null, newLine: lineNo, prefix: '', text: line };
+  });
+}
+
+export function getOppositeUncommittedScope(entry) {
+  if (!entry || !entry.hasBothSides) return null;
+  if (entry.group === 'staged') return 'unstaged';
+  if (entry.group === 'unstaged') return 'staged';
+  return null;
+}
+
+export function canOpenUncommittedEntry(entry, hostCanOpenGitFile, { workingTreeDeleted = false } = {}) {
+  if (!entry) return { enabled: false, reason: '未选择文件。' };
+  if (entry.code === 'D' || workingTreeDeleted) {
+    return { enabled: false, reason: '已删除文件在磁盘上不存在，无法打开原文件。' };
+  }
+  if (entry.isSubmodule) {
+    return { enabled: false, reason: '子模块不支持作为单个文件打开，请改用「复制相对路径」。' };
+  }
+  if (!hostCanOpenGitFile) {
+    return { enabled: false, reason: '当前宿主不支持直接打开工作树文件，请改用「复制相对路径」。' };
+  }
+  return { enabled: true, reason: '' };
 }

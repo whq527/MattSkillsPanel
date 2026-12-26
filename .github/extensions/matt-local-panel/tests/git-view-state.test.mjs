@@ -3,16 +3,24 @@ import test from 'node:test';
 import { PRIMARY_VIEWS } from '../docs-view-state.mjs';
 import {
   GIT_REPO_STATES,
+  GIT_SPLIT_DEFAULTS,
   GIT_STATUS_CODE_LABELS,
   GIT_SUBTABS,
   GIT_UNCOMMITTED_GROUPS,
   beginGitRequest,
+  canOpenUncommittedEntry,
+  clampGitSplit,
   createGitViewState,
   filterUncommittedGroups,
   formatGitBranchLabel,
+  getDefaultGitSplit,
   getGitBranchCopyText,
+  getOppositeUncommittedScope,
   isGitRequestCurrent,
   markGitViewStale,
+  parseConflictTextLines,
+  parsePlainTextLines,
+  parseUnifiedDiff,
   reconcileSelectedEntry,
   resetGitViewState,
   shouldLoadGitOnEnter,
@@ -160,4 +168,103 @@ test('splitGitPath, branch labels/copy text, and status summary handle normal, d
   assert.equal(dirtySummary.kind, 'dirty');
   assert.equal(dirtySummary.conflictCount, 2);
   assert.equal(dirtySummary.entriesTruncated, true);
+});
+
+test('parseUnifiedDiff tracks dual old/new line numbers, prefixes, hunks, meta lines, and skips diff headers', () => {
+  const raw = [
+    'diff --git a/src/app.js b/src/app.js',
+    'index 1111111..2222222 100644',
+    '--- a/src/app.js',
+    '+++ b/src/app.js',
+    '@@ -10,4 +10,5 @@ function demo() {',
+    ' const a = 1;',
+    '-const b = 2;',
+    '+const b = 3;',
+    '+const c = 4;',
+    ' return a + b;',
+    '\\ No newline at end of file',
+  ].join('\n');
+
+  const parsed = parseUnifiedDiff(raw);
+  assert.equal(parsed.additions, 2);
+  assert.equal(parsed.deletions, 1);
+  assert.deepEqual(parsed.rows, [
+    { type: 'hunk', oldLine: null, newLine: null, prefix: '', text: '@@ -10,4 +10,5 @@ function demo() {' },
+    { type: 'ctx', oldLine: 10, newLine: 10, prefix: ' ', text: 'const a = 1;' },
+    { type: 'del', oldLine: 11, newLine: null, prefix: '-', text: 'const b = 2;' },
+    { type: 'add', oldLine: null, newLine: 11, prefix: '+', text: 'const b = 3;' },
+    { type: 'add', oldLine: null, newLine: 12, prefix: '+', text: 'const c = 4;' },
+    { type: 'ctx', oldLine: 12, newLine: 13, prefix: ' ', text: 'return a + b;' },
+    { type: 'meta', oldLine: null, newLine: null, prefix: '', text: '\\ No newline at end of file' },
+  ]);
+});
+
+test('parsePlainTextLines and parseConflictTextLines assign new line numbers and highlight conflict markers, ours, and theirs', () => {
+  const plain = parsePlainTextLines('first\nsecond');
+  assert.deepEqual(plain, [
+    { type: 'plain', oldLine: null, newLine: 1, prefix: '', text: 'first' },
+    { type: 'plain', oldLine: null, newLine: 2, prefix: '', text: 'second' },
+  ]);
+
+  const conflictText = [
+    'before',
+    '<<<<<<< HEAD',
+    'ours line',
+    '=======',
+    'theirs line',
+    '>>>>>>> feature',
+    'after',
+  ].join('\n');
+  const rows = parseConflictTextLines(conflictText);
+  assert.deepEqual(
+    rows.map((r) => [r.type, r.newLine, r.prefix, r.text]),
+    [
+      ['plain', 1, '', 'before'],
+      ['conflict-marker', 2, '◀', '<<<<<<< HEAD'],
+      ['conflict-ours', 3, '1', 'ours line'],
+      ['conflict-marker', 4, '‖', '======='],
+      ['conflict-theirs', 5, '2', 'theirs line'],
+      ['conflict-marker', 6, '▶', '>>>>>>> feature'],
+      ['plain', 7, '', 'after'],
+    ],
+  );
+});
+
+test('clampGitSplit and getDefaultGitSplit enforce Prototype D ranges for uncommitted and history splitters', () => {
+  assert.equal(GIT_SPLIT_DEFAULTS.u, 320);
+  assert.equal(getDefaultGitSplit('u', 1100), 320);
+  assert.equal(getDefaultGitSplit('u', 900), 280);
+  assert.equal(getDefaultGitSplit('hf', 1100), 260);
+  assert.equal(getDefaultGitSplit('hf', 900), 200);
+  assert.equal(getDefaultGitSplit('h', 1100), 38);
+
+  // Wide container 1100px: uncommitted splitter range [200, min(1100 - 280, 1100 * 0.65)] = [200, 715]
+  assert.equal(clampGitSplit('u', 100, { width: 1100, height: 600 }), 200);
+  assert.equal(clampGitSplit('u', 400, { width: 1100, height: 600 }), 400);
+  assert.equal(clampGitSplit('u', 900, { width: 1100, height: 600 }), 715);
+
+  // Tight container 700px: min(700 - 280 = 420, 700 * 0.65 = 455) = 420
+  assert.equal(clampGitSplit('u', 500, { width: 700, height: 600 }), 420);
+
+  // History files splitter hf at 1100px: [160, min(820, 605)] = [160, 605]
+  assert.equal(clampGitSplit('hf', 80, { width: 1100, height: 600 }), 160);
+  assert.equal(clampGitSplit('hf', 800, { width: 1100, height: 600 }), 605);
+
+  // History vertical splitter h at height 600px: [max(18, 18.33%), min(72, 76.67%)] = [18.3, 72]
+  assert.equal(clampGitSplit('h', 5, { width: 1100, height: 600 }), 18.3);
+  assert.equal(clampGitSplit('h', 90, { width: 1100, height: 600 }), 72);
+});
+
+test('getOppositeUncommittedScope and canOpenUncommittedEntry enforce MM toggle and host/deleted boundaries', () => {
+  assert.equal(getOppositeUncommittedScope({ group: 'staged', hasBothSides: true }), 'unstaged');
+  assert.equal(getOppositeUncommittedScope({ group: 'unstaged', hasBothSides: true }), 'staged');
+  assert.equal(getOppositeUncommittedScope({ group: 'staged', hasBothSides: false }), null);
+  assert.equal(getOppositeUncommittedScope({ group: 'conflict', hasBothSides: false }), null);
+
+  assert.equal(canOpenUncommittedEntry({ group: 'unstaged', code: 'M', isSubmodule: false }, true).enabled, true);
+  assert.equal(canOpenUncommittedEntry({ group: 'staged', code: 'D', isSubmodule: false }, true).enabled, false);
+  assert.equal(canOpenUncommittedEntry({ group: 'unstaged', code: 'M', isSubmodule: true }, true).enabled, false);
+  const mcpDisabled = canOpenUncommittedEntry({ group: 'unstaged', code: 'M', isSubmodule: false }, false);
+  assert.equal(mcpDisabled.enabled, false);
+  assert.match(mcpDisabled.reason, /复制/);
 });

@@ -175,9 +175,11 @@ test('single-file HTML build produces CSP-safe artifact under 10 MiB without ext
     'panel_get_ui_preferences',
     'panel_save_ui_preferences',
     'panel_git_status',
+    'panel_git_diff',
   ]) {
     assert.ok(built.html.includes(toolName), `单文件构建产物应包含 ${toolName}`);
   }
+  assert.doesNotMatch(built.html, /panel_git_open_file/, '单文件构建产物不得包含任意源码打开 MCP 工具');
   assert.doesNotMatch(built.html, /尚未接入该接口/);
   assert.ok(built.html.includes(TOGGLE_AUX_PANE_METHOD), '单文件构建产物应包含侧边栏文件预览请求方法');
   assert.ok(built.html.includes('--color-background-primary'), '单文件构建产物应映射宿主主题样式变量');
@@ -1401,4 +1403,31 @@ test('MCP App adapter resets project order via app-only panel_reset_project_orde
     () => host.transport.resetProjectOrder(),
     /保存项目标签顺序失败/,
   );
+});
+
+test('MCP App adapter disables canOpenGitFile and routes getGitDiff to app-only panel_git_diff', async (t) => {
+  const ws = await createSampleWorkspace(t, 'git-diff-mcp-adapter');
+  const dataDir = await createTempDir(t, 'matt-git-diff-adapter-data-');
+  const session = createMcpSession({ root: ws, dataDirectory: dataDir, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  const client = createMockMcpAppClient(session);
+  const adapter = createMcpAppHostAdapter({ app: client.app });
+  t.after(() => adapter.dispose());
+  const host = createHostSession(adapter);
+
+  assert.equal(host.canOpenGitFile, false, 'MCP Apps 宿主首版固定禁用 canOpenGitFile');
+  await assert.rejects(() => host.openGitFile({ path: 'README.md' }), /不支持直接打开工作树文件/);
+
+  await host.transport.getSession();
+  await assert.rejects(
+    () => host.transport.getGitDiff({ scope: 'unstaged', path: 'README.md' }),
+    /Git|仓库/,
+  );
+  const diffCall = [...client.callLog].reverse().find((entry) => entry.name === 'panel_git_diff');
+  assert.ok(diffCall, 'MCP App 适配器应调用 panel_git_diff');
+  assert.deepEqual(diffCall.arguments, {
+    instanceId: adapter.instanceId,
+    scope: 'unstaged',
+    path: 'README.md',
+  });
 });

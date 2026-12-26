@@ -196,6 +196,16 @@ export function createHttpHostAdapter(options = {}) {
         params?.worktreeId !== undefined ? { worktreeId: params.worktreeId } : {},
         requestOptions,
       ),
+      getGitDiff: (params = {}, requestOptions = {}) => postJson(
+        '/api/git/diff',
+        {
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          scope: params?.scope,
+          path: params?.path,
+          ...(params?.oldPath !== undefined && params.oldPath !== null ? { oldPath: params.oldPath } : {}),
+        },
+        requestOptions,
+      ),
       listRecentWorkspaces: () => getJson('/api/recent-workspaces'),
       removeRecentWorkspace: (root) => postJson('/api/recent-workspaces/remove', { root }),
       saveProjectOrder: (projectOrder) => postJson(
@@ -231,6 +241,10 @@ export function createHttpHostAdapter(options = {}) {
     files: Object.freeze({
       openMarkdown: (item) => postJson('/api/open-file', { id: item.id }),
       openDoc: (doc) => postJson('/api/docs/open', { path: doc.path }),
+      openGitFile: (params = {}) => postJson('/api/git/open-file', {
+        ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+        path: params?.path,
+      }),
       // 独立浏览器专属：在点击手势内同步开空白标签页（避免弹窗拦截），拿到独立源的链接后再跳转；
       // 失败时关闭空白页并抛错。opener 置空，页面无法反向操作面板窗口。
       openDocInBrowser: async (doc) => {
