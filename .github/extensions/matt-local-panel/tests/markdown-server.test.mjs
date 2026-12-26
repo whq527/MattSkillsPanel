@@ -1101,6 +1101,7 @@ test('serves the action modules the panel imports, and only same-origin', async 
     ['/scrollbar-metrics.mjs', /export function resolveScrollbarRail/],
     // 刻度浮层读的是这一份共享宽度：漏挂它整份 client.js 不执行，刻度也不会出现。
     ['/tick-rail-state.mjs', /export const tickRailWidth/],
+    ['/filter-menu-position.mjs', /export function placeCardFilterMenu/],
   ]) {
     const response = await fetch(new URL(pathname, panel.url));
     assert.equal(response.status, 200, pathname);

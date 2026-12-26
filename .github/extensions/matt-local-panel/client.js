@@ -40,6 +40,7 @@ import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOr
 import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import { noticeDismissPolicy, noticeKindFor } from './notice-state.mjs';
+import { placeCardFilterMenu } from './filter-menu-position.mjs';
 import {
   FONT_SIZE_SPECS,
   MANUAL_CLIPBOARD_COPY_REQUIRED,
@@ -141,7 +142,7 @@ const workspaceView = document.getElementById('workspace-view');
 const sessionBoundary = document.getElementById('session-boundary');
 const snapshotStale = document.getElementById('snapshot-stale');
 const objectList = document.getElementById('object-list');
-// 宽版面把药丸与卡片收进同一个滚动容器；窄版面它不滚动，整页滚动照旧。
+// 宽版面只有票据列表在 .list-scroll 内滚动；窄版面它不滚动，整页滚动照旧。
 const listScroll = document.querySelector('#workspace-view .list-scroll');
 // 刻度浮层挂在这两层上（滚动容器的上级），因此不会被滚走。
 const listPanel = listScroll?.closest('.list-panel') ?? listScroll;
@@ -220,6 +221,7 @@ const DEFAULT_CARD_SORT = cardSortOf();
 let cardSort = cardSortOf();
 // 状态胶囊常驻；其余筛选（Type / Label）与排序默认折叠，排序在展开区中再独立折叠一层。
 let cardFilterSections = { extra: false, sort: false };
+let cardFilterExtraMenu = null;
 // 检索词与模式随刷新保留，寿命与折叠状态一致；重新打开面板、手动确认目录、切换工作区时清空回到筛选。
 let cardSearch = { text: '', mode: 'filter' };
 // 正文检索的命中与在途请求序号；命中标记由 bodyHitHits 决定是否展示。
@@ -831,6 +833,7 @@ function toggleToolbarMoreMenu() {
   toolbarMoreOpen = true;
   toolbarMore.classList.add('is-open');
   toolbarMoreToggle.setAttribute('aria-expanded', 'true');
+  closeCardFilterMoreMenu(false);
   closeDirectoryMenu(false);
   closeEntryChooser(false);
 }
@@ -2301,6 +2304,38 @@ function isNonDefaultCardSort(sort) {
     || sort.child.direction !== DEFAULT_CARD_SORT.child.direction;
 }
 
+function activeCardFilterExtraCount() {
+  return cardFilters.types.length + cardFilters.labels.length + (isNonDefaultCardSort(cardSort) ? 1 : 0);
+}
+
+// 关闭「更多」浮层只更新工具栏本身：外部 pointerdown 时若整表重画，被点的卡片会在 click 前丢失。
+function closeCardFilterMoreMenu(restoreFocus = false) {
+  if (!cardFilterSections.extra) return;
+  cardFilterSections.extra = false;
+  if (cardFilterExtraMenu) cardFilterExtraMenu.hidden = true;
+  const toggle = cardFilterControls.querySelector('button[data-filter-section-toggle="extra"]');
+  if (!toggle) return;
+  const activeExtraCount = activeCardFilterExtraCount();
+  toggle.textContent = `${activeExtraCount > 0 ? `更多 (${activeExtraCount})` : '更多'} ▾`;
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.classList.toggle('is-active', activeExtraCount > 0);
+  if (restoreFocus) toggle.focus({ preventScroll: true });
+}
+
+function positionCardFilterMoreMenu() {
+  const menu = cardFilterExtraMenu;
+  if (!menu || menu.hidden || !cardFilterControls.getClientRects().length) return;
+  const rect = cardFilterControls.getBoundingClientRect();
+  const placed = placeCardFilterMenu({
+    anchor: { left: rect.left + 10, bottom: rect.bottom, width: rect.width - 20 },
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+  });
+  menu.style.left = `${placed.left}px`;
+  menu.style.top = `${placed.top}px`;
+  menu.style.width = `${placed.width}px`;
+  menu.style.maxHeight = `${placed.maxHeight}px`;
+}
+
 function makeFilterSectionToggle(section, controlsId, label, expanded, active = false) {
   const button = makeElement(
     'button',
@@ -2374,7 +2409,7 @@ function renderCardFilterControls(view) {
     ], (value) => value === cardFilters.status, focus);
 
   const sortCustomized = isNonDefaultCardSort(cardSort);
-  const activeExtraCount = cardFilters.types.length + cardFilters.labels.length + (sortCustomized ? 1 : 0);
+  const activeExtraCount = activeCardFilterExtraCount();
   const extraLabel = cardFilterSections.extra
     ? '收起'
     : (activeExtraCount > 0 ? `更多 (${activeExtraCount})` : '更多');
@@ -2384,7 +2419,10 @@ function renderCardFilterControls(view) {
 
   const extraSection = makeElement('div', 'card-filter-extra');
   extraSection.id = 'card-filter-extra';
+  extraSection.setAttribute('role', 'group');
+  extraSection.setAttribute('aria-label', '更多筛选');
   extraSection.hidden = !cardFilterSections.extra;
+  cardFilterExtraMenu = extraSection;
   appendMultiChipGroup(extraSection, 'types', 'Type', view.typeOptions, cardFilters.types, focus, typeChipOption);
   appendMultiChipGroup(extraSection, 'labels', 'Label',
     view.labelOptions.map((label) => ({ value: label, label })), cardFilters.labels, focus);
@@ -2633,6 +2671,7 @@ function renderList() {
   const pageScrollTop = window.scrollY;
   objectList.replaceChildren();
   if (!snapshot) {
+    cardFilterExtraMenu = null;
     cardFilterControls.replaceChildren();
     syncSearchResetButton();
     updateBodySearchStatus();
@@ -2684,6 +2723,8 @@ function renderList() {
   renderBodySearchResult(view);
   setListScrollTop(scrollTop);
   window.scrollTo(0, pageScrollTop);
+  // 等票据重新占满列表后再量工具栏：窄版面滚动条出现会改变换行与工具栏底边。
+  if (cardFilterSections.extra) positionCardFilterMoreMenu();
   // 列表重排、筛选或药丸变化后，刻度按新的卡片位置重算。
   refreshTickRails();
   refreshBackToParent();
@@ -6922,7 +6963,11 @@ toolbarMoreToggle.addEventListener('click', toggleToolbarMoreMenu);
 toolbarMoreMenu.addEventListener('click', (event) => {
   if (event.target.closest?.('.toolbar-button')) closeToolbarMoreMenu(false);
 });
-window.addEventListener('resize', () => closeToolbarMoreMenu(false));
+window.addEventListener('resize', () => {
+  closeToolbarMoreMenu(false);
+  positionCardFilterMoreMenu();
+});
+window.addEventListener('scroll', positionCardFilterMoreMenu, { passive: true });
 if (typeof window.ResizeObserver === 'function') {
   const toolbarResizeObserver = new window.ResizeObserver(() => {
     if (toolbarMoreOpen && toolbarMoreToggle.getClientRects().length === 0) closeToolbarMoreMenu(false);
@@ -6935,6 +6980,7 @@ requirementButton.addEventListener('click', () => {
     closeEntryChooser(true);
     return;
   }
+  closeCardFilterMoreMenu(false);
   closeToolbarMoreMenu(false);
   closeDirectoryMenu(false);
   entryChooser.hidden = false;
@@ -6988,6 +7034,7 @@ document.addEventListener('pointerdown', (event) => {
     renderGitView();
   }
   if (toolbarMoreOpen && !toolbarMore.contains(target)) closeToolbarMoreMenu(false);
+  if (cardFilterSections.extra && !cardFilterControls.contains(target)) closeCardFilterMoreMenu(false);
 });
 
 document.addEventListener('keydown', (event) => {
@@ -7021,6 +7068,9 @@ document.addEventListener('keydown', (event) => {
       gitState.worktreeMenuOpen = false;
       renderGitView();
       gitView.querySelector('[data-git-action="wt-toggle"]')?.focus();
+    } else if (cardFilterSections.extra) {
+      event.preventDefault();
+      closeCardFilterMoreMenu(true);
     } else if (toolbarMoreOpen) {
       event.preventDefault();
       closeToolbarMoreMenu(true);
@@ -7211,6 +7261,7 @@ function resetWorkspaceSelectionState() {
   cardFilters = { status: 'unfinished', types: [], labels: [] };
   cardSort = cardSortOf();
   cardFilterSections = { extra: false, sort: false };
+  cardFilterExtraMenu = null;
   cardSearch = { text: '', mode: 'filter' };
   bodySearchDebounce.cancel();
   bodySearch = createBodySearchState();

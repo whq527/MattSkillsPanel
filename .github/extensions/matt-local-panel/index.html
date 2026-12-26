@@ -318,8 +318,10 @@
       <div class="columns">
         <section class="list-panel" aria-labelledby="list-heading">
           <div class="panel-heading">
-            <h2 id="list-heading">本地对象</h2>
-            <p id="list-summary"></p>
+            <div class="list-heading-row">
+              <h2 id="list-heading">本地对象</h2>
+              <p id="list-summary"></p>
+            </div>
             <form id="card-search" class="card-search" role="search" aria-label="检索卡片">
               <div id="card-search-modes" class="card-search-modes" role="group" aria-label="检索模式">
                 <button type="button" class="card-search-mode" data-search-mode="filter" aria-pressed="true">筛选</button>
@@ -336,8 +338,8 @@
                 hidden>切换到全部</button>
             </div>
           </div>
+          <div id="card-filter-controls" class="card-filter-controls" role="group" aria-label="卡片筛选"></div>
           <div class="list-scroll" tabindex="-1">
-            <div id="card-filter-controls" class="card-filter-controls" role="group" aria-label="卡片筛选"></div>
             <div id="object-list" class="object-list" tabindex="-1"></div>
           </div>
           <div id="child-nav-controls" class="child-nav-controls" hidden>

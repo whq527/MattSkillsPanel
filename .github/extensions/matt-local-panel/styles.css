@@ -1089,22 +1089,32 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 }
 .list-panel, .preview-panel { position: relative; overflow: hidden; }
 .panel-heading {
-  padding: 9px 12px 8px;
+  padding: 7px 12px 7px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-muted);
 }
 .panel-heading p { margin: 4px 0 0; color: var(--muted); font-size: .78rem; }
-/* 药丸与卡片共用一个滚动容器：面板里只有这一个「框」，滚动条也只该有一条。 */
+.list-heading-row { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; }
+.panel-heading .list-heading-row p { margin: 0; }
+.list-heading-row #list-summary { margin-left: auto; text-align: right; }
+/* 宽版面只有票据列表滚动；标题、检索与状态工具栏固定在滚动容器之外。 */
 .list-scroll { min-width: 0; }
 .list-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-/* 检索入口放在「本地对象」标题与计数行之下、筛选药丸之上；尺寸比工具栏按钮再小一档。 */
-.card-filter-controls { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; padding: 5px 10px 0; }
+/* 检索入口与状态工具栏固定在列表滚动容器之外；尺寸比工具栏按钮再小一档。 */
+.card-filter-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 10px 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-muted);
+}
 .card-search {
   display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  margin-top: 6px;
+  margin-top: 5px;
   padding: 1px 2px 1px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -1214,8 +1224,16 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 }
 .card-filter-extra[hidden], .card-sort-controls[hidden] { display: none; }
 .card-filter-extra {
-  padding-top: 4px;
-  border-top: 1px dashed var(--line);
+  position: fixed;
+  z-index: 11;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: calc(100vh - 16px);
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
 }
 .card-sort-toggle-row { margin-top: 2px; }
 .card-sort-summary {
@@ -2071,12 +2089,11 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .list-panel > .panel-heading {
     flex: none;
     z-index: 1;
-    padding: 9px 12px 6px;
+    padding: 7px 12px;
     border-bottom: 1px solid var(--line);
     background: var(--surface-muted);
-
-
   }
+  .list-panel > .card-filter-controls { flex: none; }
   .list-scroll {
     flex: 1;
     min-height: 0;
