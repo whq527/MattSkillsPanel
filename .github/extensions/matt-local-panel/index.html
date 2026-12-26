@@ -86,8 +86,20 @@
           <span class="toolbar-icon refresh-icon" aria-hidden="true">↻</span>
           <span class="toolbar-button-label">刷新</span>
         </button>
+        <nav id="primary-tabs" class="primary-tabs" role="tablist" aria-label="一级视图" hidden>
+          <button type="button" id="tab-tasks" class="primary-tab" role="tab" data-primary-view="tasks"
+            aria-selected="true" aria-controls="workspace-view">任务</button>
+          <button type="button" id="tab-docs" class="primary-tab" role="tab" data-primary-view="docs"
+            aria-selected="false" aria-controls="docs-view" tabindex="-1">文档</button>
+          <button type="button" id="tab-git" class="primary-tab" role="tab" data-primary-view="git"
+            aria-selected="false" aria-controls="git-view" tabindex="-1">Git</button>
+        </nav>
         <button type="button" id="new-requirement" class="toolbar-button requirement-button"
+          aria-label="新增需求" title="新增需求：选择探索地图或实施地图提示词"
           aria-haspopup="dialog" aria-expanded="false" aria-controls="entry-chooser">
+          <svg class="toolbar-button-icon requirement-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+            <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.6"/>
+          </svg>
           <span class="toolbar-button-label">新增需求</span><span aria-hidden="true">▾</span>
         </button>
         <button type="button" id="new-bug" class="toolbar-button bug-button" aria-label="新增 Bug" title="新增 Bug">
@@ -101,26 +113,40 @@
           </svg>
           <span class="toolbar-button-label">新增 Bug</span>
         </button>
-        <button type="button" id="handoff" class="toolbar-button"
-          aria-label="交接"
-          title="交接：读取 .scratch/handoff 中最新的交接文档，复制读取提示词">
-          <span class="toolbar-button-label">交接</span>
-        </button>
-        <button type="button" id="fixate" class="toolbar-button"
-          aria-label="沉淀"
-          title="沉淀：复制「思维对齐 · 成果沉淀」提示词">
-          <span class="toolbar-button-label">沉淀</span>
-        </button>
-        <button type="button" id="suggestionReview" class="toolbar-button"
-          aria-label="建议盘点"
-          title="建议盘点：复制全工作区只读盘点提示词，按主题讨论后续建议">
-          <span class="toolbar-button-label">建议盘点</span>
-        </button>
-        <button type="button" id="checkup" class="toolbar-button"
-          aria-label="体检"
-          title="体检：列出游离的开放票，先给建议清单，点头后才归位">
-          <span class="toolbar-button-label">体检</span>
-        </button>
+        <div id="toolbar-more" class="toolbar-more">
+          <button type="button" id="toolbar-more-toggle" class="toolbar-button toolbar-more-toggle"
+            aria-label="更多操作" title="更多操作：展开交接、沉淀、建议盘点和体检"
+            aria-haspopup="true" aria-expanded="false" aria-controls="toolbar-more-menu">
+            <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+              <circle cx="3.25" cy="8" r="1.35" fill="currentColor"/>
+              <circle cx="8" cy="8" r="1.35" fill="currentColor"/>
+              <circle cx="12.75" cy="8" r="1.35" fill="currentColor"/>
+            </svg>
+            <span class="toolbar-button-label">更多操作</span><span aria-hidden="true">▾</span>
+          </button>
+          <div id="toolbar-more-menu" class="toolbar-overflow-menu" aria-label="更多操作">
+            <button type="button" id="handoff" class="toolbar-button"
+              aria-label="交接"
+              title="交接：读取 .scratch/handoff 中最新的交接文档，复制读取提示词">
+              <span class="toolbar-button-label">交接</span>
+            </button>
+            <button type="button" id="fixate" class="toolbar-button"
+              aria-label="沉淀"
+              title="沉淀：复制「思维对齐 · 成果沉淀」提示词">
+              <span class="toolbar-button-label">沉淀</span>
+            </button>
+            <button type="button" id="suggestionReview" class="toolbar-button"
+              aria-label="建议盘点"
+              title="建议盘点：复制全工作区只读盘点提示词，按主题讨论后续建议">
+              <span class="toolbar-button-label">建议盘点</span>
+            </button>
+            <button type="button" id="checkup" class="toolbar-button"
+              aria-label="体检"
+              title="体检：列出游离的开放票，先给建议清单，点头后才归位">
+              <span class="toolbar-button-label">体检</span>
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -239,17 +265,12 @@
       </form>
     </dialog>
 
-    <p id="notice" class="notice" role="status" aria-live="polite"></p>
+    <div id="notice-region" class="notice-region">
+      <p id="notice" class="notice"></p>
+      <button type="button" id="notice-dismiss" class="notice-dismiss" aria-label="关闭提示" title="关闭提示" hidden>×</button>
+    </div>
+    <p id="notice-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
     <p id="reorder-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></p>
-
-    <nav id="primary-tabs" class="primary-tabs" role="tablist" aria-label="一级视图" hidden>
-      <button type="button" id="tab-tasks" class="primary-tab" role="tab" data-primary-view="tasks"
-        aria-selected="true" aria-controls="workspace-view">任务</button>
-      <button type="button" id="tab-docs" class="primary-tab" role="tab" data-primary-view="docs"
-        aria-selected="false" aria-controls="docs-view" tabindex="-1">文档</button>
-      <button type="button" id="tab-git" class="primary-tab" role="tab" data-primary-view="git"
-        aria-selected="false" aria-controls="git-view" tabindex="-1">Git</button>
-    </nav>
 
     <section id="docs-view" class="docs-view" role="tabpanel" aria-labelledby="tab-docs" hidden>
       <p id="docs-error" class="snapshot-stale" role="alert" hidden></p>

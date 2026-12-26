@@ -39,6 +39,7 @@ import { directoryControlState, workspaceLabel } from './directory-control.mjs';
 import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
 import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
+import { noticeDismissPolicy, noticeKindFor } from './notice-state.mjs';
 import {
   FONT_SIZE_SPECS,
   MANUAL_CLIPBOARD_COPY_REQUIRED,
@@ -129,7 +130,13 @@ const confirmButton = document.getElementById('confirm-root');
 const closePathDialogButton = document.getElementById('close-path-dialog');
 const cancelRootButton = document.getElementById('cancel-root');
 const notice = document.getElementById('notice');
+const noticeRegion = document.getElementById('notice-region');
+const noticeDismiss = document.getElementById('notice-dismiss');
+const noticeAnnouncer = document.getElementById('notice-announcer');
 const reorderAnnouncer = document.getElementById('reorder-announcer');
+const toolbarMore = document.getElementById('toolbar-more');
+const toolbarMoreToggle = document.getElementById('toolbar-more-toggle');
+const toolbarMoreMenu = document.getElementById('toolbar-more-menu');
 const workspaceView = document.getElementById('workspace-view');
 const sessionBoundary = document.getElementById('session-boundary');
 const snapshotStale = document.getElementById('snapshot-stale');
@@ -771,9 +778,61 @@ function scrollToLastChild(event) {
   scheduleBackToParent();
 }
 
-function setNotice(message, isError = false) {
-  notice.textContent = message;
-  notice.classList.toggle('error', isError);
+let noticeTimer = 0;
+let toolbarMoreOpen = false;
+
+function clearNotice() {
+  if (noticeTimer) {
+    window.clearTimeout(noticeTimer);
+    noticeTimer = 0;
+  }
+  notice.textContent = '';
+  noticeAnnouncer.textContent = '';
+  notice.className = 'notice';
+  noticeRegion.classList.remove('is-visible');
+  delete noticeRegion.dataset.kind;
+  noticeDismiss.hidden = true;
+}
+
+function setNotice(message, isError = false, explicitKind = '') {
+  const text = String(message ?? '');
+  if (!text.trim()) {
+    clearNotice();
+    return;
+  }
+  if (noticeTimer) {
+    window.clearTimeout(noticeTimer);
+    noticeTimer = 0;
+  }
+  const kind = noticeKindFor(text, isError, explicitKind);
+  notice.textContent = text;
+  noticeAnnouncer.textContent = text;
+  notice.className = `notice ${kind}`;
+  noticeRegion.dataset.kind = kind;
+  noticeRegion.classList.add('is-visible');
+  const policy = noticeDismissPolicy(kind);
+  noticeDismiss.hidden = !policy.dismissible;
+  if (policy.durationMs !== null) noticeTimer = window.setTimeout(clearNotice, policy.durationMs);
+}
+
+function closeToolbarMoreMenu(restoreFocus = false) {
+  if (!toolbarMoreOpen) return;
+  toolbarMoreOpen = false;
+  toolbarMore.classList.remove('is-open');
+  toolbarMoreToggle.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) toolbarMoreToggle.focus();
+}
+
+function toggleToolbarMoreMenu() {
+  if (toolbarMoreOpen) {
+    closeToolbarMoreMenu(true);
+    return;
+  }
+  toolbarMoreOpen = true;
+  toolbarMore.classList.add('is-open');
+  toolbarMoreToggle.setAttribute('aria-expanded', 'true');
+  closeDirectoryMenu(false);
+  closeEntryChooser(false);
 }
 
 // 顺序写盘失败是非阻塞错误：主操作（选择/恢复）已经成功，把它附在既有提示之后，不撤销已渲染的快照。
@@ -887,6 +946,7 @@ function toggleDirectoryMenu(trigger) {
   }
   closeActionDirectoryMenu(false);
   closeEntryChooser(false);
+  closeToolbarMoreMenu(false);
   // 打开菜单前按当前目录刷新「打开当前项目目录」的可用性与说明。
   updateDirectoryButton();
   directoryMenuTrigger = trigger;
@@ -1629,7 +1689,7 @@ function closeEntryChooser(restoreFocus = false) {
   if (restoreFocus) requirementButton.focus();
 }
 
-// 「新增需求」在工具栏最左侧：弹层左边缘对齐按钮左侧，顶边落在按钮下方，
+// 「新增需求」在工具栏第二行：弹层左边缘对齐按钮左侧，顶边落在按钮下方，
 // 并夹在视口内，免得窄窗口时右侧被裁掉。
 function positionEntryChooser() {
   if (entryChooser.hidden) return;
@@ -6401,7 +6461,7 @@ async function refreshWorkspace() {
           : null;
         renderSnapshot(result);
         if (!result.root) {
-          setNotice(result.workspaceMessage || '当前会话项目尚未初始化 .scratch；可初始化后再次刷新。', !!result.errors?.length);
+          setNotice(result.workspaceMessage || '当前会话项目尚未初始化 .scratch；可初始化后再次刷新。', false, 'warning');
           return;
         }
         if (selectedId && refreshedObject) {
@@ -6412,7 +6472,7 @@ async function refreshWorkspace() {
           }
           setNotice(change.message + (result.errors.length
             ? ' 另有扫描读取错误，请查看错误列表。'
-            : ''));
+            : ''), false, result.errors.length ? 'warning' : 'success');
         } else if (selectedId) {
           setNotice(change.message + ' 没有显示缓存正文。' + (result.errors.length
             ? ' 另有扫描读取错误，请查看错误列表。'
@@ -6420,7 +6480,7 @@ async function refreshWorkspace() {
         } else {
           setNotice(result.errors.length
             ? '目录已刷新，但扫描存在读取错误；请查看错误列表。'
-            : '目录已重新扫描。');
+            : '目录已重新扫描。', false, result.errors.length ? 'warning' : 'success');
         }
       } catch (error) {
         markSnapshotStale(error.message);
@@ -6477,15 +6537,15 @@ function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
       if (source === 'recent') {
         setNotice(result.errors.length
           ? '已切换历史项目；扫描存在读取错误，请查看错误列表。'
-          : '已切换到历史项目并只读扫描。');
+          : '已切换到历史项目并只读扫描。', false, result.errors.length ? 'warning' : 'success');
       } else if (source === 'tab') {
         setNotice(result.errors.length
           ? '已切换项目标签；扫描存在读取错误，请查看错误列表。'
-          : '已切换到所选项目标签并只读扫描。');
+          : '已切换到所选项目标签并只读扫描。', false, result.errors.length ? 'warning' : 'success');
       } else {
         setNotice(result.errors.length
           ? '目录已确认；扫描存在读取错误，请查看错误列表。'
-          : '目录已由你手动确认并只读扫描。');
+          : '目录已由你手动确认并只读扫描。', false, result.errors.length ? 'warning' : 'success');
       }
       appendProjectOrderError(result);
     } catch (error) {
@@ -6857,12 +6917,25 @@ handoffButton.addEventListener('click', () => void copyShortcut('handoff'));
 fixateButton.addEventListener('click', () => void copyShortcut('fixate'));
 suggestionReviewButton.addEventListener('click', () => void copyShortcut('suggestionReview'));
 checkupButton.addEventListener('click', () => void copyShortcut('checkup'));
+noticeDismiss.addEventListener('click', clearNotice);
+toolbarMoreToggle.addEventListener('click', toggleToolbarMoreMenu);
+toolbarMoreMenu.addEventListener('click', (event) => {
+  if (event.target.closest?.('.toolbar-button')) closeToolbarMoreMenu(false);
+});
+window.addEventListener('resize', () => closeToolbarMoreMenu(false));
+if (typeof window.ResizeObserver === 'function') {
+  const toolbarResizeObserver = new window.ResizeObserver(() => {
+    if (toolbarMoreOpen && toolbarMoreToggle.getClientRects().length === 0) closeToolbarMoreMenu(false);
+  });
+  toolbarResizeObserver.observe(toolbarMore.closest('.toolbar'));
+}
 
 requirementButton.addEventListener('click', () => {
   if (entryChooserOpen) {
     closeEntryChooser(true);
     return;
   }
+  closeToolbarMoreMenu(false);
   closeDirectoryMenu(false);
   entryChooser.hidden = false;
   entryChooserOpen = true;
@@ -6914,6 +6987,7 @@ document.addEventListener('pointerdown', (event) => {
     gitState.worktreeMenuOpen = false;
     renderGitView();
   }
+  if (toolbarMoreOpen && !toolbarMore.contains(target)) closeToolbarMoreMenu(false);
 });
 
 document.addEventListener('keydown', (event) => {
@@ -6947,6 +7021,9 @@ document.addEventListener('keydown', (event) => {
       gitState.worktreeMenuOpen = false;
       renderGitView();
       gitView.querySelector('[data-git-action="wt-toggle"]')?.focus();
+    } else if (toolbarMoreOpen) {
+      event.preventDefault();
+      closeToolbarMoreMenu(true);
     }
     return;
   }
@@ -7162,7 +7239,7 @@ async function applyExternalRoot(nextRoot) {
     renderSnapshot(result);
     setNotice(result.errors.length
       ? '已切换到指定目录；扫描存在读取错误，请查看错误列表。'
-      : '已切换到指定目录并只读扫描。');
+      : '已切换到指定目录并只读扫描。', false, result.errors.length ? 'warning' : 'success');
     appendProjectOrderError(result);
   } catch (error) {
     if (loadSeq !== workspaceLoadSeq) return;
@@ -7189,7 +7266,7 @@ async function restoreSessionState() {
       renderSnapshot(restored);
       setNotice(restored.errors.length
         ? '已按 URL 指定的目录只读加载；扫描存在读取错误，请查看错误列表。'
-        : '已按 URL 指定的目录只读加载。');
+        : '已按 URL 指定的目录只读加载。', false, restored.errors.length ? 'warning' : 'success');
       if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
       appendProjectOrderError(restored);
     } catch (error) {
@@ -7215,23 +7292,23 @@ async function restoreSessionState() {
       if (restored.workspaceSource === 'automatic' || restored.workspaceSource === 'cwd') {
         setNotice(restored.errors.length
           ? '已按当前会话工作目录下的 .scratch 规则自动只读加载；扫描存在读取错误，请查看错误列表。'
-          : '已按当前会话工作目录下的 .scratch 规则自动只读加载。');
+          : '已按当前会话工作目录下的 .scratch 规则自动只读加载。', false, restored.errors.length ? 'warning' : 'success');
       } else if (restored.workspaceSource === 'recent') {
         setNotice(restored.errors.length
           ? '已自动加载最近使用的工作区；扫描存在读取错误，请查看错误列表。'
-          : '已自动加载最近使用的工作区；可从顶栏随时切换目录。');
+          : '已自动加载最近使用的工作区；可从顶栏随时切换目录。', false, restored.errors.length ? 'warning' : 'success');
       } else if (restored.workspaceSource === 'explicit') {
         setNotice(restored.errors.length
           ? '已加载指定工作区目录；扫描存在读取错误，请查看错误列表。'
-          : '已加载指定工作区目录并只读扫描。');
+          : '已加载指定工作区目录并只读扫描。', false, restored.errors.length ? 'warning' : 'success');
       } else {
         setNotice(restored.errors.length
           ? '显示此 Canvas 实例中人工选择的只读扫描；扫描存在读取错误，请查看错误列表。'
-          : '显示此 Canvas 实例中人工选择的只读扫描；如需更换目录，请手动重新确认。');
+          : '显示此 Canvas 实例中人工选择的只读扫描；如需更换目录，请手动重新确认。', false, restored.errors.length ? 'warning' : 'success');
       }
     } else {
       updateDirectoryButton(null);
-      setNotice(restored.workspaceMessage || '请手动选择并确认目录，包括空项目。');
+      setNotice(restored.workspaceMessage || '请手动选择并确认目录，包括空项目。', false, 'warning');
     }
     if (restored.promptTemplateNotice) setNotice(restored.promptTemplateNotice);
     appendProjectOrderError(restored);

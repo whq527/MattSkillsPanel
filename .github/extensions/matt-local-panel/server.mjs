@@ -124,6 +124,7 @@ const STATIC_ASSETS = [
   ['/git-view-state.mjs', 'git-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/directory-control.mjs', 'directory-control.mjs', 'text/javascript; charset=utf-8'],
   ['/project-tabs.mjs', 'project-tabs.mjs', 'text/javascript; charset=utf-8'],
+  ['/notice-state.mjs', 'notice-state.mjs', 'text/javascript; charset=utf-8'],
   ['/module-preflight.mjs', 'module-preflight.mjs', 'text/javascript; charset=utf-8'],
 ];
 

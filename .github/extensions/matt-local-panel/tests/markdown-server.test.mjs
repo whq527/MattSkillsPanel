@@ -1189,7 +1189,7 @@ test('the prompt-template editor exposes explicit save, cancel and preview contr
   assert.match(client, /放弃草稿并切换条目/);
 });
 
-test('two-row toolbar: row one holds the menu toggle, project tabs and right-end trio; row two holds refresh first then shortcuts; narrow view uses labelled icons', async (t) => {
+test('compact two-row toolbar: row one keeps the directory, tabs and right-end trio; row two orders refresh, primary views, actions and more overflow', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const styles = await (await fetch(new URL('/styles.css', panel.url))).text();
@@ -1213,9 +1213,13 @@ test('two-row toolbar: row one holds the menu toggle, project tabs and right-end
     assert.doesNotMatch(html, new RegExp(`id="${oldId}"`), `旧顶栏控件 ${oldId} 已移除`);
   }
   assert.doesNotMatch(primaryRow, /id="refresh-workspace"/, '刷新已移入第二行');
+  assert.doesNotMatch(primaryRow, /id="primary-tabs"/, '一级视图标签已移入第二行');
 
-  // 第二行：刷新在首位，其余快捷操作保持既有顺序与文案。
-  const shortcutIds = ['refresh-workspace', 'new-requirement', 'new-bug', 'handoff', 'fixate', 'suggestionReview', 'checkup'];
+  // 第二行：刷新始终在首位，随后是任务/文档/Git、新增需求、新增 Bug；末四项由「更多操作」收放同一批按钮。
+  const shortcutIds = [
+    'refresh-workspace', 'primary-tabs', 'tab-tasks', 'tab-docs', 'tab-git',
+    'new-requirement', 'new-bug', 'toolbar-more-toggle', 'handoff', 'fixate', 'suggestionReview', 'checkup',
+  ];
   assert.match(shortcutsRow, /id="suggestionReview"[^>]*aria-label="建议盘点"/);
   assert.match(client, /suggestionReviewButton\.addEventListener\('click', \(\) => void copyShortcut\('suggestionReview'\)\)/);
   let previous = -1;
@@ -1226,6 +1230,11 @@ test('two-row toolbar: row one holds the menu toggle, project tabs and right-end
   }
   assert.ok(!shortcutsRow.includes('id="prompt-templates"'));
   assert.ok(!shortcutsRow.includes('id="project-strip"'));
+  assert.equal((html.match(/id="primary-tabs"/g) ?? []).length, 1, '一级视图标签只在第二行出现一次');
+  assert.match(shortcutsRow, /id="toolbar-more-toggle"[^>]*aria-label="更多操作"[^>]*title="更多操作：[^"]*"/s);
+  assert.match(shortcutsRow, /id="toolbar-more-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="toolbar-more-menu"/s);
+  assert.match(shortcutsRow, /id="new-requirement"[^>]*aria-label="新增需求"[^>]*title="[^"]+"/s);
+  assert.match(shortcutsRow, /id="new-bug"[^>]*aria-label="新增 Bug"[^>]*title="新增 Bug"/);
   assert.match(primaryRow, /id="prompt-templates"[^>]*aria-label="提示词模板"/);
   assert.match(primaryRow, /id="panel-settings"[^>]*aria-label="设置"/);
   const narrowResponsiveStyles = styles.slice(styles.indexOf('@media (max-width: 800px)'), styles.indexOf('@media (max-width: 520px)'));
@@ -1233,13 +1242,39 @@ test('two-row toolbar: row one holds the menu toggle, project tabs and right-end
   assert.match(narrowResponsiveStyles, /\.toolbar-end \.toolbar-button-icon \{\s*display: inline-block;/);
   assert.match(narrowResponsiveStyles, /\.toolbar-end \.toolbar-button \{\s*width: 36px;\s*min-width: 36px;\s*min-height: 34px;\s*padding: 7px;\s*gap: 0;\s*\}/, '窄屏右侧三枚为 36×34 纯图标按钮');
   assert.match(narrowResponsiveStyles, /\.project-tab \{ max-width: var\(--tab-max-narrow\); \}/, '窄屏标签上限 124px');
-  assert.match(styles, /\.toolbar-primary-row \{ flex-wrap: nowrap; gap: 8px; min-width: 0; \}/, '第一行不换行');
-  assert.match(styles, /@media \(max-width: 440px\)[\s\S]*?\.toolbar-shortcuts-row \{\s*flex-wrap: nowrap;\s*gap: 4px;\s*\}/, '360–440px 第二行保持一行');
-  assert.match(styles, /@media \(max-width: 440px\)[\s\S]*?\.toolbar-shortcuts-row \.toolbar-button \{[^}]*padding: 5px;[^}]*font-size: \.72rem;/);
+  assert.match(styles, /\.toolbar-primary-row \{ flex-wrap: nowrap; gap: 6px; min-width: 0; \}/, '第一行不换行且间距更紧凑');
+  assert.match(styles, /\.toolbar \{[^}]*container-type: inline-size;[^}]*container-name: toolbar-compact;/s, '第二行按顶栏自身宽度收拢');
+  assert.match(styles, /\.toolbar-more \{ display: contents; \}/, '宽栏时更多操作不占额外节点');
+  assert.match(styles, /\.toolbar-overflow-menu \{ display: contents; \}/, '宽栏时末四项直接在第二行内联显示');
+  const collapseStyles = styles.slice(
+    styles.indexOf('@container toolbar-compact (max-width: 820px)'),
+    styles.indexOf('@container toolbar-compact (max-width: 620px)'),
+  );
+  assert.match(collapseStyles, /\.toolbar-more \{ position: relative; display: flex; flex: none; \}/, '先收拢为更多操作按钮');
+  assert.match(collapseStyles, /\.toolbar-more-toggle \{ display: inline-flex; \}/);
+  assert.match(collapseStyles, /\.toolbar-more\.is-open \.toolbar-overflow-menu \{ display: grid; \}/, '菜单展开时才显示末四项');
+  const iconStyles = styles.slice(
+    styles.indexOf('@container toolbar-compact (max-width: 620px)'),
+    styles.indexOf('@container toolbar-compact (max-width: 440px)'),
+  );
+  assert.match(iconStyles, /\.toolbar-shortcuts-row #refresh-workspace \.toolbar-button-label,\s+\.toolbar-shortcuts-row #new-bug \.toolbar-button-label \{ display: none; \}/s, '再窄时刷新与新增 Bug 只留图标');
+  const denserStyles = styles.slice(
+    styles.indexOf('@container toolbar-compact (max-width: 440px)'),
+    styles.indexOf('@container toolbar-compact (max-width: 380px)'),
+  );
+  assert.match(denserStyles, /#new-requirement \.toolbar-button-label,\s+\.toolbar-shortcuts-row #toolbar-more-toggle \.toolbar-button-label \{ display: none; \}/s);
+  assert.match(denserStyles, /#new-requirement \.toolbar-button-icon,\s+\.toolbar-shortcuts-row #toolbar-more-toggle \.toolbar-button-icon \{ display: inline-block; \}/s);
+  const narrowestStyles = styles.slice(styles.indexOf('@container toolbar-compact (max-width: 380px)'));
+  assert.match(narrowestStyles, /\.toolbar-shortcuts-row \.primary-tab \{ padding-inline: 6px; font-size: \.78rem; \}/);
   assert.match(styles, /button:where\(:not\(\.project-tab-name\):not\(\.project-tab-remove\):not\(\.strip-arrow\)\) \{/, '标签名按钮、移除按钮与溢出箭头不继承全局绿色按钮外观');
   assert.match(client, /function renderProjectTabs\(/);
   assert.match(client, /function selectProjectTab\(/);
   assert.doesNotMatch(client, /renderRecentWorkspacesMenu|toggleRecentWorkspacesMenu|directorySwitchButton|directoryOpenButton/);
+  assert.match(client, /toolbarMoreToggle\.addEventListener\('click', toggleToolbarMoreMenu\);/);
+  assert.match(client, /function closeToolbarMoreMenu\(restoreFocus = false\)/);
+  assert.match(client, /toolbarMoreMenu\.addEventListener\('click', \(event\) => \{\s*if \(event\.target\.closest\?\.\('\.toolbar-button'\)\) closeToolbarMoreMenu\(false\);\s*\}\);/);
+  assert.match(client, /if \(toolbarMoreOpen && !toolbarMore\.contains\(target\)\) closeToolbarMoreMenu\(false\);/);
+  assert.match(client, /toolbarResizeObserver\.observe\(toolbarMore\.closest\('\.toolbar'\)\);/);
 });
 
 test('settings expose persistent overall, card-title and card-label font sizes', async (t) => {

@@ -30,6 +30,7 @@ const MODULES = [
   'git-view-state.mjs',
   'directory-control.mjs',
   'project-tabs.mjs',
+  'notice-state.mjs',
 ];
 
 const IMPORT_RE = /import\s*\{([^}]+)\}\s*from\s*['"]\.\/([\w.-]+)['"]/g;
