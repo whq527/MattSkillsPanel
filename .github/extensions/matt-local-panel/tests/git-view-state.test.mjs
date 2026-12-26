@@ -4,23 +4,31 @@ import { PRIMARY_VIEWS } from '../docs-view-state.mjs';
 import {
   DEFAULT_WORKTREE_FALLBACK_MESSAGE,
   GIT_REPO_STATES,
+  GIT_SPLIT_DEFAULTS,
   GIT_STATUS_CODE_LABELS,
   GIT_SUBTABS,
   GIT_UNCOMMITTED_GROUPS,
   applyGitWorktreeFallback,
   applyGitWorktreeSwitch,
   beginGitRequest,
+  canOpenUncommittedEntry,
+  clampGitSplit,
   createGitViewState,
   filterUncommittedGroups,
   findObservedWorktree,
   formatGitBranchLabel,
   formatWorktreeLabel,
+  getDefaultGitSplit,
   getGitBranchCopyText,
+  getOppositeUncommittedScope,
   getWorktreeBadges,
   isGitRequestCurrent,
   isObservingOtherWorktree,
   isWorktreeUnavailableError,
   markGitViewStale,
+  parseConflictTextLines,
+  parsePlainTextLines,
+  parseUnifiedDiff,
   reconcileSelectedEntry,
   resetGitViewState,
   shouldLoadGitOnEnter,
@@ -254,7 +262,7 @@ test('worktree switcher visibility, active worktree detection, badges, and label
   );
 });
 
-test('applyGitWorktreeSwitch and applyGitWorktreeFallback isolate Git state, clear stale selections, invalidate requests, and manage fallback notice', () => {
+test('applyGitWorktreeSwitch and applyGitWorktreeFallback isolate Git state, clear stale selections & diff state, invalidate requests, and manage fallback notice', () => {
   const state = createGitViewState();
   state.root = 'D:/repo';
   state.status = 'ready';
@@ -265,6 +273,10 @@ test('applyGitWorktreeSwitch and applyGitWorktreeFallback isolate Git state, cle
   state.wrap = true;
   state.splits = { u: 340, h: 40, hf: 240 };
   state.selectedEntry = { group: 'unstaged', path: 'src/a.js' };
+  state.diffStatus = 'ready';
+  state.diffData = { kind: 'diff', content: '+ok\n' };
+  state.diffError = 'stale error';
+  state.diffTargetKey = 'wt_0000000000000001\0unstaged\0src/a.js\0';
   state.historySelectedHash = '1234567890abcdef';
   state.historySelectedFile = 'src/a.js';
   state.metaOpen = true;
@@ -279,6 +291,10 @@ test('applyGitWorktreeSwitch and applyGitWorktreeFallback isolate Git state, cle
   assert.equal(state.worktreeId, 'wt_0000000000000002');
   assert.equal(state.worktreeMenuOpen, false);
   assert.equal(state.selectedEntry, null);
+  assert.equal(state.diffStatus, 'idle');
+  assert.equal(state.diffData, null);
+  assert.equal(state.diffError, null);
+  assert.equal(state.diffTargetKey, null);
   assert.equal(state.historySelectedHash, null);
   assert.equal(state.historySelectedFile, null);
   assert.equal(state.metaOpen, false);
@@ -298,10 +314,119 @@ test('applyGitWorktreeSwitch and applyGitWorktreeFallback isolate Git state, cle
   assert.equal(isWorktreeUnavailableError(null), false);
 
   const nextStatusGen = beginGitRequest(state, 'status');
+  const nextDiffGen = beginGitRequest(state, 'diff');
   state.selectedEntry = { group: 'staged', path: 'x.js' };
+  state.diffStatus = 'loading';
+  state.diffData = { kind: 'diff', content: '+x\n' };
+  state.diffError = 'err';
+  state.diffTargetKey = 'wt_0000000000000002\0staged\0x.js\0';
   applyGitWorktreeFallback(state, '');
   assert.equal(state.worktreeId, null);
   assert.equal(state.selectedEntry, null);
+  assert.equal(state.diffStatus, 'idle');
+  assert.equal(state.diffData, null);
+  assert.equal(state.diffError, null);
+  assert.equal(state.diffTargetKey, null);
   assert.equal(state.fallbackNotice, DEFAULT_WORKTREE_FALLBACK_MESSAGE);
   assert.equal(isGitRequestCurrent(state, 'status', nextStatusGen), false);
+  assert.equal(isGitRequestCurrent(state, 'diff', nextDiffGen), false);
+});
+
+test('parseUnifiedDiff tracks dual old/new line numbers, prefixes, hunks, meta lines, and skips diff headers', () => {
+  const raw = [
+    'diff --git a/src/app.js b/src/app.js',
+    'index 1111111..2222222 100644',
+    '--- a/src/app.js',
+    '+++ b/src/app.js',
+    '@@ -10,4 +10,5 @@ function demo() {',
+    ' const a = 1;',
+    '-const b = 2;',
+    '+const b = 3;',
+    '+const c = 4;',
+    ' return a + b;',
+    '\\ No newline at end of file',
+  ].join('\n');
+
+  const parsed = parseUnifiedDiff(raw);
+  assert.equal(parsed.additions, 2);
+  assert.equal(parsed.deletions, 1);
+  assert.deepEqual(parsed.rows, [
+    { type: 'hunk', oldLine: null, newLine: null, prefix: '', text: '@@ -10,4 +10,5 @@ function demo() {' },
+    { type: 'ctx', oldLine: 10, newLine: 10, prefix: ' ', text: 'const a = 1;' },
+    { type: 'del', oldLine: 11, newLine: null, prefix: '-', text: 'const b = 2;' },
+    { type: 'add', oldLine: null, newLine: 11, prefix: '+', text: 'const b = 3;' },
+    { type: 'add', oldLine: null, newLine: 12, prefix: '+', text: 'const c = 4;' },
+    { type: 'ctx', oldLine: 12, newLine: 13, prefix: ' ', text: 'return a + b;' },
+    { type: 'meta', oldLine: null, newLine: null, prefix: '', text: '\\ No newline at end of file' },
+  ]);
+});
+
+test('parsePlainTextLines and parseConflictTextLines assign new line numbers and highlight conflict markers, ours, and theirs', () => {
+  const plain = parsePlainTextLines('first\nsecond');
+  assert.deepEqual(plain, [
+    { type: 'plain', oldLine: null, newLine: 1, prefix: '', text: 'first' },
+    { type: 'plain', oldLine: null, newLine: 2, prefix: '', text: 'second' },
+  ]);
+
+  const conflictText = [
+    'before',
+    '<<<<<<< HEAD',
+    'ours line',
+    '=======',
+    'theirs line',
+    '>>>>>>> feature',
+    'after',
+  ].join('\n');
+  const rows = parseConflictTextLines(conflictText);
+  assert.deepEqual(
+    rows.map((r) => [r.type, r.newLine, r.prefix, r.text]),
+    [
+      ['plain', 1, '', 'before'],
+      ['conflict-marker', 2, '◀', '<<<<<<< HEAD'],
+      ['conflict-ours', 3, '1', 'ours line'],
+      ['conflict-marker', 4, '‖', '======='],
+      ['conflict-theirs', 5, '2', 'theirs line'],
+      ['conflict-marker', 6, '▶', '>>>>>>> feature'],
+      ['plain', 7, '', 'after'],
+    ],
+  );
+});
+
+test('clampGitSplit and getDefaultGitSplit enforce Prototype D ranges for uncommitted and history splitters', () => {
+  assert.equal(GIT_SPLIT_DEFAULTS.u, 320);
+  assert.equal(getDefaultGitSplit('u', 1100), 320);
+  assert.equal(getDefaultGitSplit('u', 900), 280);
+  assert.equal(getDefaultGitSplit('hf', 1100), 260);
+  assert.equal(getDefaultGitSplit('hf', 900), 200);
+  assert.equal(getDefaultGitSplit('h', 1100), 38);
+
+  // Wide container 1100px: uncommitted splitter range [200, min(1100 - 280, 1100 * 0.65)] = [200, 715]
+  assert.equal(clampGitSplit('u', 100, { width: 1100, height: 600 }), 200);
+  assert.equal(clampGitSplit('u', 400, { width: 1100, height: 600 }), 400);
+  assert.equal(clampGitSplit('u', 900, { width: 1100, height: 600 }), 715);
+
+  // Tight container 700px: min(700 - 280 = 420, 700 * 0.65 = 455) = 420
+  assert.equal(clampGitSplit('u', 500, { width: 700, height: 600 }), 420);
+
+  // History files splitter hf at 1100px: [160, min(820, 605)] = [160, 605]
+  assert.equal(clampGitSplit('hf', 80, { width: 1100, height: 600 }), 160);
+  assert.equal(clampGitSplit('hf', 800, { width: 1100, height: 600 }), 605);
+
+  // History vertical splitter h at height 600px: [max(18, 18.33%), min(72, 76.67%)] = [18.3, 72]
+  assert.equal(clampGitSplit('h', 5, { width: 1100, height: 600 }), 18.3);
+  assert.equal(clampGitSplit('h', 90, { width: 1100, height: 600 }), 72);
+});
+
+test('getOppositeUncommittedScope and canOpenUncommittedEntry enforce MM toggle and host/deleted boundaries', () => {
+  assert.equal(getOppositeUncommittedScope({ group: 'staged', hasBothSides: true }), 'unstaged');
+  assert.equal(getOppositeUncommittedScope({ group: 'unstaged', hasBothSides: true }), 'staged');
+  assert.equal(getOppositeUncommittedScope({ group: 'staged', hasBothSides: false }), null);
+  assert.equal(getOppositeUncommittedScope({ group: 'conflict', hasBothSides: false }), null);
+
+  assert.equal(canOpenUncommittedEntry({ group: 'unstaged', code: 'M', isSubmodule: false }, true).enabled, true);
+  assert.equal(canOpenUncommittedEntry({ group: 'staged', code: 'D', isSubmodule: false }, true).enabled, false);
+  assert.equal(canOpenUncommittedEntry({ group: 'unstaged', code: 'M', isSubmodule: true }, true).enabled, false);
+  const mcpDisabled = canOpenUncommittedEntry({ group: 'unstaged', code: 'M', isSubmodule: false }, false);
+  assert.equal(mcpDisabled.enabled, false);
+  assert.match(mcpDisabled.reason, /复制/);
 });

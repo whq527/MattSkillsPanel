@@ -345,6 +345,24 @@ export async function createPanelServer({
       return jsonResponse(response, 200, await service.getGitStatus({ worktreeId: body.worktreeId }, instanceId));
     }
 
+    if (url.pathname === '/api/git/diff') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.getGitDiff({
+        worktreeId: body.worktreeId,
+        scope: body.scope,
+        path: body.path,
+        oldPath: body.oldPath,
+      }, instanceId));
+    }
+
+    if (url.pathname === '/api/git/open-file') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.openGitFile({
+        worktreeId: body.worktreeId,
+        path: body.path,
+      }, instanceId));
+    }
+
     // 检索端点只回数值：不把正文、片段或偏移下发给浏览器。
     if (url.pathname === '/api/search') {
       const instanceId = readInstanceIdHeader(request);

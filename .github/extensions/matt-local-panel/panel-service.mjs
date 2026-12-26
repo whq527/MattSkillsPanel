@@ -31,7 +31,12 @@ import { projectCandidates, projectRootKey } from './project-tabs.mjs';
 import { resolvePanelDataDirectory } from './data-directory.mjs';
 import { loadUiPreferences, saveUiPreferences as persistUiPreferences } from './ui-preferences.mjs';
 import { writeSystemClipboard } from './system-clipboard.mjs';
-import { GIT_MAX_CONCURRENCY, getGitStatus as queryGitStatus } from './git-readonly.mjs';
+import {
+  GIT_MAX_CONCURRENCY,
+  getGitDiff as queryGitDiff,
+  getGitStatus as queryGitStatus,
+  resolveOpenableGitFile,
+} from './git-readonly.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -1423,11 +1428,43 @@ export async function createPanelService({
         return { relativePath, requested: true, message: '已请求在 VS Code 中打开项目文档。' };
       });
     },
-    // Git 只读状态：经独立每实例并发限流执行，不阻塞任务/文档与切项目。
+    // Git 只读状态与 Diff：经独立每实例并发限流执行，不阻塞任务/文档与切项目。
     getGitStatus: async (params, rawInstanceId) => {
       const instance = resolveExistingInstance(rawInstanceId);
       const worktreeId = params && typeof params === 'object' ? params.worktreeId : undefined;
       return runGitOn(instance, (root) => queryGitStatus(root, { worktreeId, gitRunner, env }));
+    },
+    getGitDiff: async (params, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const { worktreeId, scope, path: filePath, oldPath } = params && typeof params === 'object' ? params : {};
+      return runGitOn(instance, (root) => queryGitDiff(
+        root,
+        { worktreeId, scope, path: filePath, oldPath },
+        { gitRunner, env },
+      ));
+    },
+    openGitFile: async (params, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const { worktreeId, path: relPath } = params && typeof params === 'object' ? params : {};
+      return runGitOn(instance, async (root) => {
+        const resolved = await resolveOpenableGitFile(
+          root,
+          { worktreeId, path: relPath },
+          { gitRunner, env },
+        );
+        try {
+          await openFile(resolved.filePath);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new RequestError(500, `无法在编辑器中打开原文件：${detail}`);
+        }
+        return {
+          worktreeId: resolved.worktreeId,
+          relativePath: resolved.relativePath,
+          requested: true,
+          message: '已请求打开原文件。',
+        };
+      });
     },
     getHandoff: async (rawInstanceId) => {
       const instance = resolveExistingInstance(rawInstanceId);

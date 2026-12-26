@@ -928,5 +928,38 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
         return service.getGitStatus({ worktreeId: args.worktreeId }, instanceId);
       }),
     },
+    {
+      name: 'panel_git_diff',
+      title: '读取未提交变更单文件只读 Diff 预览',
+      description: '仅应用内部调用：只读采集当前工作区（或白名单内关联工作树）中单个未提交文件的 Unified Diff 或受限只读预览；不暴露任意源码打开能力。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'scope', 'path'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          worktreeId: { type: 'string', description: '可选：不透明观测工作树标识（wt_<16hex>）。' },
+          scope: {
+            type: 'string',
+            enum: ['staged', 'unstaged', 'untracked', 'conflict'],
+            description: '未提交变更所属范围。',
+          },
+          path: { type: 'string', description: '相对当前工作区根的文件路径（以 / 分隔）。' },
+          oldPath: { type: 'string', description: '可选：重命名或复制时的原相对路径。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.getGitDiff({
+          worktreeId: args.worktreeId,
+          scope: args.scope,
+          path: args.path,
+          oldPath: args.oldPath,
+        }, instanceId);
+      }),
+    },
   ];
 }

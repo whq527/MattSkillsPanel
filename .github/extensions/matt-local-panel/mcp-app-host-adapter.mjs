@@ -644,6 +644,16 @@ export function createMcpAppHostAdapter(options = {}) {
         'panel_git_status',
         params?.worktreeId !== undefined ? { instanceId, worktreeId: params.worktreeId } : { instanceId },
       ),
+      getGitDiff: (params = {}) => callTool(
+        'panel_git_diff',
+        {
+          instanceId,
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          scope: params?.scope,
+          path: params?.path,
+          ...(params?.oldPath !== undefined && params.oldPath !== null ? { oldPath: params.oldPath } : {}),
+        },
+      ),
       listRecentWorkspaces: () => callTool('panel_list_recent_workspaces', {}, { allowRecovery: false }),
       removeRecentWorkspace: (root) => callTool('panel_remove_recent_workspace', { root, instanceId }, { allowRecovery: false }),
       saveProjectOrder: (projectOrder) => callTool(

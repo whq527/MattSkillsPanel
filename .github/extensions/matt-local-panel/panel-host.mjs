@@ -48,6 +48,7 @@ export const REQUIRED_TRANSPORT_METHODS = Object.freeze([
   'listDocs',
   'readDoc',
   'getGitStatus',
+  'getGitDiff',
   'listRecentWorkspaces',
   'removeRecentWorkspace',
   'saveProjectOrder',
@@ -224,6 +225,14 @@ export function createHostSession(adapter) {
         throw new Error('当前宿主不支持在新标签页打开 HTML 文档。');
       }
       return adapter.files.openDocInBrowser(doc);
+    },
+    // 仅 HTTP / VS Code 宿主启用未提交非删除文件的「打开原文件」；MCP Apps 宿主固定为 false。
+    canOpenGitFile: typeof adapter.files.openGitFile === 'function',
+    async openGitFile(params) {
+      if (typeof adapter.files.openGitFile !== 'function') {
+        throw new Error('当前宿主不支持直接打开工作树文件，请改用「复制相对路径」。');
+      }
+      return adapter.files.openGitFile(params);
     },
     openFileActionLabel(item) {
       if (typeof adapter.files.openActionLabel === 'function') {

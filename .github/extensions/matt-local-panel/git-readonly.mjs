@@ -7,8 +7,14 @@ import { RequestError, isWithin } from './workspace.mjs';
 
 export const GIT_DEFAULT_TIMEOUT_MS = 10_000;
 export const GIT_LIST_MAX_BYTES = 4 * 1024 * 1024;
+export const GIT_DIFF_RAW_MAX_BYTES = 512 * 1024;
+export const GIT_PREVIEW_MAX_BYTES = 256 * 1024;
+export const GIT_PREVIEW_MAX_LINES = 2000;
+export const GIT_BINARY_SNIFF_BYTES = 8 * 1024;
 export const GIT_STATUS_MAX_ENTRIES = 2000;
 export const GIT_MAX_CONCURRENCY = 2;
+export const GIT_EMPTY_TREE_HASH = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+export const GIT_DIFF_SCOPES = Object.freeze(['staged', 'unstaged', 'untracked', 'conflict']);
 
 export const GIT_FIXED_PREFIX_ARGS = Object.freeze([
   '--no-optional-locks',
@@ -17,14 +23,22 @@ export const GIT_FIXED_PREFIX_ARGS = Object.freeze([
   '-c', 'color.ui=never',
 ]);
 
-// 供 #06 / #08 diff 与 show 复用，统一禁止外挂 diff/textconv 与 fsmonitor。
-export const GIT_DIFF_SAFETY_ARGS = Object.freeze([
-  '--no-ext-diff',
-  '--no-textconv',
+// 供 #06 / #08 diff 与 show 复用：-c 配置项必须置于子命令（diff/show）之前，子命令选项置于其后。
+export const GIT_DIFF_CONFIG_ARGS = Object.freeze([
   '-c', 'diff.external=',
   '-c', 'core.fsmonitor=false',
-  '-M',
   '-c', 'diff.renameLimit=1000',
+]);
+
+export const GIT_DIFF_COMMAND_ARGS = Object.freeze([
+  '--no-ext-diff',
+  '--no-textconv',
+  '-M',
+]);
+
+export const GIT_DIFF_SAFETY_ARGS = Object.freeze([
+  ...GIT_DIFF_CONFIG_ARGS,
+  ...GIT_DIFF_COMMAND_ARGS,
 ]);
 
 export const WORKTREE_ID_PATTERN = /^wt_[0-9a-f]{16}$/;
@@ -1132,4 +1146,705 @@ export async function getGitStatus(confirmedRoot, { worktreeId, gitRunner, env }
     entriesTruncated: parsed.entriesTruncated,
     isClean: parsed.isClean,
   });
+}
+
+function assertValidDiffScope(scope) {
+  if (typeof scope !== 'string' || !GIT_DIFF_SCOPES.includes(scope)) {
+    throw new RequestError(400, 'Diff 范围（scope）无效，仅支持 staged、unstaged、untracked、conflict。');
+  }
+  return scope;
+}
+
+function assertReadyTarget(target) {
+  if (!target.ok) {
+    const status = target.repoState === 'not-a-repo' ? 409 : 500;
+    const error = new RequestError(status, target.message || '当前目录无法执行 Git 只读查询。');
+    if (target.errorCode) error.code = target.errorCode;
+    throw error;
+  }
+  if (target.subdirMissing) {
+    const error = new RequestError(409, `该工作树中不存在子目录 \`${target.scopePrefix}\`，未放宽至全仓查看。`);
+    error.code = 'SUBDIR_MISSING';
+    throw error;
+  }
+}
+
+function buildScopedRepoPath(target, relPath) {
+  const repoPath = target.scopePrefix ? `${target.scopePrefix}/${relPath}` : relPath;
+  const scopeBase = target.subdirRealPath || target.targetWorktree.realPath;
+  const candidate = path.resolve(target.targetWorktree.realPath, repoPath);
+  if (!isWithin(scopeBase, candidate)) {
+    throw new RequestError(403, '文件路径超出当前工作区边界。');
+  }
+  return repoPath;
+}
+
+// 逐段 lstat 禁符号链接 + realpath 边界复核：用于未跟踪文件、冲突文件与打开原文件。
+export async function resolveSafeWorktreeFileNoSymlink(target, relPath) {
+  const scopeBase = target.subdirRealPath || target.targetWorktree.realPath;
+  const segments = relPath.split('/');
+  let current = scopeBase;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    current = path.join(current, segments[i]);
+    if (!isWithin(scopeBase, current)) {
+      throw new RequestError(403, '文件路径超出当前工作区边界。');
+    }
+    let stat;
+    try {
+      stat = await fs.lstat(current);
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        return { exists: false, isFile: false, isDirectory: false, filePath: null, stat: null };
+      }
+      throw new RequestError(500, `无法读取文件元信息：${error.message}`);
+    }
+    if (stat.isSymbolicLink()) {
+      throw new RequestError(403, '拒绝读取或打开符号链接路径。');
+    }
+    const isLast = i === segments.length - 1;
+    if (!isLast && !stat.isDirectory()) {
+      return { exists: false, isFile: false, isDirectory: false, filePath: null, stat: null };
+    }
+    if (isLast) {
+      let realFile;
+      try {
+        realFile = await fs.realpath(current);
+      } catch (error) {
+        if (error?.code === 'ENOENT') {
+          return { exists: false, isFile: false, isDirectory: false, filePath: null, stat: null };
+        }
+        throw new RequestError(500, `无法解析文件真实路径：${error.message}`);
+      }
+      if (!isWithin(scopeBase, realFile)) {
+        throw new RequestError(403, '文件路径超出当前工作区边界。');
+      }
+      return {
+        exists: true,
+        isFile: stat.isFile(),
+        isDirectory: stat.isDirectory(),
+        filePath: realFile,
+        stat,
+      };
+    }
+  }
+
+  return { exists: false, isFile: false, isDirectory: false, filePath: null, stat: null };
+}
+
+function sliceUtf8ToMaxBytes(text, maxBytes) {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  let end = maxBytes;
+  // 退回到合法 UTF-8 字符边界，避免截断多字节字符。
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return buf.subarray(0, end).toString('utf8');
+}
+
+export function truncatePreviewText(rawText, {
+  maxBytes = GIT_PREVIEW_MAX_BYTES,
+  maxLines = GIT_PREVIEW_MAX_LINES,
+  rawTruncated = false,
+} = {}) {
+  const normalized = normalizeLineEndings(rawText);
+  if (!normalized) {
+    return { content: '', shownLines: 0, truncated: Boolean(rawTruncated), truncatedReason: rawTruncated ? 'bytes' : null };
+  }
+
+  const hadTrailingNewline = normalized.endsWith('\n');
+  const lines = normalized.split('\n');
+  if (hadTrailingNewline) lines.pop();
+
+  // 若上游按字节流式截断且未落在换行符上，丢弃末尾可能不完整的残行。
+  if (rawTruncated && !hadTrailingNewline && lines.length > 1) {
+    lines.pop();
+  }
+
+  const kept = [];
+  let usedBytes = 0;
+  let truncated = false;
+  let truncatedReason = null;
+
+  for (const line of lines) {
+    if (kept.length >= maxLines) {
+      truncated = true;
+      truncatedReason = 'lines';
+      break;
+    }
+    const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
+    if (usedBytes + lineBytes > maxBytes) {
+      if (kept.length === 0) {
+        const clipped = sliceUtf8ToMaxBytes(line, Math.max(0, maxBytes - 1));
+        kept.push(clipped);
+        usedBytes += Buffer.byteLength(clipped, 'utf8') + 1;
+      }
+      truncated = true;
+      truncatedReason = 'bytes';
+      break;
+    }
+    kept.push(line);
+    usedBytes += lineBytes;
+  }
+
+  if (!truncated && rawTruncated) {
+    truncated = true;
+    truncatedReason = 'bytes';
+  }
+
+  const content = kept.length > 0 ? `${kept.join('\n')}\n` : '';
+  return {
+    content,
+    shownLines: kept.length,
+    truncated,
+    truncatedReason,
+  };
+}
+
+// 按上限分块流式只读文件（绝不 readFile 整文件）：首批最多 8 KiB 含 NUL 即判二进制不下发正文。
+export async function readFilePreviewStream(filePath, {
+  maxBytes = GIT_PREVIEW_MAX_BYTES,
+  maxLines = GIT_PREVIEW_MAX_LINES,
+  sniffBytes = GIT_BINARY_SNIFF_BYTES,
+} = {}) {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const chunks = [];
+    const readLimit = maxBytes + 1;
+    let totalRead = 0;
+    let sniffChecked = 0;
+
+    while (totalRead < readLimit) {
+      const toRead = Math.min(sniffBytes, readLimit - totalRead);
+      const buffer = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buffer, 0, toRead, totalRead);
+      if (bytesRead <= 0) break;
+
+      const slice = buffer.subarray(0, bytesRead);
+      if (sniffChecked < sniffBytes) {
+        const sniffWindow = slice.subarray(0, Math.min(bytesRead, sniffBytes - sniffChecked));
+        if (sniffWindow.includes(0)) {
+          return {
+            isBinary: true,
+            isEmpty: false,
+            content: '',
+            shownLines: 0,
+            truncated: false,
+            truncatedReason: null,
+          };
+        }
+        sniffChecked += sniffWindow.length;
+      }
+
+      chunks.push(slice);
+      totalRead += bytesRead;
+    }
+
+    if (totalRead === 0) {
+      return {
+        isBinary: false,
+        isEmpty: true,
+        content: '',
+        shownLines: 0,
+        truncated: false,
+        truncatedReason: null,
+      };
+    }
+
+    const rawTruncated = totalRead > maxBytes;
+    const rawBuffer = Buffer.concat(chunks, totalRead);
+    const cappedBuffer = rawTruncated ? rawBuffer.subarray(0, maxBytes) : rawBuffer;
+    const truncatedResult = truncatePreviewText(cappedBuffer.toString('utf8'), {
+      maxBytes,
+      maxLines,
+      rawTruncated,
+    });
+    return {
+      isBinary: false,
+      isEmpty: false,
+      ...truncatedResult,
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function querySingleEntryStatus(target, repoPath, relPath, gitOptions) {
+  const statusResult = await runGit(
+    ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--', repoPath],
+    { cwd: target.targetWorktree.realPath, ...gitOptions },
+  );
+  if (statusResult.exitCode !== 0) return null;
+  const parsed = parseStatusPorcelainV2(statusResult.stdoutBuffer, { scopePrefix: target.scopePrefix });
+  const matches = [];
+  for (const group of ['conflict', 'staged', 'unstaged', 'untracked']) {
+    for (const entry of parsed.groups[group]) {
+      if (entry.path === relPath) matches.push(entry);
+    }
+  }
+  return matches;
+}
+
+function formatSubmoduleSummary({ oldCommit, newCommit, dirty, untracked, submoduleState }) {
+  const commitChanged = Boolean(
+    (oldCommit && newCommit && oldCommit !== newCommit)
+    || (submoduleState && submoduleState[1] === 'C')
+    || (oldCommit && !newCommit)
+    || (!oldCommit && newCommit),
+  );
+  const hasDirty = Boolean(dirty || (submoduleState && submoduleState[2] === 'M'));
+  const hasUntracked = Boolean(untracked || (submoduleState && submoduleState[3] === 'U'));
+  const parts = [];
+  if (oldCommit && newCommit && oldCommit !== newCommit) {
+    parts.push(`提交指针变更：${oldCommit.slice(0, 7)} → ${newCommit.slice(0, 7)}`);
+  } else if (newCommit && !oldCommit) {
+    parts.push(`新增子模块提交：${newCommit.slice(0, 7)}`);
+  } else if (oldCommit && !newCommit) {
+    parts.push(`移除子模块提交：${oldCommit.slice(0, 7)}`);
+  } else if (commitChanged) {
+    parts.push('提交指针已变更');
+  }
+  if (hasDirty) parts.push('包含未提交修改');
+  if (hasUntracked) parts.push('包含未跟踪文件');
+  if (parts.length === 0) parts.push('子模块状态变更（不递归展开内部文件）');
+
+  return {
+    oldCommit: oldCommit || null,
+    newCommit: newCommit || null,
+    commitChanged,
+    dirty: hasDirty,
+    untracked: hasUntracked,
+    submoduleState: submoduleState || null,
+    summaryText: parts.join('；'),
+  };
+}
+
+function emptyDiffPayload({ scope, path: relPath, oldPath = null, worktreeId = null, ...overrides }) {
+  return {
+    worktreeId,
+    scope,
+    path: relPath,
+    oldPath,
+    kind: 'empty',
+    isBinary: false,
+    content: '',
+    truncated: false,
+    truncatedReason: null,
+    shownLines: 0,
+    additions: 0,
+    deletions: 0,
+    ...overrides,
+  };
+}
+
+export function parseGitDiffResult(rawStdout, {
+  scope,
+  path: relPath,
+  oldPath: requestedOldPath = null,
+  worktreeId = null,
+  scopePrefix = '',
+  rawTruncated = false,
+  submoduleState = null,
+  maxBytes = GIT_PREVIEW_MAX_BYTES,
+  maxLines = GIT_PREVIEW_MAX_LINES,
+} = {}) {
+  const normalized = normalizeLineEndings(rawStdout);
+  const lines = normalized ? normalized.split('\n') : [];
+
+  let oldMode = null;
+  let newMode = null;
+  let detectedOldPath = requestedOldPath;
+  let isRenameOrCopy = false;
+  let isBinary = false;
+  let isSubmodule = Boolean(submoduleState && submoduleState.startsWith('S'));
+  let firstHunkIndex = -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.startsWith('@@ ')) {
+      firstHunkIndex = i;
+      break;
+    }
+    if (line.startsWith('old mode ')) {
+      oldMode = line.slice('old mode '.length).trim();
+    } else if (line.startsWith('new mode ')) {
+      newMode = line.slice('new mode '.length).trim();
+    } else if (line.startsWith('new file mode ')) {
+      newMode = line.slice('new file mode '.length).trim();
+    } else if (line.startsWith('deleted file mode ')) {
+      oldMode = line.slice('deleted file mode '.length).trim();
+    } else if (line.startsWith('index ')) {
+      if (/\b160000\b/.test(line)) isSubmodule = true;
+    } else if (line.startsWith('rename from ') || line.startsWith('copy from ')) {
+      isRenameOrCopy = true;
+      const rawFrom = line.slice(line.indexOf('from ') + 5).trim();
+      const mapped = mapScopedPath(rawFrom, scopePrefix);
+      if (mapped.inScope && mapped.relPath) detectedOldPath = mapped.relPath;
+    } else if (line.startsWith('Binary files ') || line === 'GIT binary patch') {
+      isBinary = true;
+    }
+  }
+
+  if (oldMode === '160000' || newMode === '160000') {
+    isSubmodule = true;
+  }
+
+  // 检测 hunk 内的 Subproject commit 行（如仅工作区 dirty 的子模块 diff）。
+  let subOldCommit = null;
+  let subNewCommit = null;
+  let subDirty = false;
+  if (firstHunkIndex >= 0) {
+    for (let i = firstHunkIndex + 1; i < lines.length; i += 1) {
+      const line = lines[i];
+      const oldMatch = /^-Subproject commit ([0-9a-f]{7,40})(-dirty)?/.exec(line);
+      if (oldMatch) {
+        isSubmodule = true;
+        subOldCommit = oldMatch[1];
+        continue;
+      }
+      const newMatch = /^\+Subproject commit ([0-9a-f]{7,40})(-dirty)?/.exec(line);
+      if (newMatch) {
+        isSubmodule = true;
+        subNewCommit = newMatch[1];
+        if (newMatch[2]) subDirty = true;
+      }
+    }
+  }
+
+  if (isSubmodule) {
+    return emptyDiffPayload({
+      scope,
+      path: relPath,
+      oldPath: detectedOldPath,
+      worktreeId,
+      kind: 'submodule',
+      submoduleSummary: formatSubmoduleSummary({
+        oldCommit: subOldCommit,
+        newCommit: subNewCommit,
+        dirty: subDirty,
+        untracked: false,
+        submoduleState,
+      }),
+    });
+  }
+
+  if (isBinary) {
+    return emptyDiffPayload({
+      scope,
+      path: relPath,
+      oldPath: detectedOldPath,
+      worktreeId,
+      kind: 'binary',
+      isBinary: true,
+    });
+  }
+
+  if (firstHunkIndex >= 0) {
+    const hunkLines = [];
+    for (let i = firstHunkIndex; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (i > firstHunkIndex && line.startsWith('diff --git ')) break;
+      hunkLines.push(line);
+    }
+    const rawHunkText = hunkLines.join('\n');
+    const preview = truncatePreviewText(rawHunkText, {
+      maxBytes,
+      maxLines,
+      rawTruncated,
+    });
+
+    let additions = 0;
+    let deletions = 0;
+    if (preview.content) {
+      for (const row of preview.content.trimEnd().split('\n')) {
+        if (row.startsWith('+') && !row.startsWith('+++ ')) additions += 1;
+        else if (row.startsWith('-') && !row.startsWith('--- ')) deletions += 1;
+      }
+    }
+
+    return emptyDiffPayload({
+      scope,
+      path: relPath,
+      oldPath: detectedOldPath,
+      worktreeId,
+      kind: 'diff',
+      isBinary: false,
+      content: preview.content,
+      truncated: preview.truncated,
+      truncatedReason: preview.truncatedReason,
+      shownLines: preview.shownLines,
+      additions,
+      deletions,
+      ...(oldMode ? { oldMode } : {}),
+      ...(newMode ? { newMode } : {}),
+    });
+  }
+
+  if (isRenameOrCopy) {
+    return emptyDiffPayload({
+      scope,
+      path: relPath,
+      oldPath: detectedOldPath,
+      worktreeId,
+      kind: 'rename-only',
+      ...(oldMode ? { oldMode } : {}),
+      ...(newMode ? { newMode } : {}),
+    });
+  }
+
+  if (oldMode && newMode && oldMode !== newMode) {
+    return emptyDiffPayload({
+      scope,
+      path: relPath,
+      oldPath: detectedOldPath,
+      worktreeId,
+      kind: 'mode-only',
+      oldMode,
+      newMode,
+    });
+  }
+
+  return emptyDiffPayload({
+    scope,
+    path: relPath,
+    oldPath: detectedOldPath,
+    worktreeId,
+    kind: 'empty',
+    ...(oldMode ? { oldMode } : {}),
+    ...(newMode ? { newMode } : {}),
+  });
+}
+
+export async function getGitDiff(confirmedRoot, { worktreeId, scope: rawScope, path: rawPath, oldPath: rawOldPath } = {}, gitOptions = {}) {
+  const scope = assertValidDiffScope(rawScope);
+  const relPath = validateGitRelativePath(rawPath);
+  const relOldPath = rawOldPath !== undefined && rawOldPath !== null && rawOldPath !== ''
+    ? validateGitRelativePath(rawOldPath)
+    : null;
+
+  const target = await resolveGitTarget(confirmedRoot, { worktreeId, allowFallback: false }, gitOptions);
+  assertReadyTarget(target);
+
+  const repoPath = buildScopedRepoPath(target, relPath);
+  const repoOldPath = relOldPath ? buildScopedRepoPath(target, relOldPath) : null;
+  const resolvedWorktreeId = target.targetWorktree.id;
+
+  if (scope === 'untracked') {
+    const fileInfo = await resolveSafeWorktreeFileNoSymlink(target, relPath);
+    if (!fileInfo.exists) {
+      return emptyDiffPayload({
+        scope,
+        path: relPath,
+        worktreeId: resolvedWorktreeId,
+        kind: 'empty',
+        workingTreeDeleted: true,
+        message: '该未跟踪文件在工作区中已不存在。',
+      });
+    }
+    if (!fileInfo.isFile) {
+      return emptyDiffPayload({
+        scope,
+        path: relPath,
+        worktreeId: resolvedWorktreeId,
+        kind: 'empty',
+        message: '目标路径不是常规文本文件。',
+      });
+    }
+    const preview = await readFilePreviewStream(fileInfo.filePath);
+    if (preview.isBinary) {
+      return emptyDiffPayload({
+        scope,
+        path: relPath,
+        worktreeId: resolvedWorktreeId,
+        kind: 'binary',
+        isBinary: true,
+        byteSize: fileInfo.stat.size,
+      });
+    }
+    if (preview.isEmpty) {
+      return emptyDiffPayload({
+        scope,
+        path: relPath,
+        worktreeId: resolvedWorktreeId,
+        kind: 'empty',
+        byteSize: 0,
+      });
+    }
+    return emptyDiffPayload({
+      scope,
+      path: relPath,
+      worktreeId: resolvedWorktreeId,
+      kind: 'text',
+      isBinary: false,
+      content: preview.content,
+      truncated: preview.truncated,
+      truncatedReason: preview.truncatedReason,
+      shownLines: preview.shownLines,
+      byteSize: fileInfo.stat.size,
+    });
+  }
+
+  if (scope === 'conflict') {
+    const entries = await querySingleEntryStatus(target, repoPath, relPath, gitOptions);
+    const conflictEntry = entries?.find((entry) => entry.group === 'conflict') || null;
+    const conflictType = conflictEntry?.conflictType || null;
+    if (conflictEntry?.isSubmodule) {
+      return emptyDiffPayload({
+        scope,
+        path: relPath,
+        worktreeId: resolvedWorktreeId,
+        kind: 'submodule',
+        conflictType,
+        submoduleSummary: formatSubmoduleSummary({ submoduleState: conflictEntry.submoduleState }),
+      });
+    }
+
+    const fileInfo = await resolveSafeWorktreeFileNoSymlink(target, relPath);
+    if (!fileInfo.exists) {
+      return emptyDiffPayload({
+        scope,
+        path: relPath,
+        worktreeId: resolvedWorktreeId,
+        kind: 'empty',
+        conflictType,
+        workingTreeDeleted: true,
+        message: '该合并冲突文件在工作区中已被删除，无可预览正文。',
+      });
+    }
+    if (!fileInfo.isFile) {
+      return emptyDiffPayload({
+        scope,
+        path: relPath,
+        worktreeId: resolvedWorktreeId,
+        kind: 'empty',
+        conflictType,
+        message: '该合并冲突条目不是常规文件。',
+      });
+    }
+    const preview = await readFilePreviewStream(fileInfo.filePath);
+    if (preview.isBinary) {
+      return emptyDiffPayload({
+        scope,
+        path: relPath,
+        worktreeId: resolvedWorktreeId,
+        kind: 'binary',
+        isBinary: true,
+        conflictType,
+        byteSize: fileInfo.stat.size,
+      });
+    }
+    if (preview.isEmpty) {
+      return emptyDiffPayload({
+        scope,
+        path: relPath,
+        worktreeId: resolvedWorktreeId,
+        kind: 'empty',
+        conflictType,
+        message: '该合并冲突文件当前为空。',
+      });
+    }
+    return emptyDiffPayload({
+      scope,
+      path: relPath,
+      worktreeId: resolvedWorktreeId,
+      kind: 'conflict-text',
+      isBinary: false,
+      content: preview.content,
+      truncated: preview.truncated,
+      truncatedReason: preview.truncatedReason,
+      shownLines: preview.shownLines,
+      conflictType,
+      byteSize: fileInfo.stat.size,
+    });
+  }
+
+  // staged | unstaged
+  const isUnborn = !target.targetWorktree.head;
+  const pathspecs = repoOldPath && repoOldPath !== repoPath ? [repoOldPath, repoPath] : [repoPath];
+  const diffArgs = scope === 'staged'
+    ? [
+      ...GIT_DIFF_CONFIG_ARGS,
+      'diff',
+      ...GIT_DIFF_COMMAND_ARGS,
+      '--cached',
+      '--unified=3',
+      ...(isUnborn ? [GIT_EMPTY_TREE_HASH] : []),
+      '--',
+      ...pathspecs,
+    ]
+    : [
+      ...GIT_DIFF_CONFIG_ARGS,
+      'diff',
+      ...GIT_DIFF_COMMAND_ARGS,
+      '--unified=3',
+      '--',
+      ...pathspecs,
+    ];
+
+  let diffResult;
+  try {
+    diffResult = await runGit(diffArgs, {
+      cwd: target.targetWorktree.realPath,
+      maxBytes: GIT_DIFF_RAW_MAX_BYTES,
+      allowTruncate: true,
+      ...gitOptions,
+    });
+  } catch (error) {
+    throw new RequestError(500, error instanceof Error ? error.message : String(error));
+  }
+
+  if (diffResult.exitCode !== 0 && !diffResult.truncated) {
+    const classified = classifyGitError(diffResult.stderr);
+    const error = new RequestError(500, classified.message);
+    if (classified.errorCode) error.code = classified.errorCode;
+    throw error;
+  }
+
+  // 检查子模块状态（若 diff 已命中子模块或输出为空时，从 status 补齐脏/未跟踪标志，绝不递归子模块）。
+  let submoduleState = null;
+  if (!diffResult.stdout.trim() || /\b160000\b|Subproject commit/.test(diffResult.stdout)) {
+    const entries = await querySingleEntryStatus(target, repoPath, relPath, gitOptions);
+    const subEntry = entries?.find((entry) => entry.isSubmodule) || null;
+    if (subEntry) submoduleState = subEntry.submoduleState;
+  }
+
+  return parseGitDiffResult(diffResult.stdout, {
+    scope,
+    path: relPath,
+    oldPath: relOldPath,
+    worktreeId: resolvedWorktreeId,
+    scopePrefix: target.scopePrefix,
+    rawTruncated: diffResult.truncated,
+    submoduleState,
+  });
+}
+
+// HTTP 专属「打开原文件」校验：白名单工作树 + 子目录边界 + 必须为当前未提交非删除常规文件 + 逐段 lstat 禁符号链接。
+export async function resolveOpenableGitFile(confirmedRoot, { worktreeId, path: rawPath } = {}, gitOptions = {}) {
+  const relPath = validateGitRelativePath(rawPath);
+  const target = await resolveGitTarget(confirmedRoot, { worktreeId, allowFallback: false }, gitOptions);
+  assertReadyTarget(target);
+
+  const repoPath = buildScopedRepoPath(target, relPath);
+  const fileInfo = await resolveSafeWorktreeFileNoSymlink(target, relPath);
+  if (!fileInfo.exists) {
+    const error = new RequestError(409, '该文件在工作区中已删除或不存在，无法打开原文件。');
+    error.code = 'FILE_DELETED';
+    throw error;
+  }
+  if (!fileInfo.isFile) {
+    throw new RequestError(400, '目标路径不是可打开的常规文件。');
+  }
+
+  const matches = await querySingleEntryStatus(target, repoPath, relPath, gitOptions);
+  if (!matches || matches.length === 0) {
+    throw new RequestError(403, '仅允许打开当前未提交变更清单中的文件。');
+  }
+
+  return {
+    worktreeId: target.targetWorktree.id,
+    relativePath: relPath,
+    filePath: fileInfo.filePath,
+  };
 }
