@@ -286,15 +286,17 @@ export function deriveCardFilterView(snapshot, filters = {}) {
     const initiallyShownParentIds = new Set(orderedParents
       .filter((parent) => visibleIds.has(parent.id) || contextParentIds.has(parent.id))
       .map((parent) => parent.id));
+    const hasFacetFilter = selectedTypes.size > 0 || selectedLabels.size > 0 || hasSearchTerms(terms);
 
     // 未完成模式先应用检索词、Type、Label，再套用「未完成」状态：
-    // 未完成父票即使自己没命中、也没有未完成子票命中，只要已完成子票命中就带出；
-    // 已结束父票不因已完成子票而无端出现，但原先已经作为未完成子票上下文显示时保持原样。
+    // 有筛选时，已完成子票命中就能带出所属父票（包括已结束父票）作为上下文；
+    // 没有任何检索词、Type、Label 时不凭已完成子票把已结束父票带进未完成基线；
+    // 原先已经作为未完成子票上下文显示的父票保持原样。
     const completedSections = [];
     if (status === 'unfinished') {
       const claimedCompletedIds = new Set();
       for (const parent of orderedParents) {
-        if (isEndedCard(parent) && !initiallyShownParentIds.has(parent.id)) continue;
+        if (isEndedCard(parent) && !initiallyShownParentIds.has(parent.id) && !hasFacetFilter) continue;
         const completed = [];
         for (const childId of parent.childIds || []) {
           if (claimedCompletedIds.has(childId)) continue;

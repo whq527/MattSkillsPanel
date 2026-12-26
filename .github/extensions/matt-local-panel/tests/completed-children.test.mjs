@@ -171,6 +171,34 @@ test('facets run before unfinished status so completed-only matches bring their 
   assert.equal(none.visibleCount, 0);
 });
 
+test('active filters bring completed matches under ended parents without changing the unfiltered baseline', () => {
+  const { snapshot, spec, map } = fixture();
+  const endedSnapshot = {
+    ...snapshot,
+    parents: snapshot.parents.map((parent) => ({ ...parent, status: 'done' })),
+  };
+
+  const baseline = deriveCardFilterView(endedSnapshot, { status: 'unfinished' });
+  const baselineDeploy = baseline.groups.find((group) => group.key === 'feature:deploy');
+  assert.deepEqual(
+    baselineDeploy.parents.map(({ parent }) => parent.id),
+    [spec.id],
+    '没有任何筛选时，已结束地图父票不会仅凭其已完成子票进入未完成基线',
+  );
+
+  const filtered = deriveCardFilterView(endedSnapshot, { status: 'unfinished', text: '04' });
+  const filteredDeploy = filtered.groups.find((group) => group.key === 'feature:deploy');
+  assert.deepEqual(filteredDeploy.children, []);
+  assert.deepEqual(filteredDeploy.parents.map(({ parent, matched }) => [parent.id, matched]), [[map.id, false]]);
+  assert.deepEqual(sectionSummary(filteredDeploy), [{
+    parentId: map.id,
+    count: 1,
+    children: ['t4'],
+    tiers: [['implementation', ['t4']]],
+  }], '检索词只命中已结束父票下的已完成子票时，也带出该父票上下文');
+  assert.equal(filtered.visibleCount, 1);
+});
+
 test('only the unfinished mode derives completed child sections', () => {
   const { snapshot } = fixture();
   for (const status of ['all', 'ended', 'blocked']) {
