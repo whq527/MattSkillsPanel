@@ -1447,7 +1447,7 @@ test('reports an unreadable MATT_PANEL_SKILLS_DIR probe path as unknown while st
   }
 });
 
-test('the skills entry ends the first-row right group; project tabs replace the old history dropdown; skills still copy only slash commands', async (t) => {
+test('the skills entry ends the first-row right group and project tabs replace the old history dropdown', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
   const client = await (await fetch(new URL('/client.js', panel.url))).text();
@@ -1512,14 +1512,6 @@ test('the skills entry ends the first-row right group; project tabs replace the 
   assert.match(styles, /button:where\(:not\(\.project-tab-name\)/);
   assert.ok(html.indexOf('id="skill-view"') > html.indexOf('id="prompt-template-view"'), '技能视图与任务视图分离');
 
-  const copyStart = client.indexOf('async function copySkillCommand');
-  assert.ok(copyStart > 0, 'client 提供复制技能命令的实现');
-  const copyBlock = client.slice(copyStart, client.indexOf('\nasync function', copyStart + 10));
-  assert.match(copyBlock, /writeClipboard\(skill\.command\)/);
-  assert.doesNotMatch(copyBlock, /summary|detail|markdown|invocation/);
-  const writeStart = client.indexOf('async function writeClipboard');
-  const writeBlock = client.slice(writeStart, client.indexOf('\nasync function', writeStart + 10));
-  assert.match(writeBlock, /host\.writeClipboard\(text\)/, '只允许写入传入文本');
   assert.equal((httpAdapter.match(/clipboard\.writeText\(/g) || []).length, 1,
     '剪贴板写入收敛到一处，避免各路径重复守卫');
   assert.match(client, /listSkills\(\)/);
@@ -1536,6 +1528,38 @@ test('the skills entry ends the first-row right group; project tabs replace the 
   assert.match(commandGroupStyle, /flex-wrap:\s*wrap/, '窄屏下徽章可换行，不挤占短说明列');
   assert.match(commandGroupStyle, /min-width:\s*0/, '命令列可收缩，不撑破三列网格');
   assert.match(styles, /\.skill-load\s*\{/);
+});
+
+test('skill copy writes only the browser slash command or the reference resolved by Codex', async (t) => {
+  const panel = await createPanel(t);
+  const client = await (await fetch(new URL('/client.js', panel.url))).text();
+  const writeStart = client.indexOf('async function writeClipboard');
+  const copyStart = client.indexOf('async function copySkillCommand');
+  const copyEnd = client.indexOf('\nasync function', copyStart + 10);
+  assert.ok(writeStart >= 0 && copyStart > writeStart && copyEnd > copyStart);
+  const clipboardWrites = [];
+  const host = {
+    transport: {},
+    writeClipboard: async (text) => { clipboardWrites.push(text); },
+  };
+  const copySkillCommand = new Function(
+    'host', 'setNotice',
+    `${client.slice(writeStart, copyEnd)}\nreturn copySkillCommand;`,
+  )(host, (message, isError) => { if (isError) assert.fail(message); });
+
+  const skill = { name: 'tdd', command: '/tdd', summary: '技能说明', detail: '技能正文' };
+  await copySkillCommand(skill);
+  assert.deepEqual(clipboardWrites, ['/tdd']);
+
+  const requests = [];
+  const reference = '[$tdd](C:/tdd/SKILL.md)';
+  host.transport.getSkillReference = async (name) => {
+    requests.push(name);
+    return { reference };
+  };
+  await copySkillCommand(skill);
+  assert.deepEqual(requests, ['tdd']);
+  assert.deepEqual(clipboardWrites, ['/tdd', reference]);
 });
 
 test('reports a missing skill catalog instead of an empty or invented list', async (t) => {

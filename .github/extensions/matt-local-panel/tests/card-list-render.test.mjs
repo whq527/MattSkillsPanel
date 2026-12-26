@@ -13,6 +13,7 @@ import {
   buildSpecSupplementPrompt,
 } from '../actions.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
+import { buildForClipboard } from '../prompts.mjs';
 
 class FakeElement {
   constructor(tagName) {
@@ -311,6 +312,7 @@ test('map conversion and spec splitting copy only the prompt from the current te
     'buildSpecImplementPrompt',
     'buildSpecSplitPrompt',
     'buildSpecSupplementPrompt',
+    'buildForClipboard',
     'promptConfiguration',
     'snapshot',
     'snapshotStale',
@@ -334,6 +336,7 @@ test('map conversion and spec splitting copy only the prompt from the current te
     buildSpecImplementPrompt,
     buildSpecSplitPrompt,
     buildSpecSupplementPrompt,
+    buildForClipboard,
     promptConfiguration,
     snapshot,
     snapshotStale,
@@ -372,10 +375,10 @@ test('map conversion and spec splitting copy only the prompt from the current te
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
 
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].isError, false, notices[0].message);
   assert.deepEqual(clipboardWrites, ['/custom-to-spec\nD:/work/demo/.scratch/demo/map.md\n自定义转规格正文']);
   assert.deepEqual(reads, ['getPromptTemplateConfig']);
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0].isError, false);
   assert.match(notices[0].message, /已复制「示例探索地图」提示词。仅复制，不会创建、切换、预填或发送会话。/);
   assert.deepEqual(mapItem, before, '点击复制提示词不得修改票据对象、正文或状态');
 
@@ -387,6 +390,8 @@ test('map conversion and spec splitting copy only the prompt from the current te
   const [split] = collect(createCardAction(spec), (node) => node.attributes['aria-label'] === '执行「拆票」：复制提示词');
   split.listeners.click[0]();
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(notices.length, 2);
+  assert.equal(notices[1].isError, false, notices[1].message);
   assert.deepEqual(clipboardWrites.slice(1), ['/custom-split\nD:/work/demo/.scratch/demo/spec.md\n自定义拆票正文']);
   assert.deepEqual(spec, specBefore);
 });
