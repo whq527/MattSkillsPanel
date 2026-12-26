@@ -204,7 +204,7 @@ function describeActionText(kind, label, commandId, textId, values, configuratio
   };
 }
 
-export function buildActionPrompt(item, configuration, root = '') {
+function progressionRefusal(item) {
   if (!item || typeof item !== 'object') throw new TypeError('需要一个已解析的本地 Markdown 对象。');
   if (isUnreadable(item)) {
     return unavailable('这个文件当前无法读取；没有以缓存内容生成提示词。修复读取原因后再试。');
@@ -221,6 +221,26 @@ export function buildActionPrompt(item, configuration, root = '') {
   if (isCompletedStatus(item.status)) {
     return unavailable(`${objectNoun(item)}已处于完成态（Status：${item.status}），没有可执行的后续动作。`);
   }
+  return null;
+}
+
+// 拆票只依赖规格自身，已有票的覆盖范围由 /to-tickets 重新读取核对。
+export function buildSpecSplitPrompt(item, configuration, root = '') {
+  const refusal = progressionRefusal(item);
+  if (refusal) return refusal;
+  if (item.kind !== 'spec' || item.virtual) return unavailable('「拆票」只对已确认的规格可用。');
+  return describeAction(
+    'specSplit',
+    CONTAINER_LABELS.specSplit,
+    CONTAINER_TEMPLATES.specSplit.template,
+    containerValues(item, 'specSplit', root),
+    configuration,
+  );
+}
+
+export function buildActionPrompt(item, configuration, root = '') {
+  const refusal = progressionRefusal(item);
+  if (refusal) return refusal;
   if (ownershipUnconfirmed(item)) {
     // 未知父级的票可能是决策票，但 Type 本身没定；分诊模板不依赖 ticketType。
     return describeActionText(

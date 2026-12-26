@@ -1,4 +1,4 @@
-import { buildActionPrompt, buildMapAdvancePrompt, buildMapToSpecPrompt, buildParentClosePrompt, buildSpecImplementPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
+import { buildActionPrompt, buildMapAdvancePrompt, buildMapToSpecPrompt, buildParentClosePrompt, buildSpecImplementPrompt, buildSpecSplitPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
@@ -2123,7 +2123,7 @@ function createCardTools(item) {
 // 探索地图列首常驻「转规格」，随后并列「推进/补充」与「收口」；
 // 规格卡片并列常驻「补充规格并建票」与不卡 100% 进度的「收口」。
 function actionBuildersFor(item) {
-  if (item.kind === 'spec') return [buildActionPrompt, buildSpecImplementPrompt, buildSpecSupplementPrompt, buildParentClosePrompt];
+  if (item.kind === 'spec') return [buildActionPrompt, buildSpecSplitPrompt, buildSpecImplementPrompt, buildSpecSupplementPrompt, buildParentClosePrompt];
   if (item.kind === 'map') return [buildMapToSpecPrompt, buildActionPrompt, buildMapAdvancePrompt, buildParentClosePrompt];
   return [buildActionPrompt];
 }

@@ -10,6 +10,7 @@ import {
   buildMapToSpecPrompt as generateMapToSpecPrompt,
   buildParentClosePrompt as generateParentClosePrompt,
   buildSpecImplementPrompt as generateSpecImplementPrompt,
+  buildSpecSplitPrompt,
   buildSpecSupplementPrompt as generateSpecSupplementPrompt,
   buildShortcutPrompt as generateShortcutPrompt,
   handoffTimestamp,
@@ -550,6 +551,21 @@ test('spec containers pick split, execute or complete from their own child progr
   assert.equal(done.text.startsWith('/'), false);
   assert.ok(done.text.includes('2/2'));
   assertFullyExpanded(done.text);
+});
+
+test('split prompts reconcile all existing tickets before planning incremental work', () => {
+  for (const done of [0, 1]) {
+    const spec = parent({ progress: { done, total: 1, percent: done * 100 } });
+    const { text } = buildSpecSplitPrompt(spec, defaultPromptConfiguration, 'D:\\work\\demo');
+    assert.deepEqual(text.split('\n').slice(0, 2), ['/to-tickets', 'D:/work/demo/.scratch/demo/spec.md']);
+    assert.match(text, /所有实施票.*已结束/);
+    assert.match(text, /工作范围和验收条件/);
+    assert.match(text, /部分覆盖只补差额.*原票号/);
+    assert.match(text, /无法完整读取.*取消.*先向用户确认/);
+    assert.match(text, /现有实施票已覆盖规格，无需新增.*不创建票.*不.*拆票记录/);
+    assert.match(text, /本次新增.*编号.*累计实施票数/);
+    assertFullyExpanded(text);
+  }
 });
 
 test('a ticket in review is routed to code-review, not the wayfinder fallback', () => {

@@ -9,6 +9,7 @@ import {
   buildMapToSpecPrompt,
   buildParentClosePrompt,
   buildSpecImplementPrompt,
+  buildSpecSplitPrompt,
   buildSpecSupplementPrompt,
 } from '../actions.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
@@ -134,6 +135,7 @@ test('createCardAction renders commandless parent closeout at any progress and d
     'buildMapToSpecPrompt',
     'buildMapAdvancePrompt',
     'buildSpecImplementPrompt',
+    'buildSpecSplitPrompt',
     'buildSpecSupplementPrompt',
     'buildParentClosePrompt',
     'promptConfiguration',
@@ -152,6 +154,7 @@ test('createCardAction renders commandless parent closeout at any progress and d
     buildMapToSpecPrompt,
     buildMapAdvancePrompt,
     buildSpecImplementPrompt,
+    buildSpecSplitPrompt,
     buildSpecSupplementPrompt,
     buildParentClosePrompt,
     promptConfiguration,
@@ -194,22 +197,30 @@ test('createCardAction renders commandless parent closeout at any progress and d
     { secondary: true, texts: ['收口'] },
   ]);
 
-  // 未满 100% 规格：主按钮 + 补充规格并建票 + 次级无命令「收口」，带命令按钮统一显示中文说明 + 命令。
-  assert.deepEqual(buttonSummary(createCardAction(makeParent())), [
-    { secondary: false, texts: ['执行', '/implement-spec'] },
-    { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
-    { secondary: true, texts: ['收口'] },
-  ]);
+  for (const [done, total] of [[0, 1], [0, 3], [1, 3], [1, 1], [3, 3]]) {
+    const progress = { done, total, percent: Math.round(done / total * 100) };
+    const buttons = buttonSummary(createCardAction(makeParent({ progress })));
+    assert.deepEqual(buttons, [
+      { secondary: false, texts: done === total ? ['收口'] : ['执行', '/implement-spec'] },
+      { secondary: true, texts: ['拆票', '/to-tickets'] },
+      { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
+      ...(done === total ? [] : [{ secondary: true, texts: ['收口'] }]),
+    ], `${done}/${total}`);
+  }
 
-  // 100% 规格：主按钮即「收口」，不再重复次级「收口」，仍保留「补充规格并建票」。
-  assert.deepEqual(buttonSummary(createCardAction(makeParent({ progress: { done: 3, total: 3, percent: 100 } }))), [
-    { secondary: false, texts: ['收口'] },
-    { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
-  ]);
+  for (const status of ['done', 'resolved', 'closed', 'wontfix']) {
+    for (const progress of [{ done: 0, total: 0 }, { done: 0, total: 1 }, { done: 1, total: 1 }]) {
+      assert.deepEqual(buttonSummary(createCardAction(makeParent({ status, progress }))), [
+        { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
+      ], status);
+    }
+  }
 
-  // 终态规格：无「收口」，仅保留「补充规格并建票」。
-  assert.deepEqual(buttonSummary(createCardAction(makeParent({ status: 'closed', progress: { done: 3, total: 3, percent: 100 } }))), [
-    { secondary: true, texts: ['补充规格并建票', '/grill-with-docs'] },
+  for (const invalid of [{ virtual: true }, { readError: 'error' }, { status: '未读取' }, { recognition: '格式冲突' }]) {
+    assert.deepEqual(buttonSummary(createCardAction(makeParent(invalid))), []);
+  }
+  assert.deepEqual(buttonSummary(createCardAction(makeParent({ childrenKnown: false, progress: null }))), [
+    { secondary: true, texts: ['拆票', '/to-tickets'] },
   ]);
 
   // 0/0 探索地图：主按钮「转规格 /to-spec」+ 次级「检查 /wayfinder」与「收口」，不重复第二个 /wayfinder。
@@ -267,13 +278,14 @@ test('createCardAction renders commandless parent closeout at any progress and d
   assert.equal(collect(wontfixMapRow, (node) => node.className === 'action-unavailable').length, 1);
 });
 
-test('clicking map to-spec copies only the prompt rebuilt from the current template configuration', async () => {
+test('map conversion and spec splitting copy only the prompt from the current template configuration', async () => {
   const { config: promptConfiguration } = await loadPromptConfiguration(extensionDirectory);
   const customized = {
     ...promptConfiguration,
     overrides: {
       ...promptConfiguration.overrides,
       mapToSpec: '/custom-to-spec\n{url}\n自定义转规格正文',
+      specSplit: '/custom-split\n{url}\n自定义拆票正文',
     },
   };
   const clipboardWrites = [];
@@ -297,6 +309,7 @@ test('clicking map to-spec copies only the prompt rebuilt from the current templ
     'buildMapAdvancePrompt',
     'buildParentClosePrompt',
     'buildSpecImplementPrompt',
+    'buildSpecSplitPrompt',
     'buildSpecSupplementPrompt',
     'promptConfiguration',
     'snapshot',
@@ -319,6 +332,7 @@ test('clicking map to-spec copies only the prompt rebuilt from the current templ
     buildMapAdvancePrompt,
     buildParentClosePrompt,
     buildSpecImplementPrompt,
+    buildSpecSplitPrompt,
     buildSpecSupplementPrompt,
     promptConfiguration,
     snapshot,
@@ -364,4 +378,15 @@ test('clicking map to-spec copies only the prompt rebuilt from the current templ
   assert.equal(notices[0].isError, false);
   assert.match(notices[0].message, /已复制「示例探索地图」提示词。仅复制，不会创建、切换、预填或发送会话。/);
   assert.deepEqual(mapItem, before, '点击复制提示词不得修改票据对象、正文或状态');
+
+  const spec = {
+    kind: 'spec', status: 'open', title: '示例规格', relativePath: '.scratch/demo/spec.md',
+    childrenKnown: true, progress: { done: 0, total: 1, percent: 0 },
+  };
+  const specBefore = structuredClone(spec);
+  const [split] = collect(createCardAction(spec), (node) => node.attributes['aria-label'] === '执行「拆票」：复制提示词');
+  split.listeners.click[0]();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(clipboardWrites.slice(1), ['/custom-split\nD:/work/demo/.scratch/demo/spec.md\n自定义拆票正文']);
+  assert.deepEqual(spec, specBefore);
 });
