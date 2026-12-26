@@ -691,28 +691,72 @@ async function getIssue(root, args) {
 }
 
 async function listIssues(root, args) {
-  assertKeys(args, ['feature', 'kind', 'ticketType', 'status', 'blocked']);
+  assertKeys(args, ['feature', 'kind', 'ticketType', 'status', 'blocked', 'compact', 'pageSize', 'cursor']);
+  if (args.compact !== undefined && typeof args.compact !== 'boolean') throw new Error('compact 必须是布尔值。');
+  if (args.pageSize !== undefined && (!Number.isSafeInteger(args.pageSize) || args.pageSize < 1 || args.pageSize > 500)) throw new Error('pageSize 必须是 1 到 500 的整数。');
+  if (args.cursor !== undefined && typeof args.cursor !== 'string') throw new Error('cursor 必须是文本。');
   const feature = args.feature === undefined ? null : featureValue(args.feature);
   const kind = args.kind === undefined ? null : kindValue(args.kind);
   if (args.ticketType !== undefined && !TICKET_TYPES.has(args.ticketType)) throw new Error('ticketType 无效。');
   if (args.status !== undefined && typeof args.status !== 'string') throw new Error('status 必须是文本。');
   if (args.blocked !== undefined && typeof args.blocked !== 'boolean') throw new Error('blocked 必须是布尔值。');
-  const { result } = await scanWorkspace(root);
+  const { result, bodies } = await scanWorkspace(root);
   const candidates = [...result.parents, ...result.tickets].filter((record) => !record.virtual);
-  const items = candidates.filter((record) => (!feature || record.relativePath.startsWith(`.scratch/${feature}/`))
+  const records = candidates.filter((record) => (!feature || record.relativePath.startsWith(`.scratch/${feature}/`))
       && (!kind || record.kind === kind)
       && (args.ticketType === undefined || record.ticketType === args.ticketType)
       && (args.status === undefined || normalized(record.status) === normalized(args.status)))
     .filter((record) => {
       if (args.blocked === undefined) return true;
       return args.blocked ? !!record.blocked : !record.blocked;
-    })
-    .map((record) => ({
+    });
+  const compact = args.compact === true || args.pageSize !== undefined || args.cursor !== undefined;
+  if (!compact) {
+    const items = records.map((record) => ({
       number: record.ticketNumber ? Number(record.ticketNumber) : null, relativePath: record.relativePath,
       kind: record.kind, ticketType: record.ticketType ?? null, ticketTypeSource: record.ticketTypeSource, category: record.category, title: record.title, status: record.status,
       assignee: record.assignee, blockedBy: record.blockedBy, recognition: record.recognition,
     }));
-  return receipt('saved', '已列出符合条件的 Markdown 对象。', { items });
+    return receipt('saved', '已列出符合条件的 Markdown 对象。', { items });
+  }
+  const items = [];
+  const errors = [...result.errors];
+  const totals = { spec: 0, map: 0, ticket: 0, total: 0 };
+  for (const record of records) {
+    const { id, featureName, kind, relativePath, title, status, ticketNumber, duplicateTicketNumber } = record;
+    const raw = bodies.get(id)?.markdown;
+    if (raw === undefined) continue; // 读取失败已由 scanWorkspace 逐项记录。
+    const number = Number(ticketNumber);
+    try {
+      featureValue(featureName);
+      if (kind === 'ticket') {
+        if (duplicateTicketNumber) throw new Error('票号重复，无法唯一读取。');
+        if (!Number.isSafeInteger(number) || number < 1 || String(number).padStart(2, '0') !== ticketNumber) {
+          throw new Error('文件名缺少可直接读取的规范票号。');
+        }
+      }
+    } catch (error) {
+      errors.push({ relativePath, reason: errorMessage(error) });
+      continue;
+    }
+    items.push({
+      feature: featureName, kind, ...(kind === 'ticket' ? { number } : {}), relativePath, title, status,
+      digest: raw.startsWith('\uFEFF') ? digest(raw.slice(1)) : record.contentHash,
+    });
+    totals[kind] += 1;
+  }
+  totals.total = items.length;
+  const version = digest(JSON.stringify([root, feature, kind, args.ticketType, args.status, args.blocked, items, errors]));
+  const cursorAt = (offset) => offset + '.' + digest(version + ':' + offset);
+  const offset = args.cursor === undefined ? 0 : Number(args.cursor.split('.', 1)[0]);
+  if (args.cursor !== undefined && (!Number.isSafeInteger(offset) || offset <= 0 || offset >= items.length || args.cursor !== cursorAt(offset))) {
+    throw new Error('游标无效或扫描数据已变化；请从第一页重新列出。');
+  }
+  const end = offset + (args.pageSize ?? 100);
+  return receipt('saved', '已列出符合条件的 Markdown 对象。', {
+    items: items.slice(offset, end), totals, nextCursor: end < items.length ? cursorAt(end) : null,
+    scanComplete: errors.length === 0, errors,
+  });
 }
 
 async function patchIssue(root, args, now = () => new Date()) {
@@ -949,6 +993,7 @@ const schemas = {
       feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] },
       ticketType: { type: 'string', enum: ['research', 'prototype', 'grilling', 'task'] },
       status: { type: 'string' }, blocked: { type: 'boolean' },
+      compact: { type: 'boolean' }, pageSize: { type: 'integer', minimum: 1, maximum: 500 }, cursor: { type: 'string' },
     },
   },
   patch: {

@@ -738,6 +738,83 @@ test('create is idempotent by ticket type and normalized title; list returns sum
   assert.equal(Object.hasOwn(listed.data.items[0], 'markdown'), false);
 });
 
+test('compact issue_list pages stable scan results and reports scan completeness', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'page', 'spec.md', '\uFEFF# Page spec\n\nStatus: open\n');
+  await put(root, 'page', 'map.md', '# Page map\n\nStatus: closed\n');
+  await put(root, 'page', 'issues/01-one.md', '# 01: One\n\nType: task\nStatus: open\n');
+  await put(root, 'page', 'issues/02-two.md', '# 02: Two\n\nType: task\nStatus: done\n');
+  const first = await call(tools, 'list', { compact: true, pageSize: 2 }, root);
+  assert.equal(first.status, 'saved');
+  assert.equal(first.data.items.length, 2);
+  assert.equal(first.data.scanComplete, true);
+  assert.ok(first.data.nextCursor);
+  const second = await call(tools, 'list', { compact: true, pageSize: 2, cursor: first.data.nextCursor }, root);
+  assert.equal(second.data.items.length, 2);
+  assert.equal(second.data.nextCursor, null);
+  const legacy = await call(tools, 'list', {}, root);
+  assert.deepEqual([...first.data.items, ...second.data.items].map((item) => item.relativePath),
+    legacy.data.items.map((item) => item.relativePath));
+  assert.deepEqual(first.data.totals, { spec: 1, map: 1, ticket: 2, total: 4 });
+  const done = await call(tools, 'list', { compact: true, status: 'done', kind: 'ticket' }, root);
+  assert.deepEqual(done.data.items.map((item) => item.number), [2]);
+  assert.deepEqual(Object.keys(first.data.items[0]).sort(), ['digest', 'feature', 'kind', 'relativePath', 'status', 'title']);
+});
+
+test('compact issue_list rejects stale and malformed cursors and distinguishes an empty result', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'cursor', 'spec.md', '# Cursor spec\n\nStatus: open\n');
+  await put(root, 'cursor', 'issues/01-task.md', validTask('Task'));
+  const empty = await call(tools, 'list', { compact: true, feature: 'missing' }, root);
+  assert.deepEqual(empty.data.items, []);
+  assert.equal(empty.data.nextCursor, null);
+  assert.equal(empty.data.scanComplete, true);
+  const first = await call(tools, 'list', { compact: true, pageSize: 1 }, root);
+  assert.ok(first.data.nextCursor);
+  assert.equal((await call(tools, 'list', { compact: true, cursor: 'not-a-cursor' }, root)).status, 'rejected');
+  await put(root, 'cursor', 'map.md', '# Changed map\n\nStatus: open\n');
+  const stale = await call(tools, 'list', { compact: true, pageSize: 1, cursor: first.data.nextCursor }, root);
+  assert.equal(stale.status, 'rejected');
+  assert.match(stale.message, /重新列出/);
+});
+
+test('compact issue_list includes independent tickets and binds BOM digests to issue_get', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const text = '\uFEFF# 01: Independent\n\nType: task\nStatus: open\n';
+  await put(root, 'solo', 'issues/01-independent.md', text);
+  const listed = await call(tools, 'list', { compact: true }, root);
+  assert.equal(listed.data.items.length, 1);
+  assert.equal(listed.data.items[0].feature, 'solo');
+  assert.equal(listed.data.items[0].number, 1);
+  const read = await call(tools, 'get', { feature: 'solo', kind: 'ticket', number: 1 }, root);
+  assert.equal(listed.data.items[0].digest, read.data.digest);
+});
+
+test('compact issue_list reports duplicate and unlocatable ticket identities as incomplete scans', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'dupes', 'issues/01-first.md', '# 01: First\n\nType: task\n');
+  await put(root, 'dupes', 'issues/01-second.md', '# 1: Second\n\nType: task\n');
+  await put(root, 'dupes', 'issues/un-numbered.md', '# Unnumbered\n\nType: task\n');
+  await put(root, 'dupes', 'spec.md', '# Spec');
+  await put(root, 'dupes', 'map.md', '# Map');
+  await put(root, 'dupes', 'issues/03-big.md', 'x'.repeat(1024 * 1024 + 1));
+  const first = await call(tools, 'list', { compact: true, pageSize: 1 }, root);
+  assert.ok(first.data.nextCursor);
+  assert.equal(first.data.scanComplete, false);
+  const last = await call(tools, 'list', { compact: true, pageSize: 1, cursor: first.data.nextCursor }, root);
+  assert.equal(last.data.nextCursor, null);
+  assert.equal(last.data.scanComplete, false);
+  assert.deepEqual(last.data.errors, first.data.errors);
+  assert.equal(last.data.errors.filter(({ reason }) => /重复/.test(reason)).length, 2);
+  assert.ok(last.data.errors.some(({ relativePath, reason }) => relativePath.endsWith('03-big.md') && reason.includes('1 MiB')));
+  assert.ok(last.data.errors.some(({ relativePath }) => relativePath.endsWith('un-numbered.md')));
+  assert.equal(last.data.totals.ticket, 0);
+});
+
 test('patching a Chinese-keyed status rewrites that same row instead of inserting a second Status', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
