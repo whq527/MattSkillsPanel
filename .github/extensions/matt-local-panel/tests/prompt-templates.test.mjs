@@ -310,6 +310,9 @@ test('suggestion review edits survive reload and expand shared tools when copied
   const { config } = await loadPromptConfiguration(directory);
   const { text } = buildShortcutPrompt(template.id, {}, config);
   assert.match(text, /我的盘点规则$/);
+  assert.match(text, /expectedDigest.*bodyDigest/s);
+  assert.match(text, /逐张读回.*成功、失败.*待处理/);
+  assert.match(text, /重试前.*已有目标.*已写回来源.*只补.*重复建票/);
   assert.match(text, /matt-issue_get/);
   assert.doesNotMatch(text, /\{\{shared:/);
 });
