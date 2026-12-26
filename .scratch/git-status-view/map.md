@@ -1,7 +1,7 @@
 # 面板新增「Git」一级只读视图
 
-Status: open
-Updated: 2026-12-26 09:57:40
+Status: closed
+Updated: 2026-12-26 14:03:58
 
 ## Destination
 
@@ -30,14 +30,14 @@ Updated: 2026-12-26 09:57:40
 
 <!-- 索引：每关闭一张决策票追加一行要点与链接，细节留在各票内 -->
 - [01: 定夺 AI 会话新建 Worktree 的发现、展示与切换口径](issues/01-定夺-ai-会话新建-worktree-的发现-展示与切换口径.md)：仅在 ≥2 个非 `bare` 工作树时露出切换器（`prunable` 禁用标失效、`locked` 可只读观测）；切换仅改 Git 视图的观测工作树且只提供「复制路径」，不动顶栏项目与顺序文件；不预探测其他工作树脏状态；同项目切页保态、切项目复位、失效自动回退并顶部非阻塞提示；严格按现查 porcelain 白名单 + 同相对子目录 pathspec 授权；已同步 `GLOSSARY.md`（Git 视图 / 关联工作树 / 观测工作树），宽窄栏视觉与紧凑模式精简（优先列未提交文件清单）交棒 `#02` 与 `#04` 原型，ADR 归 `#03` 合并评估。
-- [02: 定夺未提交变更、历史提交与 Diff 预览的交互与快捷动作口径](issues/02-定夺未提交变更-历史提交与-diff-预览的交互与快捷动作口径.md)：修订窄栏策略为「`≤800px` 仅展示精简状态条 + 未提交文件清单与文件级快捷动作，隐藏『历史』且不做 Diff 预览」；宽屏「未提交」按冲突/已暂存/未暂存/未跟踪分组（空组隐藏、无列表 `+/-`、本地路径过滤、`MM` 头部标范围并可互切）；宽屏「历史」改 Fork 式上下分栏（顶部 50 条分页+服务端 `git log` 过滤列表，底部单行摘要条+可展开元信息小面板+左扁平变更文件含 `+/-`+右单栏 Unified Diff，默认自动加载首文件）；Diff 双行号+`+`/`-` 前缀+默认横滚带折行开关，未跟踪文本用带行号纯文本只读预览、超大 Diff 保留前部并显式截断提示；快捷动作覆盖复制相对路径/分支/短与完整 hash/提交摘要，未提交非删除文件在浏览器/VS Code 启用「打开原文件」（Agent 宿主不支持或不合适时禁用）；切页保态、切项目复位、他页刷新置 `stale`、本页刷新保选或平滑回退；不增术语与 ADR，交棒 `#03` 与 `#04`。
-- [03: 定夺 Git 只读采集协议、安全护栏与边缘仓库语义](issues/03-定夺-git-只读采集协议-安全护栏与边缘仓库语义.md)：纯 Node `spawn('git', { shell: false })` 只读护栏（禁交互/可选锁/外挂 diff 与 fsmonitor、受控 `-M` `renameLimit=1000`、保留用户 gitconfig、10s/15s 超时、列表 `4 MiB`/diff `512 KiB` 流式熔断、不阻塞主队列的每实例独立并发 2 + 前后端双层作废）；双端对称 5 接口（`getGitStatus` / `getGitDiff` / `listGitCommits` / `getGitCommitDetail` / `getGitCommitFileDiff`）+ 不透明 `worktreeId`（`wt_<16hex>`）现查白名单与 `worktreeFallback` / `409 WORKTREE_UNAVAILABLE` 回退；`listGitCommits` 流式 Node 侧 OR 过滤（5000 条扫描上限显式标截断）；`canOpenGitFile` 仅在 HTTP/VS Code 启用、MCP Apps 禁用；6 态 `repoState`（`ready`/`unborn`/`not-a-repo`/`git-unavailable`/`git-error`/`subdir-missing`）、`--git-dir` 哨兵判进行中状态、冲突文件以工作区文本高亮冲突标记、子模块不递归展开、子目录 `scopePrefix` 强制 pathspec 与出口剥离防泄露；未跟踪/冲突文本流式 `handle.read`（8 KiB NUL 判二进制），保护阈值锁定单文件 `256 KiB`/`2000` 行、未提交 `2000` 条（冲突/已改优先）、单提交 `500` 文件；新增 [ADR 0014](../../docs/adr/0014-git-readonly-execution-and-worktree-boundary.md)，`GLOSSARY.md` 不增词条。
-- [04: 宽窄栏「Git」视图与 Diff / Worktree 交互可丢弃原型](issues/04-宽窄栏-git-视图与-diff-worktree-交互可丢弃原型.md)：定版 **D · 混搭 A+B**（快照在一次性分支 `prototype/git-status-view` @ `402072c`，未合入 `main`）：顶部 A 式单条硬边印章栏位，左首钮直接作为 Worktree 切换（≥2 非 `bare` 时左对齐下拉弹层含「复制分支」；单工作树同位退化为「复制分支」），最右端为硬边印章 `未提交 [N]` / `历史` 页签（窄栏隐藏）；下半 B 式高密度账本（粘性分组头、单行 `目录/文件名`），宽屏带三处可拖拽分隔条（未提交 `320px`、历史 `38%` / `260px`，支持方向键微调与双击复位）；窄栏 `≤800px` 选中行 `复制路径` / `打开` 同行不换行固定靠最右、`360px` 顶栏 `#primary-tabs` 无溢出；A/B/C 仅作对照不算数，照做标准与复核人已写入 `## Answer`。
+- [02: 定夺未提交变更、历史提交与 Diff 预览的交互与快捷动作口径](issues/02-定夺未提交变更-历史提交与-diff-预览的交互与快捷动作口径.md)：修订窄栏策略为「`≤800px` 仅展示精简状态条 + 未提交文件清单与文件级快捷动作，隐藏『历史』且不做 Diff 预览」；宽屏「未提交」按冲突/已暂存/未暂存/未跟踪分组（空组隐藏、无列表 `+/-`、本地路径过滤、`MM` 头部标范围并可互切）；宽屏「历史」改 Fork 式上下分栏（顶部 50 条分页+服务端 `git log` 过滤列表，底部单行摘要条+可展开元信息小面板+左扁平变更文件含 `+/-`+右单栏 Unified Diff，默认自动加载首文件）；Diff 双行号+`+`/`-` 前缀+默认横滚带折行开关，未跟踪文本用带行号纯文本只读预览、超大 Diff 保留前部并显式截断提示；快捷动作覆盖复制相对路径/分支/短与完整 hash/提交摘要，未提交非删除真实常规文件在四端宿主（独立浏览器、VS Code、Antigravity、Codex）均可「打开原文件」（经 `panel_resolve_git_file` 复用白名单校验并沿用宿主既有文件协议，无法打开时提示改用复制路径）；切页保态、切项目复位、他页刷新置 `stale`、本页刷新保选或平滑回退；不增术语与 ADR，交棒 `#03` 与 `#04`。
+- [03: 定夺 Git 只读采集协议、安全护栏与边缘仓库语义](issues/03-定夺-git-只读采集协议-安全护栏与边缘仓库语义.md)：纯 Node `spawn('git', { shell: false })` 只读护栏（禁交互/可选锁/外挂 diff 与 fsmonitor、受控 `-M` `renameLimit=1000`、保留用户 gitconfig、10s/15s 超时、列表 `4 MiB`/diff `512 KiB` 流式熔断、不阻塞主队列的每实例独立并发 2 + 前后端双层作废）；双端对称 5 接口（`getGitStatus` / `getGitDiff` / `listGitCommits` / `getGitCommitDetail` / `getGitCommitFileDiff`）+ 不透明 `worktreeId`（`wt_<16hex>`）现查白名单与 `worktreeFallback` / `409 WORKTREE_UNAVAILABLE` 回退；`listGitCommits` 流式 Node 侧 OR 过滤（5000 条扫描上限显式标截断）；`canOpenGitFile` 四端均启用（MCP Apps 经 app-only `panel_resolve_git_file` 复用未提交白名单校验后沿用宿主文件打开协议；ADR 0014 于 2026-12-26 修订），历史提交文件仍只可复制路径；6 态 `repoState`（`ready`/`unborn`/`not-a-repo`/`git-unavailable`/`git-error`/`subdir-missing`）、`--git-dir` 哨兵判进行中状态、冲突文件以工作区文本高亮冲突标记、子模块不递归展开、子目录 `scopePrefix` 强制 pathspec 与出口剥离防泄露；未跟踪/冲突文本流式 `handle.read`（8 KiB NUL 判二进制），保护阈值锁定单文件 `256 KiB`/`2000` 行、未提交 `2000` 条（冲突/已改优先）、单提交 `500` 文件；新增 [ADR 0014](../../docs/adr/0014-git-readonly-execution-and-worktree-boundary.md)，`GLOSSARY.md` 不增词条。
+- [04: 宽窄栏「Git」视图与 Diff / Worktree 交互可丢弃原型](issues/04-宽窄栏-git-视图与-diff-worktree-交互可丢弃原型.md)：定版 **D · 混搭 A+B**（快照位于 `.scratch/git-status-view/prototype/`，随 `main` 受版本管理）：顶部 A 式单条硬边印章栏位，左首钮直接作为 Worktree 切换（≥2 非 `bare` 时左对齐下拉弹层含「复制分支」；单工作树同位退化为「复制分支」），最右端为硬边印章 `未提交 [N]` / `历史` 页签（窄栏隐藏）；下半 B 式高密度账本（粘性分组头、单行 `目录/文件名`），宽屏带三处可拖拽分隔条（未提交 `320px`、历史 `38%` / `260px`，支持方向键微调与双击复位）；窄栏 `≤800px` 选中行 `复制路径` / `打开` 同行不换行固定靠最右、`360px` 顶栏 `#primary-tabs` 无溢出；A/B/C 仅作对照不算数，照做标准与复核人已写入 `## Answer`。
 
 ## Not yet specified
 
-- 首版落地后，是否需要与「任务」视图做轻关联（例如按提交信息里的票号跳转）或补齐独立的 Git 提示词模板组，待核心视图定稿后再独立评估，当前不预切票。
-- 四端宿主在实现阶段的实机点验清单（特别是 Antigravity `aux_pane`、Codex `thread` 窄栏及大 diff 在 MCP Apps 通道下的实测表现），待决策票全部收口后随 `/to-spec` 固化进规格验收标准。
+- **已延期（首版后独立评估）**：首版落地后，是否需要与「任务」视图做轻关联（例如按提交信息里的票号跳转）或补齐独立的 Git 提示词模板组，待核心视图定稿后再独立评估，当前不预切票、不属本次交付。
+- **已落实（维护者确认通过）**：四端宿主在实现阶段的实机点验清单（特别是 Antigravity `aux_pane`、Codex `thread` 窄栏及大 diff 在 MCP Apps 通道下的实测表现）已固化进规格验收标准与 `#09` 人工清单，含 Antigravity / Codex 的 Git「打开原文件」重验。
 
 ## Out of scope
 
@@ -51,3 +51,24 @@ Updated: 2026-12-26 09:57:40
 ## 交棒记录
 
 - 2026-12-26：已通过 `/to-spec` 固化为规格 [面板新增「Git」一级只读视图](spec.md)。
+
+## 收口说明
+
+- 2026-12-26 正常完成收口（非中途终止）：本图决策/原型子票 `#01`–`#04` 均已 `resolved` 并全部收录于上方 `## Decisions so far`；交棒形成的 [spec.md](spec.md) 已 `closed`，实施票 `#05`–`#09` 均已 `done`，无未关闭子票、无待转出新票、无未决项。索引摘要已同步后续修订：四端对未提交非删除真实常规文件启用 Git「打开原文件」（见 `#02`、`#03`、`#06` 与 ADR 0014 修订记录）；原型快照随 `main` 位于 `.scratch/git-status-view/prototype/`（见 `#04` 与 [spec.md](spec.md) 正文）。
+- 雾区逐条处置：①「任务」视图轻关联 / 独立 Git 提示词模板组已明确延期至首版后独立评估，不预切票、不属本次交付；② 四端实机点验清单已固化进规格验收标准与 `#09` 人工清单，维护者确认通过（含 Antigravity / Codex 的 Git「打开原文件」）。
+- 完整核对事实、提交号、检查命令与结果见已关闭 [spec.md](spec.md) 的收口评论及 `#09` 人工重验确认评论。
+
+## Comments
+
+### agent — 2026-12-26T06:03:58.088Z
+
+正常完成收口（非中途终止）。维护者确认 Antigravity / Codex 的 Git「打开原文件」可用并要求地图票一并收口。
+
+核对范围与事实依据：
+- 地图子票索引：逐张 `issue_get` 核对，决策/原型子票 `#01`–`#04` 均 `resolved`，且四张均已收录在 `## Decisions so far`（无漏索引）；交棒产物 `spec.md` 已正常关闭为 `closed`，实施票 `#05`–`#09` 均 `done`。无未关闭子票、无待转出新票。
+- 索引事实同步：`#02` / `#03` 摘要及规格已将原「Agent 宿主禁用打开」修订为 Antigravity / Codex 同样启用——仅限白名单工作树/子目录内未提交非删除真实常规文件，经 app-only `panel_resolve_git_file` 复用路径校验后沿用宿主既有文件打开协议（`toggle-aux-pane` 的 `fileView` / `openai/files/open`），仍不开放任意源码路径解析、不复用 `openDocFile`，历史提交文件仍只可复制路径；已记入 `docs/adr/0014-git-readonly-execution-and-worktree-boundary.md` 修订记录。`#04` 摘要与规格已更正为原型快照位于 `.scratch/git-status-view/prototype/`、随 `main` 受版本管理。
+- 雾区逐条处置：① 与「任务」视图轻关联（票号跳转等）/ 独立 Git 提示词模板组：明确延期至首版后独立评估，当前不预切票、不属本次交付；② 四端实机点验清单：已固化进规格验收标准与 `#09` 人工清单，维护者此前确认原型 `#04` 变体 D 6 组通过，本次确认 Antigravity / Codex 的 Git「打开原文件」重验通过。无随终止放弃项。
+- 交棒与实施证据：正文 `## 交棒记录` 已记录规格交棒结果；规格与实施提交在 `main`：`914e76b`（#05）、`5479ec2`（#07）、`6364c25`（#06）、`1a7c3fa`（#08）、`f3609a8`（#09）、`890b9ee`（审查修复）、`1985999`（Antigravity / Codex 启用 Git 打开原文件及规格/ADR/票面同步）、`d486583`（规格收口与 `#09` 实机重验确认）。
+- 检查结果：`npm run test:panel` 671 tests / 669 passed / 0 failed / 2 skipped；`npm run build:plugin` 通过（Antigravity 87 files，app.html 769.6 KiB）；`npm run build:codex-plugin` 与 `npm run verify:codex-plugin` 通过。详细验证见已关闭 `spec.md` 的收口评论与真实临时 Git 仓库测试；本票仅更新地图收口索引、雾区处置与状态，不触碰产品代码。
+- 遗留与清理：无未决项、无未关闭子票；无中途终止改动需回滚，无临时分支或临时工作树需清理。
+
