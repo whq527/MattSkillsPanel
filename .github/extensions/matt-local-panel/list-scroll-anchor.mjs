@@ -1,5 +1,5 @@
 // 全局状态切换时保持列表阅读位置。
-// 切换前记下视口顶部票据及其相对偏移；切换后优先保留该票，其次回到它的所属父票，
+// 切换前记下正在阅读的票据及其相对偏移；切换后优先保留该票，其次回到它的所属父票，
 // 再退到旧顺序里最近仍可见的票据，都没有才回顶部。这里只做 id 与几何计算，
 // 不依赖 DOM，宽/窄版面共用同一套规则。
 
@@ -18,20 +18,40 @@ function usableCard(card) {
 }
 
 /**
- * 记录列表视口顶部票据：第一条与视口顶边相交（bottom 超过 viewportTop）的卡片。
- * order 保留切换前所有可见卡片的渲染顺序，供原票和父票都消失时寻找邻近锚点。
+ * 未完成切到全部时，新增的已完成票可能把正在看的票推到屏外。
+ * 优先保留视口内的选中票，否则取距离视口中线最近的卡片。其他方向仍取顶部票据。
+ * order 包含屏外已展开的卡片，供原票和父票都消失时寻找邻近锚点。
  */
-export function captureListAnchor({ cards = [], viewportTop } = {}) {
+export function captureListAnchor({
+  cards = [], viewportTop, viewportHeight, fromStatus, toStatus, selectedId,
+} = {}) {
   if (!Array.isArray(cards) || !isFiniteNumber(viewportTop)) return null;
+  const midpoint = fromStatus === 'unfinished' && toStatus === 'all'
+    && isFiniteNumber(viewportHeight) && viewportHeight > 0
+    ? viewportTop + viewportHeight / 2 : null;
   const order = [];
   const seen = new Set();
-  let anchor = null;
+  let selected = null;
+  let nearest = null;
+  let nearestDistance = Infinity;
   for (const card of cards) {
     if (!usableCard(card) || seen.has(card.id)) continue;
     seen.add(card.id);
     order.push(card.id);
-    if (!anchor && card.bottom > viewportTop) anchor = card;
+    if (card.bottom <= viewportTop) continue;
+    if (midpoint === null) {
+      if (!nearest) nearest = card;
+      continue;
+    }
+    if (card.top >= viewportTop + viewportHeight) continue;
+    if (card.id === selectedId) selected = card;
+    const distance = Math.max(0, card.top - midpoint, midpoint - card.bottom);
+    if (distance < nearestDistance) {
+      nearest = card;
+      nearestDistance = distance;
+    }
   }
+  const anchor = selected ?? nearest;
   if (!anchor) return null;
   const parentId = isId(anchor.parentId) && anchor.parentId !== anchor.id ? anchor.parentId : null;
   return {

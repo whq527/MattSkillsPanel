@@ -247,7 +247,7 @@ function resetListExpansion() {
   collapsedParents.clear();
   expandedCompletedParents.clear();
 }
-// 全局状态切换时由 renderListAtAnchor 临时带入的顶部锚点；undefined 表示普通重画仍按 scrollTop 原样保留。
+// 全局状态切换时由 renderListAtAnchor 临时带入的阅读锚点；undefined 表示普通重画仍按 scrollTop 原样保留。
 let pendingListScrollAnchor;
 let selectedId = null;
 let selectedContentHash = null;
@@ -2760,11 +2760,15 @@ function collectListAnchorCards() {
   return cards;
 }
 
-function captureListScrollAnchor() {
+function captureListScrollAnchor(toStatus) {
   if (!listScroll) return null;
   return captureListAnchor({
     cards: collectListAnchorCards(),
     viewportTop: listScroll.getBoundingClientRect().top,
+    viewportHeight: listScroll.clientHeight,
+    fromStatus: cardFilters.status,
+    toStatus,
+    selectedId,
   });
 }
 
@@ -7231,7 +7235,7 @@ objectList.addEventListener('click', (event) => {
   const resetFilterButton = event.target.closest('[data-card-filter-reset]');
   if (resetFilterButton && objectList.contains(resetFilterButton)) {
     const previousStatus = cardFilters.status;
-    const scrollAnchor = previousStatus !== 'all' ? captureListScrollAnchor() : undefined;
+    const scrollAnchor = previousStatus !== 'all' ? captureListScrollAnchor('all') : undefined;
     cardFilters = { status: 'all', types: [], labels: [] };
     if (previousStatus !== 'all') resetListExpansion();
     renderListAtAnchor(scrollAnchor);
@@ -7369,7 +7373,7 @@ cardSearchClear.addEventListener('click', () => {
 bodySearchSwitchAll.addEventListener('click', () => {
   bodySearchDebounce.cancel();
   const previousStatus = cardFilters.status;
-  const scrollAnchor = previousStatus !== 'all' ? captureListScrollAnchor() : undefined;
+  const scrollAnchor = previousStatus !== 'all' ? captureListScrollAnchor('all') : undefined;
   cardFilters = switchToAllResults(cardFilters);
   if (cardFilters.status !== previousStatus) resetListExpansion();
   cardSearch = { ...cardSearch, text: '' };
@@ -7424,7 +7428,7 @@ cardFilterControls.addEventListener('click', (event) => {
       renderList();
       return;
     }
-    const scrollAnchor = captureListScrollAnchor();
+    const scrollAnchor = captureListScrollAnchor(filterValue);
     resetListExpansion();
     cardFilters.status = filterValue;
     renderListAtAnchor(scrollAnchor);

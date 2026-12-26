@@ -43,6 +43,79 @@ test('captureListAnchor records the first ticket intersecting the viewport top a
   assert.equal(captureListAnchor({ cards: [], viewportTop: viewport.top }), null);
 });
 
+const unfinishedToAll = {
+  fromStatus: 'unfinished',
+  toStatus: 'all',
+  viewportTop: 200,
+  viewportHeight: 400,
+};
+
+test('unfinished → all keeps the visible selection in place when completed tickets appear above it', () => {
+  const anchor = captureListAnchor({
+    ...unfinishedToAll,
+    selectedId: '11',
+    cards: [card('parent', 150), card('11', 260), card('12', 370), card('13', 480)],
+  });
+  assert.equal(anchor.id, '11');
+  assert.equal(anchor.offset, 60);
+  assert.deepEqual(anchor.order, ['parent', '11', '12', '13']);
+
+  const resolved = resolveListScrollAnchor({
+    anchor,
+    cards: [
+      card('parent', 150),
+      ...Array.from({ length: 10 }, (_, i) => card(String(i + 1), 260 + i * 110)),
+      card('11', 1360), card('12', 1470), card('13', 1580),
+    ],
+    viewportTop: 200,
+    currentScrollTop: 500,
+    scrollHeight: 2600,
+    clientHeight: 400,
+  });
+  assert.deepEqual(resolved, { scrollTop: 1600, targetId: '11', kind: 'anchor' });
+});
+
+test('unfinished → all ignores offscreen and hidden selections and keeps the card crossing the midpoint', () => {
+  const cards = [
+    card('above', 100), card('sliver', 200, { height: 1 }), card('hidden', 280, { height: 0 }),
+    card('middle', 210, { height: 220 }), card('lower', 440), card('below', 600),
+  ];
+  for (const selectedId of [null, 'above', 'hidden', 'below']) {
+    const anchor = captureListAnchor({ ...unfinishedToAll, cards, selectedId });
+    assert.equal(anchor.id, 'middle');
+    assert.equal(anchor.offset, 10);
+    assert.deepEqual(anchor.order, ['above', 'sliver', 'middle', 'lower', 'below']);
+  }
+  assert.equal(captureListAnchor({ ...unfinishedToAll, cards, selectedId: 'sliver' }).id, 'sliver');
+});
+
+test('unfinished → all uses the nearest visible card edge in a gap and respects the scroll limit', () => {
+  const anchor = captureListAnchor({
+    ...unfinishedToAll,
+    cards: [card('upper', 210, { height: 170 }), card('lower', 408)],
+  });
+  assert.equal(anchor.id, 'lower');
+  assert.equal(anchor.offset, 208);
+  const resolved = resolveListScrollAnchor({
+    anchor, cards: [card('lower', 550)], viewportTop: 200,
+    currentScrollTop: 500, scrollHeight: 980, clientHeight: 400,
+  });
+  assert.equal(resolved.scrollTop, 580);
+  assert.equal(captureListAnchor({ ...unfinishedToAll, cards: [] }), null);
+});
+
+test('other status switches still anchor the top ticket even with a visible selection', () => {
+  for (const [fromStatus, toStatus] of [['all', 'unfinished'], ['unfinished', 'blocked'], ['ended', 'all']]) {
+    const anchor = captureListAnchor({
+      ...unfinishedToAll, fromStatus, toStatus, selectedId: 'selected',
+      cards: [card('top', 150, { parentId: 'parent' }), card('selected', 370)],
+    });
+    assert.equal(anchor.id, 'top');
+    assert.equal(anchor.parentId, 'parent');
+    assert.equal(anchor.offset, -50);
+  }
+});
+
 test('resolveListScrollAnchor keeps a surviving ticket at its exact relative offset', () => {
   const anchor = captureListAnchor({
     cards: [card('above', 0), card('top-partial', 150, { height: 100 }), card('below', 300)],

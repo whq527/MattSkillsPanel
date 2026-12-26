@@ -53,7 +53,7 @@ test('client keeps completed expansion state across preview, refresh and groupin
   const filterClick = sliceBetween(client, "cardFilterControls.addEventListener('click'", 'function updateCopyCardHeading(');
   assert.match(
     filterClick,
-    /if \(filterGroup === 'status'\) \{\s*if \(filterValue === cardFilters\.status\) \{\s*renderList\(\);\s*return;\s*\}\s*const scrollAnchor = captureListScrollAnchor\(\);\s*resetListExpansion\(\);\s*cardFilters\.status = filterValue;\s*renderListAtAnchor\(scrollAnchor\);\s*return;/,
+    /if \(filterGroup === 'status'\) \{\s*if \(filterValue === cardFilters\.status\) \{\s*renderList\(\);\s*return;\s*\}\s*const scrollAnchor = captureListScrollAnchor\(filterValue\);\s*resetListExpansion\(\);\s*cardFilters\.status = filterValue;\s*renderListAtAnchor\(scrollAnchor\);\s*return;/,
     '切换全局状态时清掉折叠与已完成展开状态；点已选中的状态不误清',
   );
 
@@ -68,7 +68,7 @@ test('client keeps completed expansion state across preview, refresh and groupin
   const switchAll = sliceBetween(client, 'bodySearchSwitchAll.addEventListener', 'cardSearchModes.addEventListener');
   assert.match(
     switchAll,
-    /const previousStatus = cardFilters\.status;\s*const scrollAnchor = previousStatus !== 'all' \? captureListScrollAnchor\(\) : undefined;\s*cardFilters = switchToAllResults\(cardFilters\);\s*if \(cardFilters\.status !== previousStatus\) resetListExpansion\(\);/,
+    /const previousStatus = cardFilters\.status;\s*const scrollAnchor = previousStatus !== 'all' \? captureListScrollAnchor\('all'\) : undefined;\s*cardFilters = switchToAllResults\(cardFilters\);\s*if \(cardFilters\.status !== previousStatus\) resetListExpansion\(\);/,
   );
 });
 
