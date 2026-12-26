@@ -693,6 +693,9 @@ test('parent closeout action works without a slash command at any progress for o
       assert.ok(closeout.text.includes(`${progress.done}/${progress.total}`));
       assert.match(closeout.text, /中途终止/);
       assert.match(closeout.text, /收口\/终止说明/);
+      assert.match(closeout.text, /仅正常完成规格收口[\s\S]*\/code-review[\s\S]*两个全新独立上下文并行审查同一范围/);
+      assert.match(closeout.text, /跨票接口、数据结构、状态流转、端到端行为与回归/);
+      assert.match(closeout.text, /暂停规格和地图关闭/);
       assertFullyExpanded(closeout.text);
     }
   }

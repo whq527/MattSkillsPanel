@@ -407,6 +407,19 @@ test('malformed bundled default prompt data fails explicitly', async (t) => {
   await assert.rejects(loadPromptConfiguration(directory), /默认提示词数据不是有效 JSON/);
 });
 
+test('normal spec closeout reconstructs scope, separates review axes and requires evidence after fixes', () => {
+  const text = listPromptTemplates().find(({ id }) => id === 'complete').text;
+  assert.match(text, /最新明确决定.*新增、替换、取消.*出处.*不从代码反推授权/);
+  assert.match(text, /基线 SHA 可解析.*相关提交、已暂存、未暂存和未跟踪新增文件.*空差异.*不报通过/);
+  assert.match(text, /Standards .*规则和代码位置.*强制违规与代码异味/);
+  assert.match(text, /Spec .*最终需求证据.*缺失、部分实现、实现有误与未确认扩展/);
+  assert.match(text, /分别列发现数和各自最严重项.*不合并重排.*主代理/);
+  assert.match(text, /人工复验证据.*缺必要证据.*暂停规格和地图关闭/);
+  assert.match(text, /用户确认后.*修复后重新综合审查.*缺证据.*等待/);
+  assert.match(text, /收口评论与报告.*需求变化.*两轴结论.*交付证据.*规格与地图结果.*拟提交范围/);
+  assert.match(text, /冲突.*重读合并.*部分失败/);
+});
+
 test('incomplete bundled default prompt data fails explicitly', async (t) => {
   const directory = await createDirectory(t, false);
   const defaults = JSON.parse(await readFile(path.join(extensionDirectory, PROMPT_DEFAULTS_FILENAME), 'utf8'));
