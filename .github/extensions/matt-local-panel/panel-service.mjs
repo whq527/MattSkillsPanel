@@ -31,6 +31,7 @@ import { projectCandidates, projectRootKey } from './project-tabs.mjs';
 import { resolvePanelDataDirectory } from './data-directory.mjs';
 import { loadUiPreferences, saveUiPreferences as persistUiPreferences } from './ui-preferences.mjs';
 import { writeSystemClipboard } from './system-clipboard.mjs';
+import { GIT_MAX_CONCURRENCY, getGitStatus as queryGitStatus } from './git-readonly.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -566,6 +567,8 @@ function createWorkspaceState(timestamp) {
     workspaceMessage: null,
     queue: Promise.resolve(),
     activeOperations: 0,
+    gitActive: 0,
+    gitQueue: [],
     lastAccessedAt: timestamp,
   };
 }
@@ -603,6 +606,7 @@ export async function createPanelService({
   openDirectory = openWorkspaceDirectory,
   openFile = openMarkdownInVSCode,
   writeClipboard = writeSystemClipboard,
+  gitRunner,
   dataDirectory,
   codexInstallDirectory,
   env = process.env,
@@ -621,6 +625,7 @@ export async function createPanelService({
   if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
   if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
   if (typeof writeClipboard !== 'function') throw new TypeError('writeClipboard 必须是函数。');
+  if (gitRunner !== undefined && typeof gitRunner !== 'function') throw new TypeError('gitRunner 必须是函数。');
   if (typeof now !== 'function') throw new TypeError('now 必须是函数。');
   if (!Number.isInteger(maxTabInstances) || maxTabInstances < 1) {
     throw new TypeError('maxTabInstances 必须是大于等于 1 的整数。');
@@ -749,6 +754,46 @@ export async function createPanelService({
     instance.queue = result.then(() => undefined, () => undefined);
     return result;
   };
+
+  // Git 只读查询独立并发限流（每视图实例上限 2），不进入主服务串行队列，避免慢 git 阻塞任务/文档与切项目。
+  const runGitOn = (instance, operation) => new Promise((resolve, reject) => {
+    instance.activeOperations += 1;
+    instance.lastAccessedAt = now();
+
+    const execute = async () => {
+      try {
+        const expectedRoot = await resolveConfirmedRoot(
+          instance,
+          '当前目录真实路径已变化；为避免读取其他目录，已拒绝本次操作。',
+        );
+        const result = await operation(expectedRoot);
+        if (instance.root !== expectedRoot) {
+          const error = new RequestError(409, '当前工作区已切换，本次 Git 查询结果已作废。');
+          error.code = 'ROOT_CHANGED';
+          throw error;
+        }
+        resolve(result);
+      } catch (error) {
+        reject(error);
+      } finally {
+        instance.gitActive = Math.max(0, instance.gitActive - 1);
+        instance.activeOperations = Math.max(0, instance.activeOperations - 1);
+        instance.lastAccessedAt = now();
+        if (instance.gitQueue.length > 0 && instance.gitActive < GIT_MAX_CONCURRENCY) {
+          const nextTask = instance.gitQueue.shift();
+          instance.gitActive += 1;
+          void nextTask();
+        }
+      }
+    };
+
+    if (instance.gitActive < GIT_MAX_CONCURRENCY) {
+      instance.gitActive += 1;
+      void execute();
+    } else {
+      instance.gitQueue.push(execute);
+    }
+  });
 
   const touchTabInstance = (id) => {
     pruneIdleInstances();
@@ -1377,6 +1422,12 @@ export async function createPanelService({
         }
         return { relativePath, requested: true, message: '已请求在 VS Code 中打开项目文档。' };
       });
+    },
+    // Git 只读状态：经独立每实例并发限流执行，不阻塞任务/文档与切项目。
+    getGitStatus: async (params, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const worktreeId = params && typeof params === 'object' ? params.worktreeId : undefined;
+      return runGitOn(instance, (root) => queryGitStatus(root, { worktreeId, gitRunner, env }));
     },
     getHandoff: async (rawInstanceId) => {
       const instance = resolveExistingInstance(rawInstanceId);

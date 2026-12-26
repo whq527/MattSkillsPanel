@@ -989,3 +989,39 @@ test('HTTP host adapter resets project order through /api/project-order/reset wi
     /保存项目标签顺序失败/,
   );
 });
+
+test('HTTP host adapter getGitStatus preserves error.status and error.code and forwards AbortController signal', async () => {
+  assert.ok(REQUIRED_TRANSPORT_METHODS.includes('getGitStatus'), '宿主传输契约要求 getGitStatus');
+  let capturedSignal = null;
+  const controller = new AbortController();
+  const adapter = createHttpHostAdapter({
+    instanceId: 'http-git-tab',
+    fetch: async (endpoint, init) => {
+      capturedSignal = init.signal;
+      if (endpoint === '/api/git/status' && JSON.parse(init.body).worktreeId === 'wt_0123456789abcdef') {
+        return new Response(
+          JSON.stringify({ error: '原观测工作树已失效', code: 'WORKTREE_UNAVAILABLE' }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ repoState: 'ready', isClean: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+    location: { href: 'http://127.0.0.1:4321/', pathname: '/', search: '' },
+    history: { replaceState() {} },
+    navigator: {},
+    window: {},
+  });
+  const host = createHostSession(adapter);
+
+  const ok = await host.transport.getGitStatus({}, { signal: controller.signal });
+  assert.equal(ok.repoState, 'ready');
+  assert.equal(capturedSignal, controller.signal);
+
+  await assert.rejects(
+    () => host.transport.getGitStatus({ worktreeId: 'wt_0123456789abcdef' }),
+    (error) => error.status === 409 && error.code === 'WORKTREE_UNAVAILABLE',
+  );
+});

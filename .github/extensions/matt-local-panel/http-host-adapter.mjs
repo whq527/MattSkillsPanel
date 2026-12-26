@@ -59,7 +59,7 @@ export function createHttpHostAdapter(options = {}) {
     return tabRecoveryPromise;
   }
 
-  async function postJson(endpoint, value, { allowRecovery = true } = {}) {
+  async function postJson(endpoint, value, { allowRecovery = true, signal } = {}) {
     const response = await fetchFn(endpoint, {
       method: 'POST',
       mode: 'same-origin',
@@ -71,15 +71,23 @@ export function createHttpHostAdapter(options = {}) {
         [INSTANCE_HEADER_NAME]: instanceId,
       },
       body: JSON.stringify(value),
+      ...(signal ? { signal } : {}),
     });
     let result;
     try {
       result = await response.json();
     } catch {
-      throw new Error('本地面板返回了无法识别的响应。');
+      const error = new Error('本地面板返回了无法识别的响应。');
+      error.status = response.status;
+      throw error;
     }
     if (!response.ok) {
-      if (allowRecovery && endpoint !== '/api/select-root' && isInstanceExpiredResponse(response.status, result)) {
+      if (
+        allowRecovery
+        && !signal?.aborted
+        && endpoint !== '/api/select-root'
+        && isInstanceExpiredResponse(response.status, result)
+      ) {
         const recoveryRoot = knownRecoveryRoot();
         if (recoveryRoot) {
           try {
@@ -87,10 +95,13 @@ export function createHttpHostAdapter(options = {}) {
           } catch (remountError) {
             throw new Error(`工作区目录已不可用，无法自动恢复：${errorMessage(remountError)}`);
           }
-          return postJson(endpoint, value, { allowRecovery: false });
+          return postJson(endpoint, value, { allowRecovery: false, signal });
         }
       }
-      throw new Error(result.error || `本地面板请求失败（${response.status}）。`);
+      const error = new Error(result.error || `本地面板请求失败（${response.status}）。`);
+      error.status = response.status;
+      if (typeof result?.code === 'string') error.code = result.code;
+      throw error;
     }
     return result;
   }
@@ -180,6 +191,11 @@ export function createHttpHostAdapter(options = {}) {
       getHandoff: () => postJson('/api/handoff', {}),
       listDocs: () => postJson('/api/docs/list', {}),
       readDoc: (docPath) => postJson('/api/docs/read', { path: docPath }),
+      getGitStatus: (params = {}, requestOptions = {}) => postJson(
+        '/api/git/status',
+        params?.worktreeId !== undefined ? { worktreeId: params.worktreeId } : {},
+        requestOptions,
+      ),
       listRecentWorkspaces: () => getJson('/api/recent-workspaces'),
       removeRecentWorkspace: (root) => postJson('/api/recent-workspaces/remove', { root }),
       saveProjectOrder: (projectOrder) => postJson(

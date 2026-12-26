@@ -121,6 +121,7 @@ const STATIC_ASSETS = [
   ['/tab-instance.mjs', 'tab-instance.mjs', 'text/javascript; charset=utf-8'],
   ['/back-to-parent.mjs', 'back-to-parent.mjs', 'text/javascript; charset=utf-8'],
   ['/docs-view-state.mjs', 'docs-view-state.mjs', 'text/javascript; charset=utf-8'],
+  ['/git-view-state.mjs', 'git-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/directory-control.mjs', 'directory-control.mjs', 'text/javascript; charset=utf-8'],
   ['/project-tabs.mjs', 'project-tabs.mjs', 'text/javascript; charset=utf-8'],
   ['/module-preflight.mjs', 'module-preflight.mjs', 'text/javascript; charset=utf-8'],
@@ -337,6 +338,11 @@ export async function createPanelServer({
         throw new RequestError(500, `无法启动 HTML 文档服务：${detail}`);
       }
       return jsonResponse(response, 200, { relativePath, url: docUrl });
+    }
+
+    if (url.pathname === '/api/git/status') {
+      const instanceId = readInstanceIdHeader(request);
+      return jsonResponse(response, 200, await service.getGitStatus({ worktreeId: body.worktreeId }, instanceId));
     }
 
     // 检索端点只回数值：不把正文、片段或偏移下发给浏览器。

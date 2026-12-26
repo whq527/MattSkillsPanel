@@ -242,6 +242,8 @@
         aria-selected="true" aria-controls="workspace-view">任务</button>
       <button type="button" id="tab-docs" class="primary-tab" role="tab" data-primary-view="docs"
         aria-selected="false" aria-controls="docs-view" tabindex="-1">文档</button>
+      <button type="button" id="tab-git" class="primary-tab" role="tab" data-primary-view="git"
+        aria-selected="false" aria-controls="git-view" tabindex="-1">Git</button>
     </nav>
 
     <section id="docs-view" class="docs-view" role="tabpanel" aria-labelledby="tab-docs" hidden>
@@ -277,6 +279,8 @@
         </section>
       </div>
     </section>
+
+    <section id="git-view" class="git-view gx-v-D" role="tabpanel" aria-labelledby="tab-git" hidden></section>
 
     <section id="workspace-view" hidden aria-label="当前工作区的只读 Markdown 内容">
       <p id="snapshot-stale" class="snapshot-stale" role="alert" hidden></p>

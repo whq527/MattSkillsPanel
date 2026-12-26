@@ -47,6 +47,7 @@ export const REQUIRED_TRANSPORT_METHODS = Object.freeze([
   'getHandoff',
   'listDocs',
   'readDoc',
+  'getGitStatus',
   'listRecentWorkspaces',
   'removeRecentWorkspace',
   'saveProjectOrder',

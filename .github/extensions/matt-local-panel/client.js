@@ -18,10 +18,15 @@ import {
 } from './scrollbar-metrics.mjs';
 import { tickRailWidth } from './tick-rail-state.mjs';
 import {
-  buildDocReferencePrompt, createDocsViewState, docDirectory, docPreviewMarkdown, docsFilteredSummaryText,
-  docsSummaryText, filterDocGroups, filterDocsByFeature, findDocByPath, formatDocMtime, formatDocSize,
-  planFeatureDocsJump, resetDocsViewState,
+  PRIMARY_VIEWS, buildDocReferencePrompt, createDocsViewState, docDirectory, docPreviewMarkdown,
+  docsFilteredSummaryText, docsSummaryText, filterDocGroups, filterDocsByFeature, findDocByPath,
+  formatDocMtime, formatDocSize, planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
+import {
+  GIT_STATUS_CODE_LABELS, beginGitRequest, createGitViewState, filterUncommittedGroups,
+  formatGitBranchLabel, getGitBranchCopyText, isGitRequestCurrent, markGitViewStale,
+  reconcileSelectedEntry, resetGitViewState, shouldLoadGitOnEnter, splitGitPath, summarizeGitStatus,
+} from './git-view-state.mjs';
 import { directoryControlState, workspaceLabel } from './directory-control.mjs';
 import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
 import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs.mjs';
@@ -174,6 +179,7 @@ const docsTree = document.getElementById('docs-tree');
 const docsPreview = document.getElementById('docs-preview');
 const docsPreviewHeading = document.getElementById('docs-preview-heading');
 const docsReturnButton = document.getElementById('docs-return-to-list');
+const gitView = document.getElementById('git-view');
 
 const FONT_SIZE_ELEMENTS = {
   baseFontSize: { input: panelFontSizeInput, output: panelFontSizeValue },
@@ -227,9 +233,11 @@ let activeSkillDetail = null;
 let skillDetailTrigger = null;
 let skillListScrollTop = 0;
 let detailRequest = 0;
-// 一级视图：「任务」与「文档」各自的状态互不影响；切换只改可见性，不重置任何一侧。
+// 一级视图：「任务」「文档」「Git」各自的状态互不影响；切换只改可见性，不重置任何一侧。
 let primaryView = 'tasks';
 const docsState = createDocsViewState();
+const gitState = createGitViewState();
+let gitStatusAbortController = null;
 let tasksViewScroll = { list: 0, preview: 0, window: 0 };
 let docsViewScroll = { preview: 0 };
 
@@ -2607,6 +2615,7 @@ function renderSnapshot(nextSnapshot) {
   syncViewVisibility();
   updateDirectoryButton(snapshot);
   syncDocsWithSnapshot();
+  syncGitWithSnapshot();
   if (!snapshot?.root) {
     collapsedParents.clear();
     narrowPreviewOpen = false;
@@ -3102,6 +3111,7 @@ function syncPrimaryTabs() {
     button.tabIndex = active ? 0 : -1;
   }
   docsView.hidden = !showTabs || primaryView !== 'docs';
+  gitView.hidden = !showTabs || primaryView !== 'git';
 }
 
 function updateDocsResponsive() {
@@ -3405,14 +3415,510 @@ function syncDocsWithSnapshot() {
   if (primaryView === 'docs') void loadDocs({ force: docsState.status === 'stale' });
 }
 
+// ---- 一级「Git」视图：按需只读状态条与未提交变更清单（原型 D · 混搭 A+B） ----
+function abortInFlightGitRequests() {
+  if (gitStatusAbortController) {
+    gitStatusAbortController.abort();
+    gitStatusAbortController = null;
+  }
+}
+
+function captureGitScroll() {
+  const listScroller = gitView.querySelector('[data-git-scroll="list"]');
+  if (listScroller) gitState.scroll.listTop = listScroller.scrollTop;
+  const diffScroller = gitView.querySelector('[data-git-scroll="diff"]');
+  if (diffScroller) gitState.scroll.diffTop = diffScroller.scrollTop;
+  gitState.scroll.windowY = window.scrollY;
+}
+
+function restoreGitScroll() {
+  const listScroller = gitView.querySelector('[data-git-scroll="list"]');
+  if (listScroller) listScroller.scrollTop = gitState.scroll.listTop;
+  const diffScroller = gitView.querySelector('[data-git-scroll="diff"]');
+  if (diffScroller) diffScroller.scrollTop = gitState.scroll.diffTop;
+  if (isNarrowCanvas()) window.scrollTo(0, gitState.scroll.windowY);
+}
+
+function resetGitView() {
+  abortInFlightGitRequests();
+  resetGitViewState(gitState);
+  gitView.replaceChildren();
+}
+
+function syncGitWithSnapshot() {
+  const root = snapshot?.root ?? null;
+  if (!root) {
+    if (gitState.root !== null || gitState.data !== null) resetGitView();
+    return;
+  }
+  if (gitState.root !== null && gitState.root !== root) {
+    resetGitView();
+  }
+  if (gitState.root === root) {
+    markGitViewStale(gitState);
+  }
+  if (primaryView === 'git' && shouldLoadGitOnEnter(gitState)) {
+    void loadGitStatus({ force: true });
+  }
+}
+
+function renderGitUncommittedListBody(listContainer, data) {
+  listContainer.replaceChildren();
+  const visibleGroups = filterUncommittedGroups(data.groups, gitState.filter);
+  if (visibleGroups.length === 0) {
+    const empty = makeElement('div', 'gx-empty');
+    empty.append(
+      makeElement('b', '', '没有匹配的文件'),
+      makeElement('span', '', `当前过滤词「${gitState.filter.trim()}」未命中任何未提交变更。`),
+    );
+    listContainer.appendChild(empty);
+    return;
+  }
+
+  for (const group of visibleGroups) {
+    const section = makeElement('div', 'gx-group');
+    const header = makeElement('div', `gx-gh-B${group.id === 'conflict' ? ' gx-gh-conflict' : ''}`);
+    header.append(
+      makeElement('span', 'gx-ghl', group.label),
+      makeElement('span', 'gx-ghc', String(group.entries.length)),
+    );
+    section.appendChild(header);
+
+    for (const entry of group.entries) {
+      const isSelected = Boolean(
+        gitState.selectedEntry
+        && gitState.selectedEntry.group === entry.group
+        && gitState.selectedEntry.path === entry.path,
+      );
+      const row = makeElement('div', `gx-row gx-row-B${isSelected ? ' is-sel' : ''}`);
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(isSelected));
+      row.tabIndex = 0;
+      row.dataset.gitGroup = entry.group;
+      row.dataset.gitPath = entry.path;
+
+      const codeKey = entry.code === '?' ? 'q' : entry.code;
+      const codeLabel = GIT_STATUS_CODE_LABELS[entry.code] || entry.code;
+      const badge = makeElement('span', `gx-st gx-st-${codeKey}`, entry.code);
+      badge.title = codeLabel;
+      badge.setAttribute('aria-label', codeLabel);
+      row.appendChild(badge);
+
+      const textWrap = makeElement('span', 'gx-rowtxt');
+      const { dir, name } = splitGitPath(entry.path);
+      const line1 = makeElement('span', 'gx-l1');
+      const nameEl = makeElement('span', 'gx-nm', name);
+      nameEl.title = entry.path;
+      line1.appendChild(nameEl);
+      if (dir) {
+        const dirEl = makeElement('bdi', 'gx-dir', dir);
+        dirEl.title = entry.path;
+        line1.appendChild(dirEl);
+      }
+      textWrap.appendChild(line1);
+
+      if (entry.oldPath) {
+        const orig = makeElement('span', 'gx-orig', `← ${entry.oldPath}`);
+        orig.title = `${entry.oldPath} → ${entry.path}`;
+        textWrap.appendChild(orig);
+      }
+      row.appendChild(textWrap);
+
+      if (entry.hasBothSides) {
+        const mm = makeElement('span', 'gx-mm', 'MM');
+        mm.title = '同时存在已暂存与未暂存改动';
+        row.appendChild(mm);
+      }
+
+      section.appendChild(row);
+    }
+    listContainer.appendChild(section);
+  }
+}
+
+function renderGitRightPlaceholder(pane, data) {
+  pane.replaceChildren();
+  const box = makeElement('div', 'gx-ph gx-ph-main');
+  if (gitState.selectedEntry) {
+    const groupLabel = {
+      conflict: '合并冲突',
+      staged: '已暂存',
+      unstaged: '未暂存',
+      untracked: '未跟踪',
+    }[gitState.selectedEntry.group] || gitState.selectedEntry.group;
+    box.append(
+      makeElement('b', '', gitState.selectedEntry.path),
+      makeElement('span', '', `${groupLabel} · Diff 预览将在下一阶段接入。`),
+    );
+  } else if (data.isClean) {
+    box.append(
+      makeElement('b', '', data.repoState === 'unborn' ? '尚无提交' : '工作区干净'),
+      makeElement('span', '', '当前没有未提交变更。'),
+    );
+  } else {
+    box.append(
+      makeElement('b', '', '选择文件查看变更'),
+      makeElement('span', '', '在左侧未提交变更清单中选择一个文件。'),
+    );
+  }
+  pane.appendChild(box);
+}
+
+function buildGitStatusBar(data) {
+  const bar = makeElement('header', 'gx-a-bar gx-d-bar');
+  bar.setAttribute('aria-label', 'Git 仓库状态栏');
+
+  // 左侧首钮接缝：单工作树为无箭头硬边分支按钮（点击复制）；#07 多工作树切换器将复用此槽位。
+  const leftSlot = makeElement('div', 'gx-slot-left');
+  leftSlot.dataset.gitSlot = 'worktree-or-branch';
+  const branchText = formatGitBranchLabel(data);
+  const copyTarget = getGitBranchCopyText(data);
+  const branchButton = makeElement('button', 'gx-b gx-a-branch');
+  branchButton.type = 'button';
+  branchButton.dataset.gitAction = 'copy-branch';
+  branchButton.title = copyTarget ? `点击复制：${copyTarget}` : branchText;
+  branchButton.setAttribute('aria-label', copyTarget ? `复制当前分支 ${copyTarget}` : branchText);
+  branchButton.append(
+    makeElement('span', 'gx-brglyph', '⎇'),
+    makeElement('span', 'gx-brname', branchText),
+  );
+  leftSlot.appendChild(branchButton);
+  bar.appendChild(leftSlot);
+
+  if (data.inProgressOp) {
+    const op = makeElement('span', 'gx-op', data.inProgressOp);
+    op.title = `当前仓库处于 ${data.inProgressOp} 进行中状态`;
+    bar.appendChild(op);
+  }
+
+  if (data.ahead > 0 || data.behind > 0) {
+    const parts = [];
+    if (data.ahead > 0) parts.push(`↑${data.ahead}`);
+    if (data.behind > 0) parts.push(`↓${data.behind}`);
+    const sync = makeElement('span', 'gx-sync', parts.join(' '));
+    sync.title = data.upstream ? `上游分支：${data.upstream}` : '上游同步偏差';
+    bar.appendChild(sync);
+  }
+
+  const summary = summarizeGitStatus(data);
+  const sumEl = makeElement('span', `gx-sum${summary.kind === 'clean' ? ' gx-sum-clean' : ''}`);
+  if (data.repoState === 'subdir-missing') {
+    sumEl.textContent = '子目录缺失';
+  } else if (summary.kind === 'unborn') {
+    sumEl.textContent = '尚无提交';
+  } else if (summary.kind === 'clean') {
+    sumEl.textContent = '工作区干净';
+  } else {
+    if (data.repoState === 'unborn') {
+      sumEl.append(makeElement('span', '', '尚无提交 · '));
+    }
+    if (summary.conflictCount > 0) {
+      sumEl.append(
+        makeElement('strong', 'gx-sum-bad', `冲突 ${summary.conflictCount}`),
+        makeElement('span', '', ' · '),
+      );
+    }
+    sumEl.append(makeElement(
+      'span',
+      '',
+      summary.entriesTruncated ? `变更 ${summary.shownCount} / ${summary.totalCount}` : `变更 ${summary.totalCount}`,
+    ));
+  }
+  bar.appendChild(sumEl);
+
+  if (data.scopePrefix) {
+    const scopeText = isNarrowCanvas() ? '子目录' : `仅限子目录：${data.scopePrefix}`;
+    const scopeEl = makeElement('span', 'gx-scope', scopeText);
+    scopeEl.title = `当前项目位于仓库子目录，所有 Git 视图结果均严格限定在 ${data.scopePrefix} 内`;
+    bar.appendChild(scopeEl);
+  }
+
+  // 右端硬边印章二级页签（仅宽屏 >800px 显示，窄栏通过 CSS 隐藏）
+  if (data.repoState === 'ready' || data.repoState === 'unborn') {
+    const nav = makeElement('nav', 'gx-b-tabs gx-d-tabs');
+    nav.setAttribute('role', 'tablist');
+    nav.setAttribute('aria-label', 'Git 二级视图');
+
+    const uncommittedTab = makeElement('button', 'gx-b gx-subtab');
+    uncommittedTab.type = 'button';
+    uncommittedTab.setAttribute('role', 'tab');
+    uncommittedTab.dataset.gitSubtab = 'uncommitted';
+    uncommittedTab.setAttribute('aria-selected', String(gitState.subtab === 'uncommitted'));
+    uncommittedTab.append(
+      document.createTextNode('未提交'),
+      makeElement('span', 'gx-subcnt', String(data.counts?.total || 0)),
+    );
+
+    const historyTab = makeElement('button', 'gx-b gx-subtab');
+    historyTab.type = 'button';
+    historyTab.setAttribute('role', 'tab');
+    historyTab.dataset.gitSubtab = 'history';
+    historyTab.setAttribute('aria-selected', String(gitState.subtab === 'history'));
+    historyTab.textContent = '历史';
+
+    nav.append(uncommittedTab, historyTab);
+    bar.appendChild(nav);
+  }
+
+  return bar;
+}
+
+function renderGitView() {
+  gitView.replaceChildren();
+  const rootWrap = makeElement('div', 'gx');
+
+  if (gitState.fallbackNotice) {
+    const noticeBar = makeElement('div', 'gx-notice');
+    noticeBar.setAttribute('role', 'status');
+    noticeBar.appendChild(makeElement('span', '', gitState.fallbackNotice));
+    const dismiss = makeElement('button', 'gx-b gx-x', '×');
+    dismiss.type = 'button';
+    dismiss.dataset.gitAction = 'dismiss-fallback';
+    dismiss.setAttribute('aria-label', '关闭提示');
+    noticeBar.appendChild(dismiss);
+    rootWrap.appendChild(noticeBar);
+  }
+
+  if (gitState.status === 'loading' && !gitState.data) {
+    const loading = makeElement('div', 'gx-empty');
+    loading.append(
+      makeElement('b', '', '正在只读采集 Git 状态…'),
+      makeElement('span', '', '不会执行写操作或后台轮询。'),
+    );
+    rootWrap.appendChild(loading);
+    gitView.appendChild(rootWrap);
+    return;
+  }
+
+  if (gitState.status === 'error' && !gitState.data) {
+    const errBox = makeElement('div', 'gx-empty gx-empty-bad');
+    errBox.setAttribute('role', 'alert');
+    errBox.append(
+      makeElement('b', '', '无法读取 Git 状态'),
+      makeElement('span', '', gitState.error || '请点击顶栏「刷新」重试。'),
+    );
+    rootWrap.appendChild(errBox);
+    gitView.appendChild(rootWrap);
+    return;
+  }
+
+  const data = gitState.data;
+  if (!data) {
+    gitView.appendChild(rootWrap);
+    return;
+  }
+
+  if (data.repoState === 'not-a-repo') {
+    const card = makeElement('div', 'gx-empty');
+    card.append(
+      makeElement('b', '', '当前目录不是 Git 仓库'),
+      makeElement('span', '', data.message || '未检测到 .git 目录；切换到 Git 仓库后即可只读查看状态与变更。'),
+    );
+    rootWrap.appendChild(card);
+    gitView.appendChild(rootWrap);
+    return;
+  }
+
+  if (data.repoState === 'git-unavailable') {
+    const card = makeElement('div', 'gx-empty gx-empty-bad');
+    card.setAttribute('role', 'alert');
+    card.append(
+      makeElement('b', '', '未检测到可用的 Git'),
+      makeElement('span', '', data.message || '请确认本机已安装 git 并已加入 PATH 环境变量。'),
+    );
+    rootWrap.appendChild(card);
+    gitView.appendChild(rootWrap);
+    return;
+  }
+
+  if (data.repoState === 'git-error') {
+    const card = makeElement('div', 'gx-empty gx-empty-bad');
+    card.setAttribute('role', 'alert');
+    card.append(
+      makeElement('b', '', data.errorCode === 'DUBIOUS_OWNERSHIP' ? 'Git 仓库安全校验拦截（dubious ownership）' : 'Git 状态采集失败'),
+      makeElement('span', '', data.message || '请检查仓库权限或配置；面板不会自动修改 gitconfig。'),
+    );
+    rootWrap.appendChild(card);
+    gitView.appendChild(rootWrap);
+    return;
+  }
+
+  // ready | unborn | subdir-missing 均显示顶部状态条
+  rootWrap.appendChild(buildGitStatusBar(data));
+
+  const main = makeElement('div', 'gx-main');
+  if (data.repoState === 'subdir-missing') {
+    const card = makeElement('div', 'gx-empty gx-empty-bad');
+    card.append(
+      makeElement('b', '', `该工作树中不存在子目录 ${data.scopePrefix}`),
+      makeElement('span', '', data.message || '为遵守工作区子目录边界，面板未放宽至全仓查看。'),
+    );
+    main.appendChild(card);
+  } else if (gitState.subtab === 'history' && !isNarrowCanvas()) {
+    const histPane = makeElement('div', 'gx-ph gx-ph-main');
+    histPane.dataset.gitSlot = 'history-pane';
+    histPane.append(
+      makeElement('b', '', data.repoState === 'unborn' ? '尚无提交历史' : '提交历史'),
+      makeElement('span', '', data.repoState === 'unborn'
+        ? '当前仓库尚未创建首次提交。'
+        : '宽屏提交历史分页与详情视图将在后续步骤接入。'),
+    );
+    main.appendChild(histPane);
+  } else {
+    const cols = makeElement('div', 'gx-cols gx-b-cols');
+    const left = makeElement('div', 'gx-pcol gx-b-left');
+
+    if (!data.isClean) {
+      const filterWrap = makeElement('div', 'gx-filter');
+      const input = makeElement('input', '');
+      input.type = 'search';
+      input.value = gitState.filter;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.placeholder = '过滤未提交文件路径（空格分隔多词）';
+      input.setAttribute('aria-label', '过滤未提交文件路径，空格分隔多个词');
+      input.dataset.gitFilterInput = 'true';
+      const clearBtn = makeElement('button', 'gx-b gx-clear', '清空');
+      clearBtn.type = 'button';
+      clearBtn.dataset.gitAction = 'clear-filter';
+      clearBtn.hidden = !gitState.filter;
+      filterWrap.append(input, clearBtn);
+      left.appendChild(filterWrap);
+
+      if (data.entriesTruncated) {
+        const trunc = makeElement(
+          'p',
+          'gx-trunc',
+          `未提交变更共 ${data.counts.total} 项，已按「合并冲突 → 已暂存 → 未暂存 → 未跟踪」优先级显示前 ${data.counts.shown} 项。`,
+        );
+        trunc.setAttribute('role', 'note');
+        left.appendChild(trunc);
+      }
+
+      const scroller = makeElement('div', 'gx-pscroll');
+      scroller.dataset.gitScroll = 'list';
+      const listbox = makeElement('div', 'gx-listbox');
+      listbox.setAttribute('role', 'listbox');
+      listbox.setAttribute('aria-label', '未提交变更清单');
+      listbox.dataset.gitList = 'true';
+      renderGitUncommittedListBody(listbox, data);
+      scroller.appendChild(listbox);
+      left.appendChild(scroller);
+    } else {
+      const cleanBox = makeElement('div', 'gx-empty gx-empty-ok');
+      cleanBox.append(
+        makeElement('b', '', data.repoState === 'unborn' ? '尚无提交，工作区干净' : '工作区干净'),
+        makeElement('span', '', data.repoState === 'unborn'
+          ? '当前空仓库暂无已暂存或未跟踪改动。'
+          : '当前没有未提交的文件变更。'),
+      );
+      left.appendChild(cleanBox);
+    }
+
+    const right = makeElement('div', 'gx-pcol gx-b-right');
+    right.dataset.gitSlot = 'diff-pane';
+    renderGitRightPlaceholder(right, data);
+
+    cols.append(left, right);
+    main.appendChild(cols);
+  }
+
+  rootWrap.appendChild(main);
+  gitView.appendChild(rootWrap);
+  restoreGitScroll();
+}
+
+async function loadGitStatus({ force = false, isRefresh = false } = {}) {
+  const expectedRoot = snapshot?.root;
+  if (!expectedRoot) return;
+  if (!force && !shouldLoadGitOnEnter(gitState) && gitState.root === expectedRoot) return;
+
+  abortInFlightGitRequests();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  gitStatusAbortController = controller;
+  const generation = beginGitRequest(gitState, 'status');
+  const previousSelection = gitState.selectedEntry ? { ...gitState.selectedEntry } : null;
+
+  gitState.root = expectedRoot;
+  gitState.status = 'loading';
+  gitState.error = null;
+  if (!gitState.data) renderGitView();
+
+  try {
+    const params = gitState.worktreeId ? { worktreeId: gitState.worktreeId } : {};
+    const result = await host.transport.getGitStatus(
+      params,
+      controller ? { signal: controller.signal } : {},
+    );
+    if (!isGitRequestCurrent(gitState, 'status', generation) || snapshot?.root !== expectedRoot) return;
+
+    gitState.data = result;
+    gitState.status = 'ready';
+    gitState.error = null;
+    gitState.worktreeId = result.observedWorktreeId || null;
+    if (result.worktreeFallback?.message) {
+      gitState.fallbackNotice = result.worktreeFallback.message;
+    }
+
+    if (previousSelection) {
+      const reconciled = reconcileSelectedEntry(result.groups, previousSelection);
+      if (reconciled.found) {
+        gitState.selectedEntry = { group: reconciled.entry.group, path: reconciled.entry.path };
+      } else {
+        gitState.selectedEntry = null;
+        if (isRefresh) {
+          setNotice(`原选中文件「${previousSelection.path}」已不在最新变更列表中。`);
+        }
+      }
+    }
+
+    renderGitView();
+    if (isRefresh && !previousSelection) {
+      setNotice('Git 状态已刷新。');
+    }
+  } catch (error) {
+    if (error?.name === 'AbortError' || controller?.signal?.aborted) return;
+    if (!isGitRequestCurrent(gitState, 'status', generation) || snapshot?.root !== expectedRoot) return;
+    if (error?.status === 409 && error?.code === 'ROOT_CHANGED') return;
+
+    gitState.status = 'error';
+    gitState.error = error instanceof Error ? error.message : String(error);
+    renderGitView();
+    if (isRefresh) setNotice(gitState.error, true);
+  } finally {
+    if (gitStatusAbortController === controller) {
+      gitStatusAbortController = null;
+    }
+  }
+}
+
+async function refreshGitView() {
+  if (busy) return;
+  if (!snapshot?.root) {
+    setNotice('请先选择或自动识别当前工作区目录。', true);
+    return;
+  }
+  closeDirectoryMenu(false);
+  refreshButton.classList.add('is-refreshing');
+  try {
+    await withBusy([refreshButton], async () => {
+      await loadGitStatus({ force: true, isRefresh: true });
+    });
+  } finally {
+    refreshButton.classList.remove('is-refreshing');
+  }
+}
+
 function setPrimaryView(view) {
-  if ((view !== 'tasks' && view !== 'docs') || view === primaryView) return;
+  if (!PRIMARY_VIEWS.includes(view) || view === primaryView) return;
   if (primaryView === 'tasks') {
     tasksViewScroll = { list: listScrollTop(), preview: preview.scrollTop, window: window.scrollY };
-  } else {
+  } else if (primaryView === 'docs') {
     docsState.listScrollTop = docsListScroll.scrollTop;
     docsViewScroll = { preview: docsPreview.scrollTop };
     docsState.windowScrollY = window.scrollY;
+  } else if (primaryView === 'git') {
+    captureGitScroll();
   }
   primaryView = view;
   syncViewVisibility();
@@ -3420,12 +3926,18 @@ function setPrimaryView(view) {
     setListScrollTop(tasksViewScroll.list);
     preview.scrollTop = tasksViewScroll.preview;
     if (isNarrowCanvas()) window.scrollTo(0, tasksViewScroll.window);
-  } else {
+  } else if (view === 'docs') {
     updateDocsResponsive();
     void loadDocs();
     docsListScroll.scrollTop = docsState.listScrollTop;
     docsPreview.scrollTop = docsViewScroll.preview;
     if (isNarrowCanvas()) window.scrollTo(0, docsState.windowScrollY);
+  } else if (view === 'git') {
+    if (shouldLoadGitOnEnter(gitState)) {
+      void loadGitStatus({ force: gitState.status === 'stale' });
+    } else {
+      restoreGitScroll();
+    }
   }
 }
 
@@ -3445,11 +3957,99 @@ for (const button of primaryTabButtons) {
   button.addEventListener('keydown', (event) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
-    const next = primaryTabButtons[(primaryTabButtons.indexOf(button) + 1) % primaryTabButtons.length];
+    const delta = event.key === 'ArrowRight' ? 1 : -1;
+    const len = primaryTabButtons.length;
+    const next = primaryTabButtons[(primaryTabButtons.indexOf(button) + delta + len) % len];
     setPrimaryView(next.dataset.primaryView);
     next.focus();
   });
 }
+
+gitView.addEventListener('click', (event) => {
+  const actionBtn = event.target.closest('[data-git-action]');
+  if (actionBtn && gitView.contains(actionBtn)) {
+    const action = actionBtn.dataset.gitAction;
+    if (action === 'copy-branch') {
+      const text = getGitBranchCopyText(gitState.data);
+      if (text) {
+        void writeClipboard(text).then(
+          () => setNotice(`已复制：${text}`),
+          (error) => setNotice(error instanceof Error ? error.message : String(error), true),
+        );
+      }
+      return;
+    }
+    if (action === 'dismiss-fallback') {
+      gitState.fallbackNotice = null;
+      renderGitView();
+      return;
+    }
+    if (action === 'clear-filter') {
+      gitState.filter = '';
+      const input = gitView.querySelector('[data-git-filter-input]');
+      const listbox = gitView.querySelector('[data-git-list]');
+      if (input) {
+        input.value = '';
+        input.focus();
+      }
+      actionBtn.hidden = true;
+      if (listbox && gitState.data) renderGitUncommittedListBody(listbox, gitState.data);
+      return;
+    }
+  }
+
+  const subtabBtn = event.target.closest('[data-git-subtab]');
+  if (subtabBtn && gitView.contains(subtabBtn)) {
+    const nextTab = subtabBtn.dataset.gitSubtab;
+    if ((nextTab === 'uncommitted' || nextTab === 'history') && nextTab !== gitState.subtab) {
+      captureGitScroll();
+      gitState.subtab = nextTab;
+      renderGitView();
+    }
+    return;
+  }
+
+  const row = event.target.closest('[data-git-group][data-git-path]');
+  if (row && gitView.contains(row)) {
+    gitState.selectedEntry = { group: row.dataset.gitGroup, path: row.dataset.gitPath };
+    for (const item of gitView.querySelectorAll('[data-git-group][data-git-path]')) {
+      const active = item === row;
+      item.classList.toggle('is-sel', active);
+      item.setAttribute('aria-selected', String(active));
+    }
+    const rightPane = gitView.querySelector('[data-git-slot="diff-pane"]');
+    if (rightPane && gitState.data) renderGitRightPlaceholder(rightPane, gitState.data);
+  }
+});
+
+gitView.addEventListener('input', (event) => {
+  const input = event.target.closest('[data-git-filter-input]');
+  if (!input || !gitView.contains(input)) return;
+  gitState.filter = input.value;
+  const clearBtn = gitView.querySelector('[data-git-action="clear-filter"]');
+  if (clearBtn) clearBtn.hidden = !gitState.filter;
+  const listbox = gitView.querySelector('[data-git-list]');
+  if (listbox && gitState.data) renderGitUncommittedListBody(listbox, gitState.data);
+});
+
+gitView.addEventListener('keydown', (event) => {
+  const row = event.target.closest('[data-git-group][data-git-path]');
+  if (!row || !gitView.contains(row)) return;
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    row.click();
+    return;
+  }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const rows = [...gitView.querySelectorAll('[data-git-group][data-git-path]')];
+    const next = rows[rows.indexOf(row) + (event.key === 'ArrowDown' ? 1 : -1)];
+    if (next) {
+      next.click();
+      next.focus();
+    }
+  }
+});
 docsTree.addEventListener('click', (event) => {
   const toggle = event.target.closest('[data-docs-group]');
   if (toggle) {
@@ -3979,6 +4579,7 @@ function switchWorkspaceRoot(enteredRoot, { source = 'manual' } = {}) {
   snapshot = null;
   workspaceView.hidden = true;
   docsView.hidden = true;
+  gitView.hidden = true;
   primaryTabs.hidden = true;
   updateDirectoryButton(null);
   preview.replaceChildren(makeElement('p', 'empty-note', source === 'recent' ? '正在切换历史项目目录…' : '等待手动确认的目录…'));
@@ -4327,7 +4928,10 @@ initializeButton.addEventListener('click', () => {
   closeDirectoryMenu(true);
   void copyPrompt('setupRun', '初始化');
 });
-refreshButton.addEventListener('click', () => void refreshWorkspace());
+refreshButton.addEventListener('click', () => {
+  if (primaryView === 'git') void refreshGitView();
+  else void refreshWorkspace();
+});
 promptTemplatesButton.addEventListener('click', () => void openPromptTemplateEditor());
 skillsButton.addEventListener('click', () => void openSkillView());
 closeSkillViewButton.addEventListener('click', () => closeSkillView());
@@ -4664,6 +5268,7 @@ function resetWorkspaceSelectionState() {
   collapsedParents.clear();
   previewRequest += 1;
   resetDocsView();
+  resetGitView();
 }
 
 async function applyExternalRoot(nextRoot) {

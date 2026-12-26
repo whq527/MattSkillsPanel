@@ -640,6 +640,10 @@ export function createMcpAppHostAdapter(options = {}) {
       getHandoff: () => callTool('panel_get_handoff', { instanceId }),
       listDocs: () => callTool('panel_list_docs', { instanceId }),
       readDoc: (docPath) => callTool('panel_read_doc', { instanceId, path: docPath }),
+      getGitStatus: (params = {}) => callTool(
+        'panel_git_status',
+        params?.worktreeId !== undefined ? { instanceId, worktreeId: params.worktreeId } : { instanceId },
+      ),
       listRecentWorkspaces: () => callTool('panel_list_recent_workspaces', {}, { allowRecovery: false }),
       removeRecentWorkspace: (root) => callTool('panel_remove_recent_workspace', { root, instanceId }, { allowRecovery: false }),
       saveProjectOrder: (projectOrder) => callTool(

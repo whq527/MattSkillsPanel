@@ -27,6 +27,7 @@ const MODULES = [
   'tab-instance.mjs',
   'back-to-parent.mjs',
   'docs-view-state.mjs',
+  'git-view-state.mjs',
   'directory-control.mjs',
   'project-tabs.mjs',
 ];

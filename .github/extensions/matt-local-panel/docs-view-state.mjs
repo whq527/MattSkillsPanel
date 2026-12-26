@@ -1,6 +1,6 @@
 // 「文档」视图的纯函数：无 DOM、无 Node 依赖，浏览器与测试共用。
 
-export const PRIMARY_VIEWS = Object.freeze(['tasks', 'docs']);
+export const PRIMARY_VIEWS = Object.freeze(['tasks', 'docs', 'git']);
 
 export function createDocsViewState() {
   return {

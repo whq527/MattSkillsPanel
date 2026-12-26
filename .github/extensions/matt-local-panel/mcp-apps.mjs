@@ -907,5 +907,26 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
         return service.saveUiPreferences(args);
       }),
     },
+    {
+      name: 'panel_git_status',
+      title: '读取 Git 只读状态与未提交变更清单',
+      description: '仅应用内部调用：只读采集当前工作区（或白名单内关联工作树）的仓库状态、分支、进行中操作与未提交变更清单。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          worktreeId: { type: 'string', description: '可选：不透明观测工作树标识（wt_<16hex>）。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.getGitStatus({ worktreeId: args.worktreeId }, instanceId);
+      }),
+    },
   ];
 }

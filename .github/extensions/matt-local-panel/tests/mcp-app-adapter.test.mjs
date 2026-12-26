@@ -174,6 +174,7 @@ test('single-file HTML build produces CSP-safe artifact under 10 MiB without ext
     'panel_resolve_doc',
     'panel_get_ui_preferences',
     'panel_save_ui_preferences',
+    'panel_git_status',
   ]) {
     assert.ok(built.html.includes(toolName), `单文件构建产物应包含 ${toolName}`);
   }

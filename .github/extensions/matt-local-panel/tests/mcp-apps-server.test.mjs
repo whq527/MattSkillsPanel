@@ -233,6 +233,7 @@ test('UI mode enabled via flag or MCP Apps capability exposes resources, 5 model
         'panel_get_session',
         'panel_get_skill_detail',
         'panel_get_ui_preferences',
+        'panel_git_status',
         'panel_list_directories',
         'panel_list_docs',
         'panel_list_recent_workspaces',
