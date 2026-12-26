@@ -4,6 +4,7 @@ Type: task
 Status: done
 Label: enhancement
 Blocked by: —
+Updated: 2026-12-26 17:28:36
 **What to build:** 用户能从面板打开一份随扩展提供的 Matt 技能目录，浏览全部 27 个技能的斜杠命令与中文短说明，并把选定命令复制到剪贴板。
 
 - [x] 技能入口位于含“刷新”的工具栏行末尾；不依赖先选择项目目录即可打开目录。
@@ -22,3 +23,11 @@ Blocked by: —
 - 验证：`node --test tests/*.test.mjs`，145 个测试中 143 通过；唯一失败 `setup prompt exactly matches the user-provided text regardless of root` 在本次改动前即失败（已用 stash 复核基线一致），源于 `prompt-templates.defaults.json` 正文与测试期望不符，与本票无关。
 - 人工核对：Canvas 扩展在本会话未注册，面板界面（滚动、窄屏、键盘焦点）需在 Canvas 中人工确认。
 - 文档：新增 `docs/adr/0005-bundled-skill-catalog.md`，`GLOSSARY.md` 补“技能目录”“加载技能命令”两条术语。
+
+## 历史人工验收建议处理记录
+
+Canvas 布局、详情正文独立滚动和键盘焦点｜暂缓｜2026-12-26。共同出处为[规格第 73、121 行](../spec.md)、[#01 第 23 行](../issues/01-建立本地-matt-技能目录并复制技能指令.md)、[#02 第 19、32 行](../issues/02-浏览技能的双语完整说明.md)。已有实现与契约覆盖，尚缺 Canvas 实机确认，未发现明确缺陷。
+
+重提条件（任一满足）：修改技能目录布局、详情滚动或键盘交互，重新开展 VS Code Canvas 宿主验收，或实际使用出现相关异常。
+
+维护者确认 Q27、Q29，届时按当前版本核对，暂不建票或新增长期验收清单。未验证部分不计为已通过。
