@@ -17,7 +17,7 @@ import {
   previewPromptTemplate as renderPromptPreview, savePromptTemplate as persistPromptTemplate,
   validatePromptTemplate,
 } from './prompt-templates.mjs';
-import { loadSkillCatalog, loadSkillBody, probeSkillEnvironment } from './skills.mjs';
+import { loadSkillCatalog, loadSkillBody, probeSkillEnvironment, resolveInstalledSkillReference } from './skills.mjs';
 import { countFeatureResearchDocs, discoverProjectDocs, readProjectDoc, resolveProjectDocFile } from './project-docs.mjs';
 import { countBodyHits, hasSearchTerms, searchableMarkdownText, splitSearchTerms } from './card-search.mjs';
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace as deleteRecentWorkspace } from './recent-workspaces.mjs';
@@ -1594,6 +1594,7 @@ export async function createPanelService({
         throw new RequestError(500, error instanceof Error ? error.message : String(error));
       }
     },
+    getSkillReference: async (name) => resolveInstalledSkillReference(name, { env }),
     getSkillDetail: async (name, lang) => {
       try {
         return await loadSkillBody(skillDirectory, name, lang);

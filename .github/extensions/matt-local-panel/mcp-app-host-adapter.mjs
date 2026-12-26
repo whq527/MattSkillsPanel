@@ -749,6 +749,11 @@ export function createMcpAppHostAdapter(options = {}) {
         { name, lang },
         { allowRecovery: false },
       ),
+      get getSkillReference() {
+        return codexPluginMode
+          ? (name) => callTool('panel_get_skill_reference', { name }, { allowRecovery: false })
+          : undefined;
+      },
       setRecoveryRootProvider(provider) {
         recoveryRootProvider = typeof provider === 'function' ? provider : null;
       },

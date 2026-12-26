@@ -5,7 +5,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildActionPrompt, buildShortcutPrompt } from '../actions.mjs';
-import { buildCopyPrompt } from '../prompts.mjs';
+import { buildCopyPrompt, buildForClipboard } from '../prompts.mjs';
 import {
   PROMPT_DEFAULTS_FILENAME,
   listPromptTemplates as getPromptTemplates,
@@ -588,6 +588,59 @@ test('the HTTP editor previews without side effects and saves only under the ext
   const reloaded = await (await fetch(new URL('/api/prompt-templates', reloadedPanel.url))).json();
   assert.equal(reloaded.config.overrides[template.id], customized);
   assert.match(buildCopyPrompt('newWayfinder', 'E:\\demo', reloaded.config), /^\/custom-wayfinder/);
+});
+
+test('Codex copy expands shared text once per skill and preserves links, paths and dynamic values', async () => {
+  const untouched = 'skills/tdd https://x.test/tdd foo/bar /usr/bin /tmp/foo /tdd.md [already](/path) [按 /tdd](url) A/B';
+  const config = { ...defaultPromptConfiguration, overrides: {
+    newSpec: '/tdd\n{repo}\n{{shared:firstPrinciples}}\n' + untouched,
+    'shared.firstPrinciples': '用 /missing 和 /tdd，再用 /missing。',
+  } };
+  const build = (configuration) => buildCopyPrompt('newSpec', 'D:/demo /tdd', configuration);
+  const calls = [];
+  const resolve = async (name) => {
+    calls.push(name);
+    return { reference: name === 'missing' ? '$missing' : '[$tdd](C:/tdd/SKILL.md)' };
+  };
+  const original = build(config);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await buildForClipboard(config, resolve, build),
+      '[$tdd](C:/tdd/SKILL.md)\nD:/demo /tdd\n用 $missing 和 $tdd，再用 $missing。\n' + untouched);
+  }
+  assert.deepEqual(calls, ['tdd', 'missing', 'tdd', 'missing']);
+  assert.equal(await buildForClipboard(config, undefined, build), original);
+  assert.equal(build(config), original);
+});
+
+test('Codex handoff keeps dynamic path text and skips lookup when unavailable', async () => {
+  const calls = [];
+  const resolve = async (name) => {
+    calls.push(name);
+    return { reference: '$' + name };
+  };
+  const prepare = (path) => buildForClipboard(defaultPromptConfiguration, resolve,
+    (config) => buildShortcutPrompt('handoff2', { path }, config));
+  assert.equal((await prepare('')).text, undefined);
+  assert.ok((await prepare('D:/demo /tdd')).text.startsWith('$handoff\nD:/demo /tdd\n'));
+  assert.deepEqual(calls, ['handoff']);
+});
+
+test('Codex spec execution links implement-spec and tdd once without changing the command', async () => {
+  const item = { kind: 'spec', relativePath: '.scratch/demo/spec.md', status: 'ready-for-agent',
+    ownershipConfirmed: true, progress: { total: 2, done: 0 }, childrenKnown: true };
+  const resolve = async (name) => ({ reference: '[$' + name + '](C:/' + name + '/SKILL.md)' });
+  const result = await buildForClipboard(defaultPromptConfiguration, resolve,
+    (config) => buildActionPrompt(item, config, 'E:/demo'));
+  assert.equal(result.command, '/implement-spec');
+  assert.ok(result.text.startsWith('[$implement-spec](C:/implement-spec/SKILL.md)\nE:/demo/.scratch/demo/spec.md'));
+  for (const name of ['implement-spec', 'tdd']) {
+    assert.equal(result.text.split('[$' + name + ']').length, 2);
+    assert.ok(result.text.includes('按 $' + name + ' '));
+  }
+  const map = { ...item, kind: 'map', title: '保留 /tdd', progress: { total: 0, done: 0 } };
+  const inspection = await buildForClipboard(defaultPromptConfiguration, resolve,
+    (config) => buildActionPrompt(map, config));
+  assert.ok(inspection.text.includes(map.title));
 });
 
 test('template bodies are bundled as JSON while code keeps stable template keys', async () => {

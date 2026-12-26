@@ -162,8 +162,9 @@ function containerValues(item, kind, root) {
 function render(values, configuration, id) {
   const source = promptTemplateText(configuration, id);
   const expanded = expandShared(source, promptSharedSections(configuration));
+  const transformed = configuration.transformPromptText?.(expanded) ?? expanded;
   const missing = [];
-  const text = expanded.replace(PLACEHOLDER, (marker, name) => {
+  const text = transformed.replace(PLACEHOLDER, (marker, name) => {
     if (!Object.prototype.hasOwnProperty.call(values, name)) {
       missing.push(name);
       return marker;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -13,8 +13,35 @@ import {
   loadSkillCatalog,
   probeSkillEnvironment,
   resolveSkillProbeDirectory,
+  resolveInstalledSkillReference,
   stripFrontmatter,
 } from '../skills.mjs';
+
+test('Codex reference prefers the user agent skill then resolves Codex skill paths', async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'matt-codex-home '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const agents = path.join(home, '.agents', 'skills', 'demo-skill');
+  const codex = path.join(home, '.codex', 'skills', 'demo-skill');
+  await mkdir(agents, { recursive: true });
+  await mkdir(codex, { recursive: true });
+  await writeFile(path.join(agents, 'SKILL.md'), 'agent');
+  await writeFile(path.join(codex, 'SKILL.md'), 'codex');
+  assert.equal(await resolveInstalledSkillReference('demo-skill', { homeDirectory: home, env: {} }),
+    `[$demo-skill](<${path.join(agents, 'SKILL.md').replaceAll('\\', '/')}>)`);
+  await rm(path.join(agents, 'SKILL.md'));
+  assert.equal(await resolveInstalledSkillReference('demo-skill', { homeDirectory: home, env: {} }),
+    `[$demo-skill](<${path.join(codex, 'SKILL.md').replaceAll('\\', '/')}>)`);
+  assert.equal(await resolveInstalledSkillReference('missing', { homeDirectory: home, env: {} }), '$missing');
+  const custom = path.join(home, 'custom');
+  const mapped = path.join(custom, 'skills', 'demo-skill');
+  const options = { homeDirectory: home, env: { CODEX_HOME: custom } };
+  assert.equal(await resolveInstalledSkillReference('demo-skill', options), '$demo-skill');
+  await mkdir(path.dirname(mapped), { recursive: true });
+  await symlink(codex, mapped, 'junction');
+  assert.equal(await resolveInstalledSkillReference('demo-skill', options),
+    `[$demo-skill](<${path.join(mapped, 'SKILL.md').replaceAll('\\', '/')}>)`);
+  await assert.rejects(resolveInstalledSkillReference('../other', options), /技能名无效/);
+});
 
 async function makeCatalog(t, skills, invocation = 'auto') {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'matt-skill-body-'));

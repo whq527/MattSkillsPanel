@@ -775,6 +775,21 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
         return service.listSkills();
       }),
     },
+    ...(codexPlugin ? [{
+      name: 'panel_get_skill_reference',
+      title: '解析已安装技能引用',
+      description: '仅应用内部调用：按固定用户技能目录定位 Codex 可加载的单技能引用。',
+      parameters: {
+        type: 'object', additionalProperties: false, required: ['name'],
+        properties: { name: { type: 'string', description: '小写短横线形式的技能名称。' } },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const service = await getPanelService();
+        return { reference: await service.getSkillReference(args.name) };
+      }),
+    }] : []),
     {
       name: 'panel_get_skill_detail',
       title: '读取单条技能双语详情',

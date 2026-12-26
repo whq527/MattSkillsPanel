@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { access, constants, readdir, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -12,6 +12,28 @@ const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SKILL_INVOCATION_VALUES = new Set(['manual', 'auto']);
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 const HOST_DEFAULT_SKILLS_SEGMENTS = Object.freeze(['.gemini', 'config', 'skills']);
+
+export async function resolveInstalledSkillReference(name, { env = process.env, homeDirectory = os.homedir() } = {}) {
+  if (typeof name !== 'string' || !SKILL_NAME_PATTERN.test(name)) throw new TypeError('技能名无效。');
+  const codexHome = typeof env?.CODEX_HOME === 'string' && env.CODEX_HOME.trim()
+    ? path.resolve(env.CODEX_HOME.trim()) : path.join(homeDirectory, '.codex');
+  const candidates = [
+    path.join(homeDirectory, '.agents', 'skills', name, 'SKILL.md'),
+    path.join(codexHome, 'skills', name, 'SKILL.md'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const info = await stat(candidate);
+      if (info.isFile()) {
+        await access(candidate, constants.R_OK);
+        const referencePath = candidate.replaceAll('\\', '/');
+        const target = /[\s()]/.test(referencePath) ? `<${referencePath}>` : referencePath;
+        return `[$${name}](${target})`;
+      }
+    } catch { /* 不可用时检查下一个固定目录。 */ }
+  }
+  return `$${name}`;
+}
 
 // 技能目录只描述随扩展发布的 Matt Pocock 技能集：不读取用户级技能目录的正文，
 // 仅在请求时读取目录名清单，以回答「本机是否安装」（ADR 0005 的收窄口径，见 ADR 0007）。

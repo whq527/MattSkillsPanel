@@ -178,6 +178,7 @@ test('single-file HTML build produces CSP-safe artifact under 10 MiB without ext
     'panel_save_prompt_template',
     'panel_list_skills',
     'panel_get_skill_detail',
+    'panel_get_skill_reference',
     'panel_write_clipboard',
     'panel_resolve_file',
     'panel_resolve_doc',
@@ -435,6 +436,7 @@ test('Codex mode ignores implicit recent-root open_panel updates while accepting
   const initial = await host.transport.getSession();
   assert.equal(initial.root.toLowerCase(), rootA.toLowerCase());
   assert.equal(initial.hostMode, 'codex-plugin');
+  assert.deepEqual(await host.transport.getSkillReference('matt-fixture-absent'), { reference: '$matt-fixture-absent' });
   const otherClient = createMockMcpAppClient(session);
   const otherAdapter = createMcpAppHostAdapter({ app: otherClient.app });
   t.after(() => otherAdapter.dispose());
@@ -915,6 +917,7 @@ test('MCP App adapter enforces 3-tier clipboard fallback without falsely claimin
   t.after(() => adapter1.dispose());
   const host1 = createHostSession(adapter1);
 
+  assert.equal(host1.transport.getSkillReference, undefined);
   await host1.writeClipboard('/implement\n.scratch/demo/issues/01.md');
   assert.deepEqual(browserWrites, ['/implement\n.scratch/demo/issues/01.md']);
   assert.equal(client1.callLog.filter((entry) => entry.name === 'panel_write_clipboard').length, 0);

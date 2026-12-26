@@ -153,6 +153,10 @@ export function createHostSession(adapter) {
     assertFunction(adapter.transport[method], `transport.${method}`);
     transport[method] = (...args) => adapter.transport[method](...args);
   }
+  // Codex 模式在首次会话响应后才确定，按需读取可选能力。
+  Object.defineProperty(transport, 'getSkillReference', {
+    get: () => adapter.transport.getSkillReference,
+  });
   Object.freeze(transport);
 
   if (!adapter.clipboard || typeof adapter.clipboard !== 'object') {

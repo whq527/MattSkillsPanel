@@ -1,5 +1,5 @@
 import { buildActionPrompt, buildMapAdvancePrompt, buildMapToSpecPrompt, buildParentClosePrompt, buildSpecImplementPrompt, buildSpecSplitPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
-import { buildCopyPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
+import { buildCopyPrompt, buildForClipboard, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
 import {
@@ -1725,7 +1725,7 @@ function renderSkillList(skills, environment) {
     detail.addEventListener('click', () => void openSkillDetail(skill, detail));
     const load = makeElement('button', 'skill-load', '加载');
     load.type = 'button';
-    load.setAttribute('aria-label', `加载 ${skill.command} 到剪贴板`);
+    load.setAttribute('aria-label', `复制 ${skill.command} 引用到剪贴板；面板不会执行、预填或发送`);
     load.addEventListener('click', () => void copySkillCommand(skill));
     actions.append(detail, load);
     item.appendChild(actions);
@@ -6015,8 +6015,8 @@ async function openSkillView() {
     renderSkillList(result.skills, result.environment);
     document.getElementById('skill-intro').textContent =
       `随扩展提供的 ${result.skills.length} 个 Matt Pocock 技能。点“详情”看完整说明（默认中文，可切英文原文），`
-      + '点“加载”只复制斜杠命令，不会执行技能、不写入或发送会话。';
-    setNotice(`技能目录共 ${result.skills.length} 项；点“详情”看完整说明，点“加载”只复制斜杠命令。`);
+      + '点“加载”只复制技能引用，不会执行技能、预填或发送会话。';
+    setNotice(`技能目录共 ${result.skills.length} 项；点“详情”看完整说明，点“加载”只复制技能引用。`);
   } catch (error) {
     skillError.textContent = `无法读取技能目录：${error.message}`;
     setNotice(`无法读取技能目录：${error.message}`, true);
@@ -6161,8 +6161,12 @@ async function writeClipboard(text) {
 
 async function copySkillCommand(skill) {
   try {
-    await writeClipboard(skill.command);
-    setNotice(`已复制 ${skill.command}。仅复制斜杠命令，不会执行技能、写入草稿或自动发送。`);
+    const reference = host.transport.getSkillReference;
+    const text = typeof reference === 'function'
+      ? (await reference(skill.name)).reference
+      : skill.command;
+    await writeClipboard(text);
+    setNotice(`已复制 ${text}。仅复制，不会执行技能、预填或发送。`);
   } catch (error) {
     setNotice(`复制 ${skill.command} 失败：${error instanceof Error ? error.message : String(error)}。`, true);
   }
@@ -6175,7 +6179,8 @@ async function copyPrompt(kind, label) {
       throw new Error('当前目录刷新失败，无法确认工作区状态；请修复原因后刷新或重新选择目录，再复制提示词。');
     }
     configNotice = await refreshPromptConfiguration();
-    const text = buildCopyPrompt(kind, snapshot?.root, promptConfiguration);
+    const root = snapshot?.root;
+    const text = await prepareCopy((config) => buildCopyPrompt(kind, root, config));
     await writeClipboard(text);
     setNotice([configNotice, `已复制「${label}」提示词。仅复制，不会创建、切换、预填或发送会话。`]
       .filter(Boolean).join(' '));
@@ -6198,6 +6203,10 @@ async function copyPreparedPrompt(prepared, label, prefix = '') {
   }
 }
 
+function prepareCopy(build) {
+  return buildForClipboard(promptConfiguration, host.transport.getSkillReference, build);
+}
+
 async function copyObjectAction(item, build = buildActionPrompt) {
   if (!item) return;
   if (!snapshotStale.hidden) {
@@ -6207,7 +6216,9 @@ async function copyObjectAction(item, build = buildActionPrompt) {
   let configNotice;
   try {
     configNotice = await refreshPromptConfiguration();
-    await copyPreparedPrompt(build(item, promptConfiguration, snapshot?.root), item.title || '该对象', configNotice || '');
+    const root = snapshot?.root;
+    const prepared = await prepareCopy((config) => build(item, config, root));
+    await copyPreparedPrompt(prepared, item.title || '该对象', configNotice || '');
   } catch (error) {
     setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
   }
@@ -6289,9 +6300,9 @@ async function copyShortcut(kind, extra = {}) {
       return;
     }
     try {
-      const prepared = found.path
-        ? buildShortcutPrompt('handoff2', { path: found.path }, promptConfiguration)
-        : buildShortcutPrompt('handoff1', { timestamp: handoffTimestamp() }, promptConfiguration);
+      const options = found.path ? { path: found.path } : { timestamp: handoffTimestamp() };
+      const prepared = await prepareCopy((config) =>
+        buildShortcutPrompt(found.path ? 'handoff2' : 'handoff1', options, config));
       await copyPreparedPrompt(prepared, prepared.label || '交接', configNotice || '');
     } catch (error) {
       setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);
@@ -6299,7 +6310,7 @@ async function copyShortcut(kind, extra = {}) {
     return;
   }
   try {
-    const prepared = buildShortcutPrompt(kind, extra, promptConfiguration);
+    const prepared = await prepareCopy((config) => buildShortcutPrompt(kind, extra, config));
     await copyPreparedPrompt(prepared, prepared.label || kind, configNotice || '');
   } catch (error) {
     setNotice([configNotice, error instanceof Error ? error.message : String(error)].filter(Boolean).join(' '), true);

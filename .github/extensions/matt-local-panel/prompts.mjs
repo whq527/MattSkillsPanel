@@ -34,21 +34,48 @@ function assertExpanded(source) {
   return source;
 }
 
-function buildRepositoryPrompt(template, root, shared) {
-  if (!root) throw new Error('请先选择或手动输入项目目录，再复制提示词。');
-  return assertExpanded(expandRepo(expandShared(template, shared), root));
-}
-
 export function buildCopyPrompt(kind, root, configuration) {
   if (!COPY_PROMPT_IDS.includes(kind)) {
     throw new Error('未知提示词类型；未复制任何内容。');
   }
   const template = promptTemplateText(configuration, kind);
   const shared = promptSharedSections(configuration);
+  const source = expandShared(template, shared);
+  const text = configuration.transformPromptText?.(source) ?? source;
   if (['newWayfinder', 'newSpec', 'newBugWayfinder'].includes(kind)) {
-    return buildRepositoryPrompt(template, root, shared);
+    if (!root) throw new Error('请先选择或手动输入项目目录，再复制提示词。');
+    return assertExpanded(expandRepo(text, root));
   }
-  return assertExpanded(expandShared(template, shared));
+  return assertExpanded(text);
+}
+
+// 只匹配独立的斜杠命令，跳过已有 Markdown 链接，避免修改路径、网址和普通分隔符。
+const SKILL_TOKEN = /\[[^\]\n]*\]\([^\n)]*\)|(?:^|(?<=[\s（(「“、，：]))\/([a-z0-9][a-z0-9-]{0,63})(?=$|[\s，。；、：！？）)」”,;!?]|\.(?=\s|$))/gm;
+
+export async function buildForClipboard(configuration, getSkillReference, build) {
+  if (!getSkillReference) return build(configuration);
+
+  // 先用原模板确认动作可用，取共享片段展开后、动态值填入前的正文。
+  let source;
+  const prepared = build({ ...configuration, transformPromptText(text) {
+    source = text;
+    return text;
+  } });
+  if (!source) return prepared;
+
+  const seen = new Set();
+  let converted = '';
+  let offset = 0;
+  for (const match of source.matchAll(SKILL_TOKEN)) {
+    const name = match[1];
+    if (!name) continue;
+    converted += source.slice(offset, match.index);
+    converted += seen.has(name) ? '$' + name : (await getSkillReference(name)).reference;
+    seen.add(name);
+    offset = match.index + match[0].length;
+  }
+  if (!seen.size) return prepared;
+  return build({ ...configuration, transformPromptText: () => converted + source.slice(offset) });
 }
 
 export const ENTRY_CARD_COPY = Object.freeze({
