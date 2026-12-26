@@ -132,7 +132,7 @@ test('the default map-to-spec prompt covers the safe handoff contract', () => {
   assert.match(text, /不重建、不覆盖、不另起第二份规格/);
   assert.match(text, /补充规格并建票/);
   assert.match(text, /不一致/);
-  assert.match(text, /两种信号/);
+  assert.match(text, /两种信号.*链接一致.*已交棒.*不一致.*异常/);
   assert.match(text, /不可读或格式冲突/);
   // 读全再写。
   for (const heading of ['Destination', 'Notes', 'Decisions so far', 'Not yet specified', 'Out of scope']) {
@@ -418,6 +418,16 @@ test('normal spec closeout reconstructs scope, separates review axes and require
   assert.match(text, /用户确认后.*修复后重新综合审查.*缺证据.*等待/);
   assert.match(text, /收口评论与报告.*需求变化.*两轴结论.*交付证据.*规格与地图结果.*拟提交范围/);
   assert.match(text, /冲突.*重读合并.*部分失败/);
+});
+
+test('complete checks the source map independently before closing it', () => {
+  const text = listPromptTemplates().find(({ id }) => id === 'complete').text;
+  assert.match(text, /交棒记录.*反向链接.*同名同目录仅作线索.*歧义.*询问/);
+  assert.match(text, /无来源.*独立收口.*已关闭地图.*保持原状/);
+  assert.match(text, /决策票.*Decisions so far.*Not yet specified.*明确去向.*地图目标无阻塞/);
+  assert.match(text, /普通后续建议不阻塞.*目标未达.*必要决策.*保留地图/);
+  assert.match(text, /规格独立关闭.*保留原因.*下一步/);
+  assert.match(text, /读回确认规格已关闭.*才.*关闭地图/);
 });
 
 test('incomplete bundled default prompt data fails explicitly', async (t) => {

@@ -696,6 +696,8 @@ test('parent closeout action works without a slash command at any progress for o
       assert.match(closeout.text, /仅正常完成规格收口[\s\S]*\/code-review[\s\S]*两个全新独立上下文并行审查同一范围/);
       assert.match(closeout.text, /跨票接口、数据结构、状态流转、端到端行为与回归/);
       assert.match(closeout.text, /暂停规格和地图关闭/);
+      assert.match(closeout.text, /来源地图.*其他交棒规格.*明确终止/);
+      assert.match(closeout.text, /中途终止规格.*不得自动关闭地图.*继续探索.*重新转规格.*一并终止/);
       assertFullyExpanded(closeout.text);
     }
   }
@@ -769,6 +771,8 @@ test('map to-spec action is available for every non-wontfix map regardless of st
         assertFullyExpanded(result.text);
         assert.match(result.text, /matt-issue_create/);
         assert.match(result.text, /## 交棒记录/);
+        assert.match(result.text, /规格正文.*来源地图.*map\.md/);
+        assert.match(result.text, /读回.*规格.*地图.*部分失败/);
       }
     }
   }
