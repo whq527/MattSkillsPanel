@@ -50,6 +50,7 @@ export const FORBIDDEN_PLUGIN_FILES = Object.freeze([
   'mcp-app-host-adapter.mjs',
   'panel-host.mjs',
   'module-preflight.mjs',
+  'git-view-state.mjs',
   'client.js',
   'index.html',
   'styles.css',

@@ -2,6 +2,10 @@
 
 export const GIT_SUBTABS = Object.freeze(['uncommitted', 'history']);
 
+export const GIT_NARROW_BREAKPOINT = 800;
+
+export const GIT_NARROW_HINT_TEXT = '窄栏仅展示未提交文件清单；如需查看 Diff 或历史，请在宽屏 / 全页入口打开。';
+
 export const GIT_REPO_STATES = Object.freeze([
   'ready',
   'unborn',
@@ -567,4 +571,39 @@ export function buildCommitSummaryCopyText(commit) {
   const metaParts = [author, timeText].filter(Boolean).join(', ');
   const head = [shortHash, subject].filter(Boolean).join(' ');
   return metaParts ? `${head} (${metaParts})` : head;
+}
+
+// 窄栏（≤800px）自动隐藏「历史」仅展示未提交清单，同时保留内存中 gitState.subtab，扩宽回 >800px 自动恢复。
+export function getEffectiveGitSubtab(subtab, isNarrow) {
+  if (isNarrow) return 'uncommitted';
+  return subtab === 'history' ? 'history' : 'uncommitted';
+}
+
+export function formatGitScopeBadge(scopePrefix, isNarrow) {
+  if (typeof scopePrefix !== 'string' || !scopePrefix.trim()) return null;
+  const trimmed = scopePrefix.trim();
+  const fullLabel = `仅限子目录：${trimmed}`;
+  return {
+    label: isNarrow ? '子目录' : fullLabel,
+    tooltip: `${fullLabel}（pathspec 限定，不展示上级仓库其他目录）`,
+  };
+}
+
+export function getWorktreePopoverItemOptions(isNarrow) {
+  const narrow = Boolean(isNarrow);
+  return {
+    showShortPath: !narrow,
+    showCopyPath: !narrow,
+  };
+}
+
+export function getNarrowRowActionState(entry, isSelected, isNarrow, hostCanOpenGitFile, options = {}) {
+  if (!isNarrow || !isSelected || !entry) return null;
+  return {
+    showCopyPath: true,
+    copyPathLabel: '复制路径',
+    copyPathTitle: `复制相对路径：${entry.path}`,
+    openLabel: '打开',
+    open: canOpenUncommittedEntry(entry, hostCanOpenGitFile, options),
+  };
 }

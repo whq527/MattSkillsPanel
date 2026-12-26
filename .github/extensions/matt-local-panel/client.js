@@ -23,12 +23,13 @@ import {
   formatDocMtime, formatDocSize, planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
 import {
-  DEFAULT_WORKTREE_FALLBACK_MESSAGE, GIT_DIFF_SCOPE_LABELS, GIT_STATUS_CODE_LABELS,
+  DEFAULT_WORKTREE_FALLBACK_MESSAGE, GIT_DIFF_SCOPE_LABELS, GIT_NARROW_HINT_TEXT, GIT_STATUS_CODE_LABELS,
   applyGitWorktreeFallback, applyGitWorktreeSwitch, beginGitRequest, buildCommitSummaryCopyText,
   canOpenUncommittedEntry, clampGitSplit, createGitViewState, filterUncommittedGroups,
   findObservedWorktree, formatGitBranchLabel, formatGitFullTime, formatGitRelativeTime,
-  formatWorktreeLabel, getDefaultGitSplit, getGitBranchCopyText, getOppositeUncommittedScope,
-  getWorktreeBadges, isGitRequestCurrent, isObservingOtherWorktree, isWorktreeUnavailableError,
+  formatGitScopeBadge, formatWorktreeLabel, getDefaultGitSplit, getEffectiveGitSubtab,
+  getGitBranchCopyText, getNarrowRowActionState, getOppositeUncommittedScope, getWorktreeBadges,
+  getWorktreePopoverItemOptions, isGitRequestCurrent, isObservingOtherWorktree, isWorktreeUnavailableError,
   markGitViewStale, parseConflictTextLines, parsePlainTextLines, parseUnifiedDiff,
   reconcileSelectedCommit, reconcileSelectedCommitFile, reconcileSelectedEntry,
   resetGitViewState, shouldLoadGitOnEnter, shouldShowWorktreeSwitcher, sliceCommitRefs,
@@ -252,6 +253,7 @@ let gitCommitsAbortController = null;
 let gitCommitDetailAbortController = null;
 let gitCommitDiffAbortController = null;
 let gitActiveSplitterDrag = null;
+let gitRenderedNarrow = null;
 const gitHistorySearchDebounce = createDebounce(() => {
   void loadGitCommits({ reset: true });
 }, GIT_HISTORY_SEARCH_DEBOUNCE_MS);
@@ -3552,6 +3554,7 @@ function restoreGitScroll() {
 function resetGitView() {
   abortInFlightGitRequests();
   resetGitViewState(gitState);
+  gitRenderedNarrow = null;
   gitView.replaceChildren();
 }
 
@@ -3572,6 +3575,33 @@ function syncGitWithSnapshot() {
   }
 }
 
+function buildGitNarrowRowActions(entry) {
+  const actionState = getNarrowRowActionState(entry, true, true, host.canOpenGitFile);
+  if (!actionState) return null;
+  const wrap = makeElement('span', 'gx-rowacts');
+
+  const copyBtn = makeElement('button', 'gx-b gx-act gx-sm', actionState.copyPathLabel);
+  copyBtn.type = 'button';
+  copyBtn.dataset.gitAction = 'copy-path';
+  copyBtn.dataset.gitTargetPath = entry.path;
+  copyBtn.title = actionState.copyPathTitle;
+
+  const openBtn = makeElement('button', 'gx-b gx-act gx-sm', actionState.openLabel);
+  openBtn.type = 'button';
+  openBtn.dataset.gitAction = 'open-git-file';
+  openBtn.dataset.gitTargetPath = entry.path;
+  if (!actionState.open.enabled) {
+    openBtn.disabled = true;
+    openBtn.setAttribute('aria-disabled', 'true');
+    openBtn.title = actionState.open.reason;
+  } else {
+    openBtn.title = '用默认编辑器打开原文件';
+  }
+
+  wrap.append(copyBtn, openBtn);
+  return wrap;
+}
+
 function renderGitUncommittedListBody(listContainer, data) {
   listContainer.replaceChildren();
   const visibleGroups = filterUncommittedGroups(data.groups, gitState.filter);
@@ -3585,6 +3615,7 @@ function renderGitUncommittedListBody(listContainer, data) {
     return;
   }
 
+  const narrow = isNarrowCanvas();
   for (const group of visibleGroups) {
     const section = makeElement('div', 'gx-group');
     const header = makeElement('div', `gx-gh-B${group.id === 'conflict' ? ' gx-gh-conflict' : ''}`);
@@ -3638,6 +3669,11 @@ function renderGitUncommittedListBody(listContainer, data) {
         const mm = makeElement('span', 'gx-mm', 'MM');
         mm.title = '同时存在已暂存与未暂存改动';
         row.appendChild(mm);
+      }
+
+      if (narrow && isSelected) {
+        const rowActs = buildGitNarrowRowActions(entry);
+        if (rowActs) row.appendChild(rowActs);
       }
 
       section.appendChild(row);
@@ -4034,10 +4070,20 @@ function selectGitUncommittedEntry(group, relPath) {
   if (!matched.found) return;
 
   gitState.selectedEntry = { group: matched.entry.group, path: matched.entry.path };
+  const narrow = isNarrowCanvas();
   for (const item of gitView.querySelectorAll('[data-git-group][data-git-path]')) {
     const active = item.dataset.gitGroup === matched.entry.group && item.dataset.gitPath === matched.entry.path;
     item.classList.toggle('is-sel', active);
     item.setAttribute('aria-selected', String(active));
+    const existingActs = item.querySelector('.gx-rowacts');
+    if (narrow && active) {
+      if (!existingActs) {
+        const rowActs = buildGitNarrowRowActions(matched.entry);
+        if (rowActs) item.appendChild(rowActs);
+      }
+    } else if (existingActs) {
+      existingActs.remove();
+    }
   }
   const rightPane = gitView.querySelector('[data-git-slot="diff-pane"]');
   if (rightPane) renderGitDiffPane(rightPane, gitState.data);
@@ -4094,7 +4140,7 @@ function buildGitWorktreeOrBranchControl(data) {
   wrapper.appendChild(trigger);
 
   if (gitState.worktreeMenuOpen) {
-    const narrow = isNarrowCanvas();
+    const { showShortPath, showCopyPath } = getWorktreePopoverItemOptions(isNarrowCanvas());
     const pop = makeElement('div', 'gx-pop gx-pop-left');
     pop.setAttribute('role', 'menu');
     pop.setAttribute('aria-label', '选择观测工作树');
@@ -4140,7 +4186,7 @@ function buildGitWorktreeOrBranchControl(data) {
       }
       mainBtn.appendChild(line1);
 
-      if (!narrow && wt.shortPath) {
+      if (showShortPath && wt.shortPath) {
         const line2 = makeElement('span', 'gx-wtl2');
         line2.title = wt.path;
         line2.appendChild(makeElement('bdi', '', wt.shortPath));
@@ -4149,7 +4195,7 @@ function buildGitWorktreeOrBranchControl(data) {
 
       item.appendChild(mainBtn);
 
-      if (!narrow) {
+      if (showCopyPath) {
         const copyPathBtn = makeElement('button', 'gx-b gx-wtcopy', '复制路径');
         copyPathBtn.type = 'button';
         copyPathBtn.dataset.gitAction = 'copy-worktree-path';
@@ -4216,15 +4262,16 @@ function buildGitStatusBar(data) {
   }
   bar.appendChild(sumEl);
 
-  if (data.scopePrefix) {
-    const scopeText = isNarrowCanvas() ? '子目录' : `仅限子目录：${data.scopePrefix}`;
-    const scopeEl = makeElement('span', 'gx-scope', scopeText);
-    scopeEl.title = `当前项目位于仓库子目录，所有 Git 视图结果均严格限定在 ${data.scopePrefix} 内`;
+  const narrow = isNarrowCanvas();
+  const scopeBadge = formatGitScopeBadge(data.scopePrefix, narrow);
+  if (scopeBadge) {
+    const scopeEl = makeElement('span', 'gx-scope', scopeBadge.label);
+    scopeEl.title = scopeBadge.tooltip;
     bar.appendChild(scopeEl);
   }
 
-  // 右端硬边印章二级页签（仅宽屏 >800px 显示，窄栏通过 CSS 隐藏）
-  if (data.repoState === 'ready' || data.repoState === 'unborn') {
+  // 右端硬边印章二级页签（仅宽屏 >800px 渲染与显示，窄栏隐藏「历史」）
+  if (!narrow && (data.repoState === 'ready' || data.repoState === 'unborn')) {
     const nav = makeElement('nav', 'gx-b-tabs gx-d-tabs');
     nav.setAttribute('role', 'tablist');
     nav.setAttribute('aria-label', 'Git 二级视图');
@@ -5056,7 +5103,10 @@ function selectGitCommitFile(relPath) {
 
 function renderGitView() {
   gitView.replaceChildren();
-  const rootWrap = makeElement('div', 'gx');
+  const narrow = isNarrowCanvas();
+  gitRenderedNarrow = narrow;
+  const rootWrap = makeElement('div', `gx gx-v-D ${narrow ? 'is-narrow' : 'is-wide'}`);
+  rootWrap.setAttribute('aria-label', 'Git 视图');
 
   if (gitState.fallbackNotice) {
     const noticeBar = makeElement('div', 'gx-notice');
@@ -5138,6 +5188,7 @@ function renderGitView() {
   rootWrap.appendChild(buildGitStatusBar(data));
 
   const main = makeElement('div', 'gx-main');
+  const effectiveSubtab = getEffectiveGitSubtab(gitState.subtab, narrow);
   if (data.repoState === 'subdir-missing') {
     const card = makeElement('div', 'gx-empty gx-empty-bad');
     card.setAttribute('role', 'status');
@@ -5146,11 +5197,10 @@ function renderGitView() {
       makeElement('span', '', data.message || '为遵守工作区子目录边界，面板未放宽至全仓查看；可使用上方工作树切换器切回包含该子目录的工作树。'),
     );
     main.appendChild(card);
-  } else if (gitState.subtab === 'history' && !isNarrowCanvas()) {
+  } else if (effectiveSubtab === 'history') {
     main.appendChild(buildGitHistoryPane(data));
   } else {
-    const cols = makeElement('div', 'gx-cols gx-b-cols gx-d-cols');
-    const left = makeElement('div', 'gx-pcol gx-b-left');
+    const listWrap = makeElement('div', narrow ? 'gx-b-pbody' : 'gx-pcol gx-b-left');
 
     if (!data.isClean) {
       const filterWrap = makeElement('div', 'gx-filter');
@@ -5167,7 +5217,7 @@ function renderGitView() {
       clearBtn.dataset.gitAction = 'clear-filter';
       clearBtn.hidden = !gitState.filter;
       filterWrap.append(input, clearBtn);
-      left.appendChild(filterWrap);
+      listWrap.appendChild(filterWrap);
 
       if (data.entriesTruncated) {
         const trunc = makeElement(
@@ -5176,7 +5226,7 @@ function renderGitView() {
           `未提交变更共 ${data.counts.total} 项，已按「合并冲突 → 已暂存 → 未暂存 → 未跟踪」优先级显示前 ${data.counts.shown} 项。`,
         );
         trunc.setAttribute('role', 'note');
-        left.appendChild(trunc);
+        listWrap.appendChild(trunc);
       }
 
       const scroller = makeElement('div', 'gx-pscroll');
@@ -5187,7 +5237,7 @@ function renderGitView() {
       listbox.dataset.gitList = 'true';
       renderGitUncommittedListBody(listbox, data);
       scroller.appendChild(listbox);
-      left.appendChild(scroller);
+      listWrap.appendChild(scroller);
     } else {
       const cleanBox = makeElement('div', 'gx-empty gx-empty-ok');
       cleanBox.append(
@@ -5196,22 +5246,29 @@ function renderGitView() {
           ? '当前空仓库暂无已暂存或未跟踪改动。'
           : '当前没有未提交的文件变更。'),
       );
-      if (data.repoState !== 'unborn' && !isNarrowCanvas()) {
+      if (data.repoState !== 'unborn' && !narrow) {
         const goHist = makeElement('button', 'gx-b gx-act', '查看历史 →');
         goHist.type = 'button';
         goHist.dataset.gitSubtab = 'history';
         cleanBox.appendChild(goHist);
       }
-      left.appendChild(cleanBox);
+      listWrap.appendChild(cleanBox);
     }
 
-    const splitter = createGitSplitter('u', 'v', '调整未提交文件清单与 Diff 预览宽度');
-    const right = makeElement('div', 'gx-pcol gx-b-right');
-    right.dataset.gitSlot = 'diff-pane';
-    renderGitDiffPane(right, data);
-
-    cols.append(left, splitter, right);
-    main.appendChild(cols);
+    if (narrow) {
+      const panel = makeElement('section', 'gx-b-panel');
+      listWrap.appendChild(makeElement('p', 'gx-hint', GIT_NARROW_HINT_TEXT));
+      panel.appendChild(listWrap);
+      main.appendChild(panel);
+    } else {
+      const cols = makeElement('div', 'gx-cols gx-b-cols gx-d-cols');
+      const splitter = createGitSplitter('u', 'v', '调整未提交文件清单与 Diff 预览宽度');
+      const right = makeElement('div', 'gx-pcol gx-b-right');
+      right.dataset.gitSlot = 'diff-pane';
+      renderGitDiffPane(right, data);
+      cols.append(listWrap, splitter, right);
+      main.appendChild(cols);
+    }
   }
 
   applyGitSplits(rootWrap);
@@ -5308,7 +5365,7 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
       } else {
         gitState.selectedEntry = null;
         clearGitDiffState();
-        if (isRefresh && gitState.subtab === 'uncommitted') {
+        if (isRefresh && getEffectiveGitSubtab(gitState.subtab, isNarrowCanvas()) === 'uncommitted') {
           setNotice(`原选中文件「${previousSelection.path}」已不在最新变更列表中。`);
         }
       }
@@ -5395,6 +5452,20 @@ function setPrimaryView(view) {
     if (shouldLoadGitOnEnter(gitState)) {
       void loadGitStatus({ force: gitState.status === 'stale' });
     } else {
+      if (gitState.data && gitRenderedNarrow !== isNarrowCanvas()) {
+        renderGitView();
+        if (!isNarrowCanvas()) {
+          if (gitState.subtab === 'uncommitted' && gitState.selectedEntry) {
+            const matched = reconcileSelectedEntry(gitState.data.groups, gitState.selectedEntry);
+            if (matched.found) void loadGitDiff(matched.entry);
+          } else if (gitState.subtab === 'history') {
+            if (gitState.historyStatus === 'idle') void loadGitCommits({ reset: true });
+            else if (gitState.historySelectedHash && gitState.historyDetailStatus === 'idle') {
+              void loadGitCommitDetail(gitState.historySelectedHash);
+            }
+          }
+        }
+      }
       restoreGitScroll();
     }
   }
@@ -5776,6 +5847,7 @@ gitView.addEventListener('keydown', (event) => {
 
   const row = event.target.closest('[data-git-group][data-git-path]');
   if (!row || !gitView.contains(row)) return;
+  if (event.target !== row && event.target.closest('button')) return;
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
     row.click();
@@ -5800,8 +5872,12 @@ window.matchMedia?.('(max-width: 800px)').addEventListener?.('change', () => {
     if (gitState.subtab === 'uncommitted' && gitState.selectedEntry) {
       const matched = reconcileSelectedEntry(gitState.data.groups, gitState.selectedEntry);
       if (matched.found) void loadGitDiff(matched.entry);
-    } else if (gitState.subtab === 'history' && gitState.historyStatus === 'idle') {
-      void loadGitCommits({ reset: true });
+    } else if (gitState.subtab === 'history') {
+      if (gitState.historyStatus === 'idle') {
+        void loadGitCommits({ reset: true });
+      } else if (gitState.historySelectedHash && gitState.historyDetailStatus === 'idle') {
+        void loadGitCommitDetail(gitState.historySelectedHash);
+      }
     }
   }
 });

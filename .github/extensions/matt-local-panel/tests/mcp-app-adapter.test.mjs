@@ -183,6 +183,11 @@ test('single-file HTML build produces CSP-safe artifact under 10 MiB without ext
     assert.ok(built.html.includes(toolName), `单文件构建产物应包含 ${toolName}`);
   }
   assert.doesNotMatch(built.html, /panel_git_open_file/, '单文件构建产物不得包含任意源码打开 MCP 工具');
+  assert.match(built.html, /forced-colors:\s*active/, '单文件构建产物应保留 forced-colors 样式');
+  assert.match(built.html, /prefers-reduced-motion:\s*reduce/, '单文件构建产物应保留 reduced-motion 样式');
+  assert.match(built.html, /max-width:\s*800px/, '单文件构建产物应保留窄栏断点样式');
+  assert.match(built.html, /gx-rowacts/, '单文件构建产物应包含窄栏选中行快捷动作');
+  assert.match(built.html, /gx-v-D/, '单文件构建产物应包含原型 D 视觉类');
   assert.doesNotMatch(built.html, /尚未接入该接口/);
   assert.ok(built.html.includes(TOGGLE_AUX_PANE_METHOD), '单文件构建产物应包含侧边栏文件预览请求方法');
   assert.ok(built.html.includes('--color-background-primary'), '单文件构建产物应映射宿主主题样式变量');

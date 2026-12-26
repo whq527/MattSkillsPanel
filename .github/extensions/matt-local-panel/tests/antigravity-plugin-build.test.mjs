@@ -158,7 +158,10 @@ test('buildAntigravityPlugin outputs a clean, valid, self-contained plugin bundl
   assert.equal(built.outDir, outDir);
   assert.ok(built.appHtmlBytes > 0 && built.appHtmlBytes < MAX_APP_HTML_BYTES);
   assert.ok(built.runtimeModules.includes('mcp-server.mjs'));
+  assert.ok(built.runtimeModules.includes('git-readonly.mjs'), '服务端运行时模块应自动包含 git-readonly.mjs');
+  assert.equal(built.runtimeModules.includes('git-view-state.mjs'), false, '纯前端模块 git-view-state.mjs 不得打入 server/');
   assert.equal(built.runtimeModules.includes('server.mjs'), false);
+  assert.ok(FORBIDDEN_PLUGIN_FILES.includes('git-view-state.mjs'), 'FORBIDDEN_PLUGIN_FILES 应显式拦截前端专用模块 git-view-state.mjs');
 
   const verified = await verifyBuiltPluginDirectory(outDir);
   assert.equal(verified.manifest.name, 'matt-panel');
@@ -186,10 +189,20 @@ test('buildAntigravityPlugin outputs a clean, valid, self-contained plugin bundl
   assert.equal(allEntries.some((entry) => !entry.isDir && entry.name.toUpperCase() === 'SKILL.MD'), false);
   assert.equal(allEntries.some((entry) => !entry.isDir && forbiddenSet.has(entry.name)), false);
 
+  assert.equal(await exists(path.join(outDir, 'server', 'git-readonly.mjs')), true);
+  assert.equal(await exists(path.join(outDir, 'server', 'git-view-state.mjs')), false);
   assert.equal(await exists(path.join(outDir, 'server', 'prompt-templates.defaults.json')), true);
   assert.equal(await exists(path.join(outDir, 'server', 'skills', 'index.json')), true);
   assert.equal(await exists(path.join(outDir, 'server', 'skills', 'zh', 'implement.md')), true);
   assert.equal(await exists(path.join(outDir, 'server', 'skills', 'en', 'implement.md')), true);
+
+  const builtAppHtml = await readFile(path.join(outDir, 'app.html'), 'utf8');
+  assert.match(builtAppHtml, /forced-colors:\s*active/, 'app.html 应保留 forced-colors 无障碍规则');
+  assert.match(builtAppHtml, /prefers-reduced-motion:\s*reduce/, 'app.html 应保留 reduced-motion 规则');
+  assert.match(builtAppHtml, /max-width:\s*800px/, 'app.html 应保留窄栏断点样式');
+  assert.match(builtAppHtml, /gx-rowacts/, 'app.html 应打包窄栏选中行快捷动作样式与逻辑');
+  assert.match(builtAppHtml, /窄栏仅展示未提交文件清单/, 'app.html 应打包 git-view-state.mjs 窄栏提示文案');
+  assert.doesNotMatch(builtAppHtml, /panel_git_open_file/, 'app.html 不得包含任意源码打开 MCP 工具');
 });
 
 async function createTempExtensionSource(t) {
@@ -361,6 +374,22 @@ test('built plugin starts standalone outside the repository and passes MCP initi
     ['issue_create', 'issue_get', 'issue_list', 'issue_patch', 'open_panel'],
   );
   assert.ok(appTools.length >= 15);
+  for (const gitToolName of [
+    'panel_git_status',
+    'panel_git_diff',
+    'panel_git_commits',
+    'panel_git_commit',
+    'panel_git_commit_diff',
+  ]) {
+    const matched = appTools.find((tool) => tool.name === gitToolName);
+    assert.ok(matched, `Antigravity 插件应注册 app-only 工具 ${gitToolName}`);
+    assert.deepEqual(matched._meta?.ui?.visibility, ['app']);
+  }
+  assert.equal(
+    allTools.some((tool) => tool.name === 'panel_git_open_file'),
+    false,
+    'Antigravity 插件不得暴露 panel_git_open_file 工具',
+  );
   const openPanelTool = modelTools.find((tool) => tool.name === 'open_panel');
   assert.equal(openPanelTool._meta.ui.resourceUri, APP_RESOURCE_URI);
   assert.deepEqual(

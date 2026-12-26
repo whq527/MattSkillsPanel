@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -13,6 +13,12 @@ test('Codex package builds portably and its actual stdio server round-trips tick
   const plugin = path.join(base, 'cache with spaces', 'matt-panel');
   await buildCodexPlugin({ outputDir: plugin });
   await verifyCodexPluginDirectory(plugin);
+  await access(path.join(plugin, 'dist', 'git-readonly.mjs'));
+  await assert.rejects(
+    () => access(path.join(plugin, 'dist', 'git-view-state.mjs')),
+    { code: 'ENOENT' },
+    'Codex 插件 dist/ 不得泄露纯前端模块 git-view-state.mjs',
+  );
   const config = JSON.parse(await readFile(path.join(plugin, 'mcp.json'), 'utf8'));
   assert.deepEqual(config.mcpServers.matt.args, ['${PLUGIN_ROOT}/dist/mcp-server.mjs', '--codex-plugin', '--data-dir', '${PLUGIN_DATA}', '--app-html', '${PLUGIN_ROOT}/app.html']);
   const root = path.join(base, 'workspace with spaces');
@@ -52,9 +58,34 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     const resources = await request('resources/list');
     assert.equal(resources.result.resources[0].mimeType, 'text/html;profile=mcp-app');
     const html = await request('resources/read', { uri: resources.result.resources[0].uri });
-    assert.match(html.result.contents[0].text, /copy|复制/i, 'the packaged UI includes its manual copy fallback');
+    const appHtmlText = html.result.contents[0].text;
+    assert.match(appHtmlText, /copy|复制/i, 'the packaged UI includes its manual copy fallback');
+    assert.match(appHtmlText, /forced-colors:\s*active/, 'Codex app.html preserves forced-colors rules');
+    assert.match(appHtmlText, /prefers-reduced-motion:\s*reduce/, 'Codex app.html preserves reduced-motion rules');
+    assert.match(appHtmlText, /max-width:\s*800px/, 'Codex app.html preserves narrow-mode breakpoint');
+    assert.match(appHtmlText, /gx-rowacts/, 'Codex app.html bundles narrow-mode selected-row actions');
+    assert.match(appHtmlText, /窄栏仅展示未提交文件清单/, 'Codex app.html bundles git-view-state.mjs narrow hint');
+    assert.doesNotMatch(appHtmlText, /panel_git_open_file/, 'Codex app.html must not reference panel_git_open_file');
     const appTools = listed.result.tools.filter((tool) => tool._meta?.ui?.visibility?.includes('app'));
-    for (const name of ['panel_get_session', 'panel_get_ui_preferences', 'panel_list_skills']) assert.ok(appTools.some((tool) => tool.name === name));
+    for (const name of [
+      'panel_get_session',
+      'panel_get_ui_preferences',
+      'panel_list_skills',
+      'panel_git_status',
+      'panel_git_diff',
+      'panel_git_commits',
+      'panel_git_commit',
+      'panel_git_commit_diff',
+    ]) {
+      const matched = appTools.find((tool) => tool.name === name);
+      assert.ok(matched, `Codex plugin must register app-only tool ${name}`);
+      assert.deepEqual(matched._meta?.ui?.visibility, ['app']);
+    }
+    assert.equal(
+      listed.result.tools.some((tool) => tool.name === 'panel_git_open_file'),
+      false,
+      'Codex plugin must not expose panel_git_open_file',
+    );
     const appSession = await request('tools/call', { name: 'panel_get_session', arguments: { instanceId: 'artifact-ui' } });
     const sessionData = appSession.result.structuredContent;
     assert.equal(sessionData.hostMode, 'codex-plugin');

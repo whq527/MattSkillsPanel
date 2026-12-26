@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { PRIMARY_VIEWS } from '../docs-view-state.mjs';
 import {
   DEFAULT_WORKTREE_FALLBACK_MESSAGE,
+  GIT_NARROW_BREAKPOINT,
+  GIT_NARROW_HINT_TEXT,
   GIT_REPO_STATES,
   GIT_SPLIT_DEFAULTS,
   GIT_STATUS_CODE_LABELS,
@@ -20,11 +25,15 @@ import {
   formatGitBranchLabel,
   formatGitFullTime,
   formatGitRelativeTime,
+  formatGitScopeBadge,
   formatWorktreeLabel,
   getDefaultGitSplit,
+  getEffectiveGitSubtab,
   getGitBranchCopyText,
+  getNarrowRowActionState,
   getOppositeUncommittedScope,
   getWorktreeBadges,
+  getWorktreePopoverItemOptions,
   isGitRequestCurrent,
   isObservingOtherWorktree,
   isWorktreeUnavailableError,
@@ -42,6 +51,8 @@ import {
   splitGitPath,
   summarizeGitStatus,
 } from '../git-view-state.mjs';
+
+const EXTENSION_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('PRIMARY_VIEWS includes git right after tasks and docs', () => {
   assert.deepEqual(PRIMARY_VIEWS, ['tasks', 'docs', 'git']);
@@ -561,4 +572,96 @@ test('clampGitSplit enforces tight container bounds for history splitters h and 
   // Small height (400px): minPct = max(18, 110/400*100 = 27.5) = 27.5, maxPct = min(72, 100 - 140/400*100 = 65) = 65
   assert.equal(clampGitSplit('h', 10, { width: 1000, height: 400 }), 27.5);
   assert.equal(clampGitSplit('h', 80, { width: 1000, height: 400 }), 65);
+});
+
+test('narrow mode presentation helpers preserve subtab memory, compact subdir badge, simplify worktree popover, and gate inline row actions', () => {
+  assert.equal(GIT_NARROW_BREAKPOINT, 800);
+  assert.equal(
+    GIT_NARROW_HINT_TEXT,
+    '窄栏仅展示未提交文件清单；如需查看 Diff 或历史，请在宽屏 / 全页入口打开。',
+  );
+
+  // Shrinking to <=800px forces effective subtab to uncommitted without mutating stored subtab
+  const state = createGitViewState();
+  state.subtab = 'history';
+  assert.equal(getEffectiveGitSubtab(state.subtab, true), 'uncommitted');
+  assert.equal(state.subtab, 'history', '窄栏展示不得覆盖内存中保留的 history 二级页签状态');
+  assert.equal(getEffectiveGitSubtab(state.subtab, false), 'history');
+  assert.equal(getEffectiveGitSubtab('uncommitted', false), 'uncommitted');
+
+  // Subdir scope badge: compact in narrow mode with full scope tooltip, full in wide mode
+  assert.equal(formatGitScopeBadge('', true), null);
+  assert.equal(formatGitScopeBadge(null, false), null);
+  const narrowScope = formatGitScopeBadge('packages/web/', true);
+  assert.equal(narrowScope.label, '子目录');
+  assert.match(narrowScope.tooltip, /仅限子目录：packages\/web\//);
+  const wideScope = formatGitScopeBadge('packages/web/', false);
+  assert.equal(wideScope.label, '仅限子目录：packages/web/');
+  assert.match(wideScope.tooltip, /仅限子目录：packages\/web\//);
+
+  // Worktree popover omits shortPath & copy-path in narrow mode
+  assert.deepEqual(getWorktreePopoverItemOptions(true), { showShortPath: false, showCopyPath: false });
+  assert.deepEqual(getWorktreePopoverItemOptions(false), { showShortPath: true, showCopyPath: true });
+
+  // Narrow selected-row inline actions (复制路径 + 打开)
+  const modifiedEntry = { group: 'unstaged', code: 'M', path: 'src/deep/file.mjs', isSubmodule: false };
+  const deletedEntry = { group: 'staged', code: 'D', path: 'src/old.mjs', isSubmodule: false };
+  assert.equal(getNarrowRowActionState(modifiedEntry, false, true, true), null);
+  assert.equal(getNarrowRowActionState(modifiedEntry, true, false, true), null);
+
+  const httpNarrow = getNarrowRowActionState(modifiedEntry, true, true, true);
+  assert.equal(httpNarrow.showCopyPath, true);
+  assert.equal(httpNarrow.copyPathLabel, '复制路径');
+  assert.match(httpNarrow.copyPathTitle, /src\/deep\/file\.mjs/);
+  assert.equal(httpNarrow.openLabel, '打开');
+  assert.equal(httpNarrow.open.enabled, true);
+
+  const mcpNarrow = getNarrowRowActionState(modifiedEntry, true, true, false);
+  assert.equal(mcpNarrow.open.enabled, false);
+  assert.match(mcpNarrow.open.reason, /复制/);
+
+  const deletedNarrow = getNarrowRowActionState(deletedEntry, true, true, true);
+  assert.equal(deletedNarrow.open.enabled, false);
+  assert.match(deletedNarrow.open.reason, /已删除/);
+});
+
+test('styles.css and client.js satisfy narrow-mode, forced-colors, reduced-motion, splitter focus, and long-filename Diff header contracts', async () => {
+  const [css, clientSource] = await Promise.all([
+    readFile(path.join(EXTENSION_DIR, 'styles.css'), 'utf8'),
+    readFile(path.join(EXTENSION_DIR, 'client.js'), 'utf8'),
+  ]);
+
+  // Narrow breakpoint & inline selected-row action layout
+  assert.match(css, /@media\s*\(max-width:\s*800px\)/);
+  assert.match(css, /\.gx-v-D\s+\.gx-row\.is-sel\s*\{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(css, /\.gx-v-D\s+\.gx-row\.is-sel\s+\.gx-rowacts\s*\{[^}]*margin-left:\s*auto/);
+  assert.match(css, /\.primary-tab\s*\{[^}]*white-space:\s*nowrap/);
+
+  // Long-filename Diff header fix: .gx-dtitle uses flex: 1 1 auto (wraps .gx-dacts cleanly), .gx-dir left-truncates, .gx-dname never tail-truncates
+  assert.match(css, /\.gx-dtitle\s*\{[^}]*flex:\s*1\s+1\s+auto/);
+  assert.match(css, /\.gx-dpath\s+\.gx-dir\s*\{[^}]*direction:\s*rtl/);
+  assert.match(css, /\.gx-dpath\s+\.gx-dname\s*\{[^}]*flex:\s*0\s+0\s+auto/);
+  assert.doesNotMatch(css, /\.gx-dpath\s+\.gx-dname\s*\{[^}]*text-overflow:\s*ellipsis/);
+
+  // Forced-colors: diff solid vs double borders, stamp subtab Highlight/HighlightText + outline, splitter grip & focus ring
+  const forcedStart = css.lastIndexOf('@media (forced-colors: active)');
+  assert.ok(forcedStart >= 0, 'styles.css 应包含 Git 视图 @media (forced-colors: active) 规则');
+  const forcedBlock = css.slice(forcedStart);
+  assert.match(forcedBlock, /\.gx-add\s+\.gx-ln:first-child\s*\{[^}]*border-left-style:\s*solid/);
+  assert.match(forcedBlock, /\.gx-del\s+\.gx-ln:first-child\s*\{[^}]*border-left-style:\s*double/);
+  assert.match(forcedBlock, /\.gx-v-D\s+\.gx-subtab\[aria-selected="true"\]\s*\{[^}]*color:\s*HighlightText/);
+  assert.match(forcedBlock, /\.gx-v-D\s+\.gx-subtab\[aria-selected="true"\]\s*\{[^}]*background:\s*Highlight/);
+  assert.match(forcedBlock, /\.gx-split:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+Highlight/);
+
+  // Splitter keyboard focus ring in light/dark themes (must NOT suppress outline)
+  assert.match(css, /\.gx-split:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/);
+
+  // Reduced-motion disables Git view transitions & animations
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.gx\b[\s\S]*?transition:\s*none/);
+
+  // client.js wires Prototype D root class, narrow row actions, narrow hint, and effective subtab helper
+  assert.match(clientSource, /gx-v-D/);
+  assert.match(clientSource, /gx-rowacts/);
+  assert.match(clientSource, /GIT_NARROW_HINT_TEXT/);
+  assert.match(clientSource, /getEffectiveGitSubtab/);
 });
