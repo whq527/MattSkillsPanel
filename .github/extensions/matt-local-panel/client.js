@@ -3603,6 +3603,24 @@ function buildGitNarrowRowActions(entry) {
   return wrap;
 }
 
+// 目录前缀用外层 direction: rtl 实现左截断；路径文本本身必须放进独立的 LTR isolate，
+// 否则 ".scratch/.../issues/" 这样的前缀会被双向算法把开头的 "." 和末尾的 "/" 换到另一端。
+function makeGitDirLabel(dir) {
+  const host = makeElement('bdi', 'gx-dir');
+  const label = makeElement('bdi', '', dir);
+  label.setAttribute('dir', 'ltr');
+  host.appendChild(label);
+  return host;
+}
+
+function makeGitOldPathLabel(oldPath) {
+  const host = makeElement('span', 'gx-orig');
+  const label = makeElement('bdi', '', `← ${oldPath}`);
+  label.setAttribute('dir', 'ltr');
+  host.appendChild(label);
+  return host;
+}
+
 function renderGitUncommittedListBody(listContainer, data) {
   listContainer.replaceChildren();
   const visibleGroups = filterUncommittedGroups(data.groups, gitState.filter);
@@ -3653,14 +3671,14 @@ function renderGitUncommittedListBody(listContainer, data) {
       nameEl.title = entry.path;
       line1.appendChild(nameEl);
       if (dir) {
-        const dirEl = makeElement('bdi', 'gx-dir', dir);
+        const dirEl = makeGitDirLabel(dir);
         dirEl.title = entry.path;
         line1.appendChild(dirEl);
       }
       textWrap.appendChild(line1);
 
       if (entry.oldPath) {
-        const orig = makeElement('span', 'gx-orig', `← ${entry.oldPath}`);
+        const orig = makeGitOldPathLabel(entry.oldPath);
         orig.title = `${entry.oldPath} → ${entry.path}`;
         textWrap.appendChild(orig);
       }
@@ -3880,7 +3898,7 @@ function renderGitDiffPane(pane, data) {
   const pathEl = makeElement('span', 'gx-dpath');
   pathEl.title = entry.path;
   if (dir) {
-    const dirEl = makeElement('bdi', 'gx-dir', dir);
+    const dirEl = makeGitDirLabel(dir);
     pathEl.appendChild(dirEl);
   }
   pathEl.appendChild(makeElement('b', 'gx-dname', name));
@@ -4190,7 +4208,9 @@ function buildGitWorktreeOrBranchControl(data) {
       if (showShortPath && wt.shortPath) {
         const line2 = makeElement('span', 'gx-wtl2');
         line2.title = wt.path;
-        line2.appendChild(makeElement('bdi', '', wt.shortPath));
+        const shortPathEl = makeElement('bdi', '', wt.shortPath);
+        shortPathEl.setAttribute('dir', 'ltr');
+        line2.appendChild(shortPathEl);
         mainBtn.appendChild(line2);
       }
 
@@ -4471,7 +4491,7 @@ function renderGitHistoryDiffPane(pane) {
   const pathEl = makeElement('span', 'gx-dpath');
   pathEl.title = file.path;
   if (dir) {
-    pathEl.appendChild(makeElement('bdi', 'gx-dir', dir));
+    pathEl.appendChild(makeGitDirLabel(dir));
   }
   pathEl.appendChild(makeElement('b', 'gx-dname', name));
   titleWrap.append(scopeBadge, statusEl, pathEl);
@@ -4718,13 +4738,13 @@ function renderGitHistoryDetailPane(pane) {
       nameEl.title = file.path;
       line1.appendChild(nameEl);
       if (dir) {
-        const dirEl = makeElement('bdi', 'gx-dir', dir);
+        const dirEl = makeGitDirLabel(dir);
         dirEl.title = file.path;
         line1.appendChild(dirEl);
       }
       textWrap.appendChild(line1);
       if (file.oldPath) {
-        const orig = makeElement('span', 'gx-orig', `← ${file.oldPath}`);
+        const orig = makeGitOldPathLabel(file.oldPath);
         orig.title = `${file.oldPath} → ${file.path}`;
         textWrap.appendChild(orig);
       }
