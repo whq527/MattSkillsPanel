@@ -23,9 +23,12 @@ import {
   formatDocMtime, formatDocSize, planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
 import {
-  GIT_STATUS_CODE_LABELS, beginGitRequest, createGitViewState, filterUncommittedGroups,
-  formatGitBranchLabel, getGitBranchCopyText, isGitRequestCurrent, markGitViewStale,
-  reconcileSelectedEntry, resetGitViewState, shouldLoadGitOnEnter, splitGitPath, summarizeGitStatus,
+  DEFAULT_WORKTREE_FALLBACK_MESSAGE, GIT_STATUS_CODE_LABELS, applyGitWorktreeFallback,
+  applyGitWorktreeSwitch, beginGitRequest, createGitViewState, filterUncommittedGroups,
+  findObservedWorktree, formatGitBranchLabel, formatWorktreeLabel, getGitBranchCopyText,
+  getWorktreeBadges, isGitRequestCurrent, isObservingOtherWorktree, isWorktreeUnavailableError,
+  markGitViewStale, reconcileSelectedEntry, resetGitViewState, shouldLoadGitOnEnter,
+  shouldShowWorktreeSwitcher, splitGitPath, summarizeGitStatus,
 } from './git-view-state.mjs';
 import { directoryControlState, workspaceLabel } from './directory-control.mjs';
 import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
@@ -3564,26 +3567,136 @@ function renderGitRightPlaceholder(pane, data) {
   pane.appendChild(box);
 }
 
+function buildGitWorktreeOrBranchControl(data) {
+  const leftSlot = makeElement('div', 'gx-slot-left');
+  leftSlot.dataset.gitSlot = 'worktree-or-branch';
+
+  const activeWt = findObservedWorktree(data, gitState.worktreeId);
+  const branchText = (data.branch || data.detached)
+    ? formatGitBranchLabel(data)
+    : (activeWt ? formatWorktreeLabel(activeWt) : formatGitBranchLabel(data));
+  const copyTarget = getGitBranchCopyText(data);
+
+  if (!shouldShowWorktreeSwitcher(data)) {
+    const branchButton = makeElement('button', 'gx-b gx-a-branch');
+    branchButton.type = 'button';
+    branchButton.dataset.gitAction = 'copy-branch';
+    branchButton.title = copyTarget ? `点击复制：${copyTarget}` : branchText;
+    branchButton.setAttribute('aria-label', copyTarget ? `复制当前分支 ${copyTarget}` : branchText);
+    branchButton.append(
+      makeElement('span', 'gx-brglyph', '⎇'),
+      makeElement('span', 'gx-brname', branchText),
+    );
+    leftSlot.appendChild(branchButton);
+    return leftSlot;
+  }
+
+  const observedId = data.observedWorktreeId || gitState.worktreeId || activeWt?.id || null;
+  const isOther = isObservingOtherWorktree(data, observedId);
+  const wrapper = makeElement('div', `gx-a-wt gx-d-wt${isOther ? ' is-other' : ''}`);
+
+  const trigger = makeElement('button', 'gx-b gx-a-wtbtn gx-d-wtbtn');
+  trigger.type = 'button';
+  trigger.dataset.gitAction = 'wt-toggle';
+  trigger.setAttribute('aria-haspopup', 'menu');
+  trigger.setAttribute('aria-expanded', String(gitState.worktreeMenuOpen));
+  trigger.title = activeWt?.path
+    ? `点击切换观测工作树（当前：${activeWt.path}）`
+    : '点击切换观测工作树';
+
+  const icon = makeElement('span', '', '◫');
+  icon.setAttribute('aria-hidden', 'true');
+  const caret = makeElement('span', '', '▾');
+  caret.setAttribute('aria-hidden', 'true');
+
+  trigger.append(icon, makeElement('span', 'gx-wtname', branchText));
+  if (isOther) {
+    trigger.appendChild(makeElement('span', 'gx-tag gx-tag-obs', '观测中'));
+  }
+  trigger.append(makeElement('span', 'gx-wtcnt', String(data.worktrees.length)), caret);
+  wrapper.appendChild(trigger);
+
+  if (gitState.worktreeMenuOpen) {
+    const narrow = isNarrowCanvas();
+    const pop = makeElement('div', 'gx-pop gx-pop-left');
+    pop.setAttribute('role', 'menu');
+    pop.setAttribute('aria-label', '选择观测工作树');
+
+    const head = makeElement('div', 'gx-pop-head');
+    head.appendChild(makeElement('span', 'gx-pop-title', `观测工作树（${data.worktrees.length}）`));
+    const copyBranchBtn = makeElement('button', 'gx-b gx-wtcopy gx-pop-copybr', '复制分支');
+    copyBranchBtn.type = 'button';
+    copyBranchBtn.dataset.gitAction = 'copy-branch';
+    copyBranchBtn.title = copyTarget ? `复制当前分支名或短 hash：${copyTarget}` : branchText;
+    head.appendChild(copyBranchBtn);
+    pop.appendChild(head);
+
+    for (const wt of data.worktrees) {
+      const isObserved = wt.id === observedId;
+      const isDisabled = Boolean(wt.prunable || wt.available === false);
+      const item = makeElement('div', `gx-wtitem${isObserved ? ' is-obs' : ''}${isDisabled ? ' is-dis' : ''}`);
+
+      const mainBtn = makeElement('button', 'gx-b gx-wtmain');
+      mainBtn.type = 'button';
+      mainBtn.setAttribute('role', 'menuitem');
+      mainBtn.dataset.gitAction = 'select-worktree';
+      mainBtn.dataset.worktreeId = wt.id;
+      if (isDisabled) {
+        mainBtn.disabled = true;
+        mainBtn.setAttribute('aria-disabled', 'true');
+        mainBtn.title = wt.prunableReason
+          ? `工作树已失效（${wt.prunableReason}），不可切入`
+          : '工作树已失效（prunable），不可切入';
+      } else {
+        mainBtn.title = wt.locked && wt.lockedReason
+          ? `${wt.path}（已锁定：${wt.lockedReason}）`
+          : wt.path;
+      }
+
+      const line1 = makeElement('span', 'gx-wtl1');
+      line1.appendChild(makeElement('span', 'gx-wtbr', formatWorktreeLabel(wt)));
+      for (const badge of getWorktreeBadges(wt, observedId)) {
+        const tag = makeElement('span', `gx-tag gx-tag-${badge.kind}`, badge.label);
+        if (badge.kind === 'lock' && wt.lockedReason) tag.title = wt.lockedReason;
+        if (badge.kind === 'bad' && wt.prunableReason) tag.title = wt.prunableReason;
+        line1.appendChild(tag);
+      }
+      mainBtn.appendChild(line1);
+
+      if (!narrow && wt.shortPath) {
+        const line2 = makeElement('span', 'gx-wtl2');
+        line2.title = wt.path;
+        line2.appendChild(makeElement('bdi', '', wt.shortPath));
+        mainBtn.appendChild(line2);
+      }
+
+      item.appendChild(mainBtn);
+
+      if (!narrow) {
+        const copyPathBtn = makeElement('button', 'gx-b gx-wtcopy', '复制路径');
+        copyPathBtn.type = 'button';
+        copyPathBtn.dataset.gitAction = 'copy-worktree-path';
+        copyPathBtn.dataset.worktreeId = wt.id;
+        copyPathBtn.title = `复制路径：${wt.path}`;
+        copyPathBtn.setAttribute('aria-label', '复制路径');
+        item.appendChild(copyPathBtn);
+      }
+
+      pop.appendChild(item);
+    }
+
+    wrapper.appendChild(pop);
+  }
+
+  leftSlot.appendChild(wrapper);
+  return leftSlot;
+}
+
 function buildGitStatusBar(data) {
   const bar = makeElement('header', 'gx-a-bar gx-d-bar');
   bar.setAttribute('aria-label', 'Git 仓库状态栏');
 
-  // 左侧首钮接缝：单工作树为无箭头硬边分支按钮（点击复制）；#07 多工作树切换器将复用此槽位。
-  const leftSlot = makeElement('div', 'gx-slot-left');
-  leftSlot.dataset.gitSlot = 'worktree-or-branch';
-  const branchText = formatGitBranchLabel(data);
-  const copyTarget = getGitBranchCopyText(data);
-  const branchButton = makeElement('button', 'gx-b gx-a-branch');
-  branchButton.type = 'button';
-  branchButton.dataset.gitAction = 'copy-branch';
-  branchButton.title = copyTarget ? `点击复制：${copyTarget}` : branchText;
-  branchButton.setAttribute('aria-label', copyTarget ? `复制当前分支 ${copyTarget}` : branchText);
-  branchButton.append(
-    makeElement('span', 'gx-brglyph', '⎇'),
-    makeElement('span', 'gx-brname', branchText),
-  );
-  leftSlot.appendChild(branchButton);
-  bar.appendChild(leftSlot);
+  bar.appendChild(buildGitWorktreeOrBranchControl(data));
 
   if (data.inProgressOp) {
     const op = makeElement('span', 'gx-op', data.inProgressOp);
@@ -3749,9 +3862,10 @@ function renderGitView() {
   const main = makeElement('div', 'gx-main');
   if (data.repoState === 'subdir-missing') {
     const card = makeElement('div', 'gx-empty gx-empty-bad');
+    card.setAttribute('role', 'status');
     card.append(
       makeElement('b', '', `该工作树中不存在子目录 ${data.scopePrefix}`),
-      makeElement('span', '', data.message || '为遵守工作区子目录边界，面板未放宽至全仓查看。'),
+      makeElement('span', '', data.message || '为遵守工作区子目录边界，面板未放宽至全仓查看；可使用上方工作树切换器切回包含该子目录的工作树。'),
     );
     main.appendChild(card);
   } else if (gitState.subtab === 'history' && !isNarrowCanvas()) {
@@ -3828,6 +3942,42 @@ function renderGitView() {
   restoreGitScroll();
 }
 
+// 供 #06 / #08 明细接口与状态查询共用：命中 409 WORKTREE_UNAVAILABLE 时自动回退到当前项目工作树并刷新。
+function handleGitWorktreeUnavailable(error) {
+  if (!isWorktreeUnavailableError(error)) return false;
+  const shouldReload = Boolean(
+    gitState.worktreeId
+    || (gitState.data?.observedWorktreeId && gitState.data.observedWorktreeId !== gitState.data.currentWorktreeId),
+  );
+  abortInFlightGitRequests();
+  applyGitWorktreeFallback(
+    gitState,
+    error instanceof Error && error.message ? error.message : DEFAULT_WORKTREE_FALLBACK_MESSAGE,
+  );
+  renderGitView();
+  if (shouldReload) {
+    void loadGitStatus({ force: true });
+  }
+  return true;
+}
+
+function selectGitWorktree(nextWorktreeId) {
+  const target = gitState.data?.worktrees?.find((item) => item.id === nextWorktreeId);
+  if (!target || target.prunable || target.available === false) return;
+  const activeId = gitState.worktreeId || gitState.data?.observedWorktreeId || null;
+  if (target.id === activeId) {
+    if (gitState.worktreeMenuOpen) {
+      gitState.worktreeMenuOpen = false;
+      renderGitView();
+    }
+    return;
+  }
+  abortInFlightGitRequests();
+  applyGitWorktreeSwitch(gitState, target.id);
+  renderGitView();
+  void loadGitStatus({ force: true });
+}
+
 async function loadGitStatus({ force = false, isRefresh = false } = {}) {
   const expectedRoot = snapshot?.root;
   if (!expectedRoot) return;
@@ -3856,11 +4006,15 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
     gitState.status = 'ready';
     gitState.error = null;
     gitState.worktreeId = result.observedWorktreeId || null;
-    if (result.worktreeFallback?.message) {
-      gitState.fallbackNotice = result.worktreeFallback.message;
-    }
 
-    if (previousSelection) {
+    if (result.worktreeFallback) {
+      gitState.worktreeMenuOpen = false;
+      gitState.selectedEntry = null;
+      gitState.historySelectedHash = null;
+      gitState.historySelectedFile = null;
+      gitState.metaOpen = false;
+      gitState.fallbackNotice = result.worktreeFallback.message || DEFAULT_WORKTREE_FALLBACK_MESSAGE;
+    } else if (previousSelection) {
       const reconciled = reconcileSelectedEntry(result.groups, previousSelection);
       if (reconciled.found) {
         gitState.selectedEntry = { group: reconciled.entry.group, path: reconciled.entry.path };
@@ -3873,13 +4027,14 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
     }
 
     renderGitView();
-    if (isRefresh && !previousSelection) {
+    if (isRefresh && !previousSelection && !result.worktreeFallback) {
       setNotice('Git 状态已刷新。');
     }
   } catch (error) {
     if (error?.name === 'AbortError' || controller?.signal?.aborted) return;
     if (!isGitRequestCurrent(gitState, 'status', generation) || snapshot?.root !== expectedRoot) return;
     if (error?.status === 409 && error?.code === 'ROOT_CHANGED') return;
+    if (handleGitWorktreeUnavailable(error)) return;
 
     gitState.status = 'error';
     gitState.error = error instanceof Error ? error.message : String(error);
@@ -3918,6 +4073,7 @@ function setPrimaryView(view) {
     docsViewScroll = { preview: docsPreview.scrollTop };
     docsState.windowScrollY = window.scrollY;
   } else if (primaryView === 'git') {
+    if (gitState.worktreeMenuOpen) gitState.worktreeMenuOpen = false;
     captureGitScroll();
   }
   primaryView = view;
@@ -3969,8 +4125,35 @@ gitView.addEventListener('click', (event) => {
   const actionBtn = event.target.closest('[data-git-action]');
   if (actionBtn && gitView.contains(actionBtn)) {
     const action = actionBtn.dataset.gitAction;
+    if (action === 'wt-toggle') {
+      event.stopPropagation();
+      gitState.worktreeMenuOpen = !gitState.worktreeMenuOpen;
+      renderGitView();
+      return;
+    }
+    if (action === 'select-worktree') {
+      event.stopPropagation();
+      selectGitWorktree(actionBtn.dataset.worktreeId);
+      return;
+    }
+    if (action === 'copy-worktree-path') {
+      event.stopPropagation();
+      const wt = gitState.data?.worktrees?.find((item) => item.id === actionBtn.dataset.worktreeId);
+      if (wt?.path) {
+        void writeClipboard(wt.path).then(
+          () => setNotice(`已复制路径：${wt.path}`),
+          (error) => setNotice(error instanceof Error ? error.message : String(error), true),
+        );
+      }
+      return;
+    }
     if (action === 'copy-branch') {
+      event.stopPropagation();
       const text = getGitBranchCopyText(gitState.data);
+      if (gitState.worktreeMenuOpen) {
+        gitState.worktreeMenuOpen = false;
+        renderGitView();
+      }
       if (text) {
         void writeClipboard(text).then(
           () => setNotice(`已复制：${text}`),
@@ -4004,6 +4187,7 @@ gitView.addEventListener('click', (event) => {
     if ((nextTab === 'uncommitted' || nextTab === 'history') && nextTab !== gitState.subtab) {
       captureGitScroll();
       gitState.subtab = nextTab;
+      gitState.worktreeMenuOpen = false;
       renderGitView();
     }
     return;
@@ -4020,6 +4204,12 @@ gitView.addEventListener('click', (event) => {
     const rightPane = gitView.querySelector('[data-git-slot="diff-pane"]');
     if (rightPane && gitState.data) renderGitRightPlaceholder(rightPane, gitState.data);
   }
+});
+
+window.matchMedia('(max-width: 800px)').addEventListener?.('change', () => {
+  if (primaryView !== 'git' || !gitState.data) return;
+  gitState.worktreeMenuOpen = false;
+  renderGitView();
 });
 
 gitView.addEventListener('input', (event) => {
@@ -5042,6 +5232,10 @@ document.addEventListener('pointerdown', (event) => {
     && !requirementButton.contains(target)) {
     closeEntryChooser(false);
   }
+  if (gitState.worktreeMenuOpen && !target?.closest?.('.gx-a-wt')) {
+    gitState.worktreeMenuOpen = false;
+    renderGitView();
+  }
 });
 
 document.addEventListener('keydown', (event) => {
@@ -5070,6 +5264,11 @@ document.addEventListener('keydown', (event) => {
     } else if (!directoryMenu.hidden) {
       event.preventDefault();
       closeActionDirectoryMenu(true);
+    } else if (gitState.worktreeMenuOpen) {
+      event.preventDefault();
+      gitState.worktreeMenuOpen = false;
+      renderGitView();
+      gitView.querySelector('[data-git-action="wt-toggle"]')?.focus();
     }
     return;
   }

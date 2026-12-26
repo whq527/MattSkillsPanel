@@ -2,20 +2,29 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PRIMARY_VIEWS } from '../docs-view-state.mjs';
 import {
+  DEFAULT_WORKTREE_FALLBACK_MESSAGE,
   GIT_REPO_STATES,
   GIT_STATUS_CODE_LABELS,
   GIT_SUBTABS,
   GIT_UNCOMMITTED_GROUPS,
+  applyGitWorktreeFallback,
+  applyGitWorktreeSwitch,
   beginGitRequest,
   createGitViewState,
   filterUncommittedGroups,
+  findObservedWorktree,
   formatGitBranchLabel,
+  formatWorktreeLabel,
   getGitBranchCopyText,
+  getWorktreeBadges,
   isGitRequestCurrent,
+  isObservingOtherWorktree,
+  isWorktreeUnavailableError,
   markGitViewStale,
   reconcileSelectedEntry,
   resetGitViewState,
   shouldLoadGitOnEnter,
+  shouldShowWorktreeSwitcher,
   splitGitPath,
   summarizeGitStatus,
 } from '../git-view-state.mjs';
@@ -160,4 +169,139 @@ test('splitGitPath, branch labels/copy text, and status summary handle normal, d
   assert.equal(dirtySummary.kind, 'dirty');
   assert.equal(dirtySummary.conflictCount, 2);
   assert.equal(dirtySummary.entriesTruncated, true);
+});
+
+test('worktree switcher visibility, active worktree detection, badges, and label formatting follow Prototype D rules', () => {
+  const mainWt = {
+    id: 'wt_0000000000000001',
+    path: 'D:/repo',
+    shortPath: 'D:/repo',
+    branch: 'main',
+    head: '1234567890abcdef',
+    shortHead: '1234567',
+    detached: false,
+    isMain: true,
+    isCurrent: true,
+    locked: false,
+    prunable: false,
+    available: true,
+  };
+  const linkedLocked = {
+    id: 'wt_0000000000000002',
+    path: 'D:/worktrees/wt-codex',
+    shortPath: 'worktrees/wt-codex',
+    branch: null,
+    head: 'abcdef1234567890',
+    shortHead: 'abcdef1',
+    detached: true,
+    isMain: false,
+    isCurrent: false,
+    locked: true,
+    prunable: false,
+    available: true,
+  };
+  const linkedPrunable = {
+    id: 'wt_0000000000000003',
+    path: 'D:/worktrees/wt-gone',
+    shortPath: 'worktrees/wt-gone',
+    branch: 'feat/old',
+    head: null,
+    shortHead: null,
+    detached: false,
+    isMain: false,
+    isCurrent: false,
+    locked: false,
+    prunable: true,
+    available: false,
+  };
+
+  // <= 1 worktree hides switcher (degrades to single-worktree copy-branch button)
+  assert.equal(shouldShowWorktreeSwitcher({ repoState: 'ready', worktrees: [mainWt] }), false);
+  assert.equal(shouldShowWorktreeSwitcher({ repoState: 'ready', worktrees: [] }), false);
+  assert.equal(shouldShowWorktreeSwitcher({ repoState: 'not-a-repo', worktrees: [mainWt, linkedLocked] }), false);
+
+  // >= 2 worktrees shows switcher in ready, unborn, and subdir-missing states
+  assert.equal(shouldShowWorktreeSwitcher({ repoState: 'ready', worktrees: [mainWt, linkedLocked] }), true);
+  assert.equal(shouldShowWorktreeSwitcher({ repoState: 'unborn', worktrees: [mainWt, linkedLocked] }), true);
+  assert.equal(shouldShowWorktreeSwitcher({ repoState: 'subdir-missing', worktrees: [mainWt, linkedLocked] }), true);
+
+  const multiData = {
+    repoState: 'ready',
+    currentWorktreeId: mainWt.id,
+    observedWorktreeId: linkedLocked.id,
+    worktrees: [mainWt, linkedLocked, linkedPrunable],
+  };
+
+  assert.equal(isObservingOtherWorktree(multiData), true);
+  assert.equal(isObservingOtherWorktree(multiData, mainWt.id), false);
+  assert.equal(findObservedWorktree(multiData)?.id, linkedLocked.id);
+
+  assert.equal(formatWorktreeLabel(mainWt), 'main');
+  assert.equal(formatWorktreeLabel(linkedLocked), 'detached @ abcdef1');
+  assert.equal(formatWorktreeLabel({ branch: null, detached: false }), '（空分支）');
+
+  assert.deepEqual(
+    getWorktreeBadges(mainWt, mainWt.id).map((b) => b.label),
+    ['主工作树', '当前项目', '观测中'],
+  );
+  assert.deepEqual(
+    getWorktreeBadges(linkedLocked, linkedLocked.id).map((b) => b.label),
+    ['关联', '观测中', '已锁定'],
+  );
+  assert.deepEqual(
+    getWorktreeBadges(linkedPrunable, mainWt.id).map((b) => b.label),
+    ['关联', '已失效'],
+  );
+});
+
+test('applyGitWorktreeSwitch and applyGitWorktreeFallback isolate Git state, clear stale selections, invalidate requests, and manage fallback notice', () => {
+  const state = createGitViewState();
+  state.root = 'D:/repo';
+  state.status = 'ready';
+  state.worktreeId = 'wt_0000000000000001';
+  state.worktreeMenuOpen = true;
+  state.subtab = 'history';
+  state.filter = 'client';
+  state.wrap = true;
+  state.splits = { u: 340, h: 40, hf: 240 };
+  state.selectedEntry = { group: 'unstaged', path: 'src/a.js' };
+  state.historySelectedHash = '1234567890abcdef';
+  state.historySelectedFile = 'src/a.js';
+  state.metaOpen = true;
+  state.scroll = { listTop: 80, diffTop: 40, historyListTop: 50, historyFilesTop: 10, windowY: 30 };
+  state.fallbackNotice = 'old notice';
+
+  const statusGen = beginGitRequest(state, 'status');
+  const diffGen = beginGitRequest(state, 'diff');
+  const commitsGen = beginGitRequest(state, 'commits');
+
+  applyGitWorktreeSwitch(state, 'wt_0000000000000002');
+  assert.equal(state.worktreeId, 'wt_0000000000000002');
+  assert.equal(state.worktreeMenuOpen, false);
+  assert.equal(state.selectedEntry, null);
+  assert.equal(state.historySelectedHash, null);
+  assert.equal(state.historySelectedFile, null);
+  assert.equal(state.metaOpen, false);
+  assert.equal(state.fallbackNotice, null);
+  assert.equal(state.root, 'D:/repo', '切换工作树绝不得修改当前项目 root');
+  assert.equal(state.subtab, 'history');
+  assert.equal(state.wrap, true);
+  assert.deepEqual(state.splits, { u: 340, h: 40, hf: 240 });
+  assert.deepEqual(state.scroll, { listTop: 0, diffTop: 0, historyListTop: 0, historyFilesTop: 0, windowY: 0 });
+  assert.equal(isGitRequestCurrent(state, 'status', statusGen), false);
+  assert.equal(isGitRequestCurrent(state, 'diff', diffGen), false);
+  assert.equal(isGitRequestCurrent(state, 'commits', commitsGen), false);
+
+  // 409 WORKTREE_UNAVAILABLE detection & fallback state transition
+  assert.equal(isWorktreeUnavailableError({ status: 409, code: 'WORKTREE_UNAVAILABLE' }), true);
+  assert.equal(isWorktreeUnavailableError({ status: 409, code: 'INSTANCE_EXPIRED' }), false);
+  assert.equal(isWorktreeUnavailableError(null), false);
+
+  const nextStatusGen = beginGitRequest(state, 'status');
+  state.selectedEntry = { group: 'staged', path: 'x.js' };
+  applyGitWorktreeFallback(state, '');
+  assert.equal(state.worktreeId, null);
+  assert.equal(state.selectedEntry, null);
+  assert.equal(state.fallbackNotice, DEFAULT_WORKTREE_FALLBACK_MESSAGE);
+  assert.equal(isGitRequestCurrent(state, 'status', nextStatusGen), false);
 });

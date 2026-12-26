@@ -365,6 +365,24 @@ export function parseWorktreePorcelain(stdout) {
   return entries;
 }
 
+async function canonicalizeMaybeMissingPath(rawPath) {
+  try {
+    return await fs.realpath(rawPath);
+  } catch {
+    const parent = path.dirname(rawPath);
+    const base = path.basename(rawPath);
+    if (parent && parent !== rawPath) {
+      try {
+        const realParent = await fs.realpath(parent);
+        return path.join(realParent, base);
+      } catch {
+        // 父目录同样不可访问时退回原路径。
+      }
+    }
+    return rawPath;
+  }
+}
+
 async function resolveWorktreeList(toplevelRealPath, gitOptions) {
   let result;
   try {
@@ -379,11 +397,21 @@ async function resolveWorktreeList(toplevelRealPath, gitOptions) {
 
   const rawEntries = parseWorktreePorcelain(result.stdout);
   const currentKey = normalizePathKey(toplevelRealPath);
-  const nonBare = rawEntries.filter((entry) => !entry.bare);
   const resolved = [];
+  const bareIds = new Set();
 
-  for (let index = 0; index < nonBare.length; index += 1) {
-    const entry = nonBare[index];
+  for (let rawIndex = 0; rawIndex < rawEntries.length; rawIndex += 1) {
+    const entry = rawEntries[rawIndex];
+    if (entry.bare) {
+      bareIds.add(computeWorktreeId(entry.rawPath));
+      try {
+        bareIds.add(computeWorktreeId(await fs.realpath(entry.rawPath)));
+      } catch {
+        // 忽略无法 realpath 的 bare 路径。
+      }
+      continue;
+    }
+
     let realPath = null;
     let accessible = false;
     if (!entry.prunable) {
@@ -399,11 +427,9 @@ async function resolveWorktreeList(toplevelRealPath, gitOptions) {
         accessible = false;
       }
     }
-    const idTarget = realPath || entry.rawPath;
-    const displayPath = normalizeDisplayPath(realPath || entry.rawPath);
-    const isCurrent = realPath
-      ? normalizePathKey(realPath) === currentKey
-      : normalizePathKey(entry.rawPath) === currentKey;
+    const idTarget = realPath || await canonicalizeMaybeMissingPath(entry.rawPath);
+    const displayPath = normalizeDisplayPath(realPath || idTarget);
+    const isCurrent = normalizePathKey(idTarget) === currentKey;
     const isPrunable = Boolean(entry.prunable || !accessible);
     const shortHead = entry.head && !/^0+$/.test(entry.head) ? entry.head.slice(0, 7) : null;
 
@@ -416,17 +442,19 @@ async function resolveWorktreeList(toplevelRealPath, gitOptions) {
       head: entry.head && !/^0+$/.test(entry.head) ? entry.head : null,
       shortHead,
       detached: Boolean(entry.detached),
-      isMain: index === 0,
+      isMain: rawIndex === 0,
       isCurrent,
       locked: Boolean(entry.locked),
       lockedReason: entry.lockedReason,
       prunable: isPrunable,
+      rawPrunable: Boolean(entry.prunable),
       prunableReason: entry.prunableReason || (!accessible && !entry.prunable ? '目录不可访问' : null),
       accessible,
+      available: Boolean(accessible && !isPrunable),
     });
   }
 
-  return resolved;
+  return { worktrees: resolved, bareIds };
 }
 
 export async function verifyWorktreeSubdir(worktreeRealPath, scopePrefix) {
@@ -496,6 +524,7 @@ function publicWorktree(entry) {
     lockedReason: entry.lockedReason,
     prunable: entry.prunable,
     prunableReason: entry.prunableReason,
+    available: Boolean(entry.available ?? (entry.accessible && !entry.prunable)),
   };
 }
 
@@ -578,11 +607,18 @@ export async function resolveGitTarget(confirmedRoot, { worktreeId: rawWorktreeI
     locked: false,
     lockedReason: null,
     prunable: false,
+    rawPrunable: false,
     prunableReason: null,
     accessible: true,
+    available: true,
   };
-  const worktrees = discovered && discovered.length > 0 ? discovered : [fallbackSelf];
+  const worktrees = discovered && discovered.worktrees.length > 0 ? discovered.worktrees : [fallbackSelf];
+  const bareIds = discovered?.bareIds ?? new Set();
   const currentWorktree = worktrees.find((item) => item.isCurrent) || worktrees[0];
+
+  if (requestedWorktreeId && bareIds.has(requestedWorktreeId)) {
+    throw new RequestError(400, '观测工作树标识指向 bare 仓库，已拒绝访问。');
+  }
 
   let targetWorktree = currentWorktree;
   let worktreeFallback = null;
@@ -590,7 +626,9 @@ export async function resolveGitTarget(confirmedRoot, { worktreeId: rawWorktreeI
   if (requestedWorktreeId && requestedWorktreeId !== currentWorktree.id) {
     const matched = worktrees.find((item) => item.id === requestedWorktreeId);
     if (!matched || matched.prunable || !matched.accessible || !matched.realPath) {
-      const reason = !matched ? 'not-found' : 'prunable';
+      const reason = !matched
+        ? 'not-found'
+        : (matched.rawPrunable ? 'prunable' : 'inaccessible');
       const message = '原观测工作树已失效或不可访问，已自动回退到当前项目工作树。';
       if (!allowFallback) {
         const error = new RequestError(409, message);
@@ -647,6 +685,7 @@ export async function resolveGitTarget(confirmedRoot, { worktreeId: rawWorktreeI
     gitDir: targetGitDir,
     isShallow: targetIsShallow,
     subdirMissing: !subdirCheck.exists,
+    subdirMissingReason: subdirCheck.exists ? null : (subdirCheck.reason || 'missing'),
     subdirRealPath: subdirCheck.subdirRealPath || null,
     worktreeFallback,
   };
@@ -1037,10 +1076,13 @@ export async function getGitStatus(confirmedRoot, { worktreeId, gitRunner, env }
   };
 
   if (target.subdirMissing) {
+    const message = target.subdirMissingReason === 'unsafe'
+      ? `目标工作树中的子目录 \`${target.scopePrefix}\` 为符号链接或非有效目录，已拒绝读取且未放宽至全仓查看。`
+      : `该工作树中不存在子目录 \`${target.scopePrefix}\`，未放宽至全仓查看。`;
     return emptyStatusPayload(confirmedRoot, {
       ...base,
       repoState: 'subdir-missing',
-      message: `该工作树中不存在子目录 \`${target.scopePrefix}\`，未放宽至全仓查看。`,
+      message,
     });
   }
 
