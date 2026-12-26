@@ -1,3 +1,4 @@
+Updated: 2026-12-26 17:25:20
 <!-- DSH-TITLE: VS Code Matt 本地任务面板首版 -->
 <!-- DSH-STATUS: closed -->
 Label: enhancement
@@ -215,3 +216,9 @@ Preserve the selected mode during refresh. Reset to `未完成` when the panel i
 **开放项：** 同目录 #25–#31 全部为终态（#29 为 `wontfix`），没有遗留的 `ready-for-agent` / `in-progress` 实施票。规格状态保持 `closed`。
 
 **未处理（不阻塞收口，建议另开票）：** 多轮重复跑全量测试时偶发 `server.mjs` 的 `listen` / `archive-root` 类用例失败；单文件复跑与连续多轮多数为全绿，多次尝试未能稳定复现，与本批改动无直接关联。
+
+## 测试偶发失败的处理记录
+
+listen / archive-root 偶发失败｜暂缓｜2026-12-26。维护者确认 Q25–Q26，不另建票。共同出处为[原面板规格第 217 行](spec.md)、[#27 第 85 行](issues/27-兼容-to-spec-的加粗状态字段与-to-tickets-的缺-type-模板.md)。历史记录缺少完整错误堆栈且未能稳定复现，不能认定与 [项目文档 #01 第 25 行](../project-docs-view/issues/01-一级-任务-文档-视图切换与默认约定文档的只读发现和预览.md) 中已由 `1552273` 处理的随机禁用端口问题同因。
+
+重提条件（任一满足）：再次出现相同异常、获得可定位的失败用例名称或完整错误堆栈、出现可稳定复现的并发、端口或文件占用问题。

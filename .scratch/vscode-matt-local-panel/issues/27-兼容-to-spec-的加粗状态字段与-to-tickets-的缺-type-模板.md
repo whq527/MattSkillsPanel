@@ -5,6 +5,7 @@ Status: done
 Label: bug
 Blocked by: .scratch/vscode-matt-local-panel/issues/25-修复-parsemattmarkdown-的-parentkind-未参与-type-推断.md
 Assignees: Copilot
+Updated: 2026-12-26 17:25:26
 
 **What to fix:** 面板宣称兼容 Matt 本地 Markdown，但 `/to-spec` 与 `/to-tickets` 两个模板产出的票据格式与解析器不一致，导致真实票据识别降级。
 
@@ -84,3 +85,10 @@ Assignees: Copilot
 - 端到端用例把目录设成只有 `spec.md`：双容器 + 缺 Type 时归属本来就只能落「未知父级」（25/26 的口径），那时「已识别」不成立；这条限制属于 25 的推断规则，不在本票范围。
 - `node --test "tests/*.test.mjs"`：244 例 / 243 通过 / 0 失败 / 1 skipped（Windows ACL）。长跑多轮偶发 `archive-root` 类用例失败，单文件复跑与连续多轮多数为全绿，与本票改动无关（不涉及线程与文件句柄）。
 
+
+
+## 测试偶发失败的处理记录
+
+archive-root 偶发失败｜暂缓｜2026-12-26。维护者确认 Q25–Q26，不另建票。共同出处为[原面板规格第 217 行](../spec.md)、[#27 第 85 行](../issues/27-兼容-to-spec-的加粗状态字段与-to-tickets-的缺-type-模板.md)。历史记录缺少完整错误堆栈且未能稳定复现，不能认定与 [项目文档 #01 第 25 行](../../project-docs-view/issues/01-一级-任务-文档-视图切换与默认约定文档的只读发现和预览.md) 中已由 `1552273` 处理的随机禁用端口问题同因。
+
+重提条件（任一满足）：再次出现相同异常、获得可定位的失败用例名称或完整错误堆栈、出现可稳定复现的并发、端口或文件占用问题。
