@@ -1,7 +1,7 @@
 # 面板新增「Git」一级只读视图
 
-Status: ready-for-agent
-Updated: 2026-12-26 13:11:28
+Status: closed
+Updated: 2026-12-26 13:20:33
 
 ## Problem Statement
 
@@ -168,3 +168,18 @@ getGitCommitFileDiff({ worktreeId?, hash, path, oldPath? }) <-> POST /api/git/co
 - **后续延后评估项**：首版稳定落地后，可另行独立评估是否补充「任务」视图与提交票号的轻关联，以及是否增设独立的 Git 提示词模板组；当前不预切票。
 - **来源探索地图与已收口决策票**：探索地图 `map.md` 与 4 张决策/原型票（`#01` 关联工作树口径、`#02` 未提交/历史/Diff 交互与快捷动作、`#03` 只读协议/安全护栏/边缘矩阵、`#04` 宽窄栏可丢弃原型 D 定版）均已完整收口并汇入本规格。
 - **拆票进度**：已拆成 5 张实施 issue（`#05`、`#06`、`#07`、`#08`、`#09`），均已关闭（`done`）。
+
+## Comments
+
+### agent — 2026-12-26T05:20:33.944Z
+
+正常完成收口（非中途终止）。维护者 2026-12-26 确认 Antigravity / Codex 的 Git「打开原文件」可用并指示收口。
+
+核对范围与事实依据：
+- 子票状态：逐张 `issue_get` 核对，`#01`–`#04` 为 `resolved`（决策/原型），`#05`–`#09` 均为 `done`（实施票 5/5 全部完成）；无未关闭子票、无待转出新票，规格正文无未决项。
+- 代码落点：实现位于 `main` 的 `.github/extensions/matt-local-panel/` 单源码运行时——`git-readonly.mjs`（只读执行护栏、白名单工作树/子目录/真实路径校验）、`panel-service.mjs`（服务契约）、`panel-host.mjs` / `http-host-adapter.mjs` / `mcp-app-host-adapter.mjs`（四端打开能力与回退）、`mcp-apps.mjs`（app-only 工具与实例恢复）、`client.js` / `git-view-state.mjs` / `styles.css`（Git 视图与状态机）。相关提交：`914e76b`（#05）、`5479ec2`（#07）、`6364c25`（#06）、`1a7c3fa`（#08）、`f3609a8`（#09）、`890b9ee`（审查修复）、`1985999`（Antigravity / Codex 启用 Git 打开原文件并同步规格/ADR/票面）；另有 `65366b3` 等规格与决策文档提交。
+- 自动检查：在提交 `1985999` 的内容上运行 `npm run test:panel` 为 671 tests / 669 passed / 0 failed / 2 skipped（既有条件跳过）；`npm run build:plugin` 通过（Antigravity 插件 87 files，app.html 769.6 KiB）；`npm run build:codex-plugin` 通过；`npm run verify:codex-plugin` 通过。真实临时 Git 仓库测试覆盖 HTTP / MCP 双端只读契约、白名单注入与越界/符号链接保护、子目录与关联工作树、Diff 截断与历史流式过滤，以及 Antigravity / Codex 经 `panel_resolve_git_file` + 宿主既有协议打开未提交原文件、拒绝干净/越界路径、关联工作树与 Codex 能力缺失回退。
+- 决策与安全边界：`docs/adr/0014-git-readonly-execution-and-worktree-boundary.md` 已补 2026-12-26 修订记录；Git「打开原文件」仅限白名单工作树/子目录内当前未提交、未删除、逐段无符号链接越界的真实常规文件，未开放任意源码路径解析工具，未复用 `openDocFile`；历史提交变更文件仍只提供「复制路径」。关闭动作不改变既有只读执行边界。
+- 人工验收：维护者此前确认原型 `#04` 变体 D 6 组实机标准通过；本次实机复核确认 Antigravity / Codex 的 Git「打开原文件」可用并批准收口，已勾选 `#09` 最后一项实机重验并追加记录（人工清单无未选项）。
+- 遗留与未关子票：无。`#06` 原「MCP Apps 宿主禁用」验收口径已随需求变更新为全部宿主启用并经既有宿主协议打开；`#03` 历史正文保留原决议，仅追加修订评论指向规格与 ADR 当前口径；`#09` 最后一项实机重验已由维护者确认。规格正文中的原型资产路径与票面进度已更新为当前事实（`.scratch/git-status-view/prototype/`、`#05`–`#09` 均已关闭），无临时分支/临时工作树需清理。
+
