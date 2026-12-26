@@ -283,19 +283,18 @@ export function deriveCardFilterView(snapshot, filters = {}) {
         }
       }
     }
-
-    const shownParents = orderedParents
+    const initiallyShownParentIds = new Set(orderedParents
       .filter((parent) => visibleIds.has(parent.id) || contextParentIds.has(parent.id))
-      .map((parent) => ({ parent, matched: visibleIds.has(parent.id) }));
+      .map((parent) => parent.id));
 
-    if (!shownParents.length && !children.length) continue;
-
-    // 未完成模式只在当前已展示的父票旁放宽「完成」这一条状态：
-    // 检索词、Type、Label 继续生效，按父票各自的 childIds 归属，原筛选统计不动。
+    // 未完成模式先应用检索词、Type、Label，再套用「未完成」状态：
+    // 未完成父票即使自己没命中、也没有未完成子票命中，只要已完成子票命中就带出；
+    // 已结束父票不因已完成子票而无端出现，但原先已经作为未完成子票上下文显示时保持原样。
     const completedSections = [];
     if (status === 'unfinished') {
       const claimedCompletedIds = new Set();
-      for (const { parent } of shownParents) {
+      for (const parent of orderedParents) {
+        if (isEndedCard(parent) && !initiallyShownParentIds.has(parent.id)) continue;
         const completed = [];
         for (const childId of parent.childIds || []) {
           if (claimedCompletedIds.has(childId)) continue;
@@ -316,6 +315,14 @@ export function deriveCardFilterView(snapshot, filters = {}) {
         });
       }
     }
+
+    for (const section of completedSections) contextParentIds.add(section.parentId);
+
+    const shownParents = orderedParents
+      .filter((parent) => visibleIds.has(parent.id) || contextParentIds.has(parent.id))
+      .map((parent) => ({ parent, matched: visibleIds.has(parent.id) }));
+
+    if (!shownParents.length && !children.length) continue;
 
     const primaryParent = orderedParents[0];
     rawGroups.push({

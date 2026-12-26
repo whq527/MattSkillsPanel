@@ -2616,6 +2616,27 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, is
       ? `${totalChildCount} 张归属未确定票据`
       : `${totalChildCount} 张目录内票据`;
     heading.appendChild(makeElement('p', '', countLabel));
+    const headingActions = makeElement('div', 'object-group-heading-actions');
+    // 「已完成 N」开关放在分组标题行、收起子票按钮左侧，不再占用父票卡片的一整行。
+    for (const { parent } of groupParents) {
+      const section = completedSections.find((candidate) => candidate.parentId === parent.id);
+      if (!section) continue;
+      // 整个目录的子票都被分组折叠时，父票开关呈收起态；它自己的展开设置仍留在状态里，
+      // 分组重新展开后按原样恢复。
+      const expanded = isCompletedExpanded(parent.id) && !collapsed;
+      const actionLabel = `${expanded ? '收起' : '展开'}「${parent.title || '未命名父级'}」的 ${section.count} 张已完成子票`;
+      const toggle = makeElement('button', 'completed-children-toggle');
+      toggle.type = 'button';
+      toggle.dataset.completedParent = parent.id;
+      toggle.setAttribute('aria-expanded', String(expanded));
+      // 收起时子票区不在 DOM 里，不留下指向不存在 id 的 aria-controls。
+      if (expanded) toggle.setAttribute('aria-controls', completedSectionId(parent.id));
+      toggle.title = actionLabel;
+      toggle.setAttribute('aria-label', actionLabel);
+      toggle.appendChild(makeIcon(expanded ? 'chevronDown' : 'chevronRight'));
+      toggle.appendChild(makeElement('span', 'completed-children-toggle-label', `已完成 ${section.count}`));
+      headingActions.appendChild(toggle);
+    }
     if (hasChildRows) {
       const collapseButton = makeElement('button', 'collapse-button', collapsed ? '展开子票' : '收起子票');
       collapseButton.type = 'button';
@@ -2623,8 +2644,9 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, is
       collapseButton.setAttribute('aria-expanded', String(!collapsed));
       collapseButton.setAttribute('aria-controls', `children-${key}`);
       collapseButton.dataset.collapseParent = key;
-      heading.appendChild(collapseButton);
+      headingActions.appendChild(collapseButton);
     }
+    if (headingActions.children.length) heading.appendChild(headingActions);
     group.appendChild(heading);
 
     if (groupParents.length) {
@@ -2632,26 +2654,6 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, is
       for (const { parent, matched } of groupParents) {
         const parentCard = createMarkedCard(parent);
         if (!matched) parentCard.classList.add('object-entry--context');
-        const section = completedSections.find((candidate) => candidate.parentId === parent.id);
-        if (section) {
-          // 整个目录的子票都被分组折叠时，父票开关呈收起态；它自己的展开设置仍留在状态里，
-          // 分组重新展开后按原样恢复。
-          const expanded = isCompletedExpanded(parent.id) && !collapsed;
-          const row = makeElement('div', 'completed-children-row');
-          const toggle = makeElement('button', 'completed-children-toggle');
-          toggle.type = 'button';
-          toggle.dataset.completedParent = parent.id;
-          toggle.setAttribute('aria-expanded', String(expanded));
-          // 收起时子票区不在 DOM 里，不留下指向不存在 id 的 aria-controls。
-          if (expanded) toggle.setAttribute('aria-controls', completedSectionId(parent.id));
-          toggle.title = expanded
-            ? `收起 ${section.count} 张已完成子票`
-            : `展开 ${section.count} 张已完成子票`;
-          toggle.appendChild(makeIcon(expanded ? 'chevronDown' : 'chevronRight'));
-          toggle.appendChild(makeElement('span', 'completed-children-toggle-label', `已完成 ${section.count}`));
-          row.appendChild(toggle);
-          parentCard.appendChild(row);
-        }
         parentStack.appendChild(parentCard);
       }
       group.appendChild(parentStack);

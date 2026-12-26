@@ -1596,9 +1596,10 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 .object-group--alternate { background: var(--paper-deep); }
 .object-group-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   padding: 2px 3px;
 }
 .object-group-heading h3 {
@@ -1609,6 +1610,15 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   overflow-wrap: anywhere;
 }
 .object-group-heading p { margin: 0; color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.object-group-heading-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
 .object-group-parents {
   display: grid;
   gap: 6px;
@@ -1839,7 +1849,6 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   letter-spacing: .02em;
 }
 .child-tier-heading:first-child { margin-top: 0; }
-.completed-children-row { display: flex; padding: 0 12px 9px; }
 .completed-children-toggle {
   display: inline-flex;
   align-items: center;

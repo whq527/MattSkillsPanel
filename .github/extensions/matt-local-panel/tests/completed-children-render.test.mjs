@@ -130,6 +130,25 @@ test('unfinished parent cards carry a 已完成 N switch and only expanded paren
     assert.match(toggle.attributes['aria-controls'], new RegExp(toggle.dataset.completedParent));
   }
   assert.equal(parentToggles.find((node) => node.attributes['aria-expanded'] === 'false').attributes['aria-controls'], undefined, '收起时不指向不存在的子票区');
+  const heading = collect(section, (node) => node.className === 'object-group-heading')[0];
+  const headingActions = collect(heading, (node) => node.className === 'object-group-heading-actions')[0];
+  assert.ok(headingActions, '分组标题行有操作区');
+  assert.deepEqual(
+    headingActions.children.map((node) => node.className),
+    ['completed-children-toggle', 'completed-children-toggle', 'collapse-button'],
+    '已完成开关位于收起子票按钮左侧、同一行内',
+  );
+  assert.deepEqual(
+    parentToggles.map((toggle) => [toggle.title, toggle.attributes['aria-label']]),
+    [
+      ['收起「部署规格」的 2 张已完成子票', '收起「部署规格」的 2 张已完成子票'],
+      ['展开「部署地图」的 1 张已完成子票', '展开「部署地图」的 1 张已完成子票'],
+    ],
+    '多个父票的已完成开关用父票名区分',
+  );
+  const parentCards = collect(section, (node) => node.className === 'object-group-parents')[0].children;
+  assert.equal(parentCards.length, 2);
+  assert.ok(parentCards.every((card) => collect(card, (node) => node.className === 'completed-children-toggle').length === 0), '父票卡片内不再多出已完成开关行');
 
   const childList = collect(section, (node) => node.className === 'child-list')[0];
   assert.deepEqual(

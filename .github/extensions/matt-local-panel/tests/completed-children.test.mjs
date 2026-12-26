@@ -129,6 +129,48 @@ test('completed child matching keeps applying text, type and label filters and d
   assert.deepEqual(sectionSummary(zeroMatch).find((s) => s.parentId === map.id).children, ['r2']);
 });
 
+test('facets run before unfinished status so completed-only matches bring their parent as context', () => {
+  const { snapshot, spec, map } = fixture();
+  const deployOf = (filters) => deriveCardFilterView(snapshot, { status: 'unfinished', ...filters });
+
+  const byNumber = deployOf({ text: '02' });
+  const numberGroup = byNumber.groups.find((group) => group.key === 'feature:deploy');
+  assert.deepEqual(numberGroup.children, [], '02 都是已完成子票，没有未完成命中');
+  assert.deepEqual(numberGroup.parents.map(({ parent, matched }) => [parent.id, matched]), [[map.id, false], [spec.id, false]]);
+  assert.deepEqual(sectionSummary(numberGroup), [
+    { parentId: map.id, count: 1, children: ['r2'], tiers: [['decision', ['r2']]] },
+    { parentId: spec.id, count: 1, children: ['t2'], tiers: [['implementation', ['t2']]] },
+  ]);
+  assert.equal(byNumber.visibleCount, 2, '为已完成子票带出的两张父票上下文计入原筛选显示数');
+  assert.ok(filterCandidateIds(byNumber).includes('r2') && filterCandidateIds(byNumber).includes('t2'));
+
+  const byLabel = deployOf({ labels: ['ops'] });
+  const labelGroup = byLabel.groups.find((group) => group.key === 'feature:deploy');
+  assert.deepEqual(labelGroup.children, []);
+  assert.deepEqual(labelGroup.parents.map(({ parent, matched }) => [parent.id, matched]), [[spec.id, false]]);
+  assert.deepEqual(sectionSummary(labelGroup), [{
+    parentId: spec.id,
+    count: 2,
+    children: ['t3', 'r1'],
+    tiers: [['implementation', ['t3']], ['decision', ['r1']]],
+  }], '标签只在已完成子票上命中时，父票仍作为上下文带出');
+  assert.equal(byLabel.visibleCount, 1);
+
+  const byType = deployOf({ types: ['ticket:research'] });
+  const typeGroup = byType.groups.find((group) => group.key === 'feature:deploy');
+  assert.deepEqual(typeGroup.children, []);
+  assert.deepEqual(typeGroup.parents.map(({ parent, matched }) => [parent.id, matched]), [[map.id, false], [spec.id, false]]);
+  assert.deepEqual(sectionSummary(typeGroup), [
+    { parentId: map.id, count: 1, children: ['r2'], tiers: [['decision', ['r2']]] },
+    { parentId: spec.id, count: 1, children: ['r1'], tiers: [['decision', ['r1']]] },
+  ], '类型只命中已完成子票时，两父票各自带出');
+  assert.equal(byType.visibleCount, 2);
+
+  const none = deployOf({ labels: ['no-such-label'] });
+  assert.equal(none.groups.length, 0);
+  assert.equal(none.visibleCount, 0);
+});
+
 test('only the unfinished mode derives completed child sections', () => {
   const { snapshot } = fixture();
   for (const status of ['all', 'ended', 'blocked']) {
