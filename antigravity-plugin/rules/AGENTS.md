@@ -12,8 +12,6 @@
 2. **任务面板控制（1 个）**：
    - `open_panel`：在右侧辅助栏打开或更新 Matt Panel；传入本地工作区绝对路径 `root` 时直接切换到目标项目，省略时按「有效工作目录 → 最近工作区 → 空引导态」定位。
 
-> 提示词模板或既有工作流文本中如出现兼容 Copilot 侧的 `matt-issue_*` 名称，在 Antigravity 会话中请对应调用当前插件 `matt-panel_matt` 下的同名工具（`issue_create`、`issue_get`、`issue_list`、`issue_patch`）。
-
 ## 票据读写纪律
 
 - **写入前确认工作区根 `root`**：由于插件 MCP 子进程工作目录不可预测，每次调用 `issue_list`、`issue_get`、`issue_create`、`issue_patch` 时都应显式传入本地工作区绝对路径 `root`；在首次向某个项目执行写入前，先向用户确认票据所在的工作区根目录。

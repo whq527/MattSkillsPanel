@@ -7,11 +7,7 @@ description: Use when listing, reading, creating, or updating local Markdown spe
 
 In Codex, use `$matt-panel:issue-operations` to invoke this skill explicitly. Use the tool names exposed by the host.
 
-| Host | Names |
-| --- | --- |
-| VS Code / Copilot | `matt-issue_list`, `matt-issue_get`, `matt-issue_create`, `matt-issue_patch` |
-| Antigravity | `issue_list`, `issue_get`, `issue_create`, `issue_patch` under `matt-panel_matt` |
-| Codex | The same four tools under `mcp__matt`, sometimes exposed as `mcp__matt__issue_*` |
+Call `issue_create`, `issue_get`, `issue_list` and `issue_patch` under `mcp__matt` (flat form `mcp__matt__issue_*`).
 
 Pass the user's confirmed absolute workspace `root` every time. Ask if the root is unclear. Verify it independently of the server cwd, MCP roots, and panel history. Make all ticket writes through the tools. They maintain `Updated`.
 

@@ -16,7 +16,7 @@ import {
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = { name: 'matt-local-markdown', version: '1.0.0' };
-const CODEX_ISSUE_INSTRUCTIONS = 'Use only the four Matt issue tools for local Markdown tickets. Include the user\'s confirmed, absolute workspace root on every call. Ask when the root is unclear. Do not infer it from the server cwd, MCP roots, or panel history. Before changing a ticket, call issue_get and pass its latest digest as expectedDigest. When replacing the body, pass the same digest as bodyDigest. On conflict, reread and compare before retrying. The tools maintain Updated. Read back every saved change and report rejected or partially saved writes.';
+const CODEX_ISSUE_INSTRUCTIONS = 'Use only the four Matt issue tools for local Markdown tickets. Call issue_create, issue_get, issue_list and issue_patch in the namespace exposed by the host. Include the user\'s confirmed, absolute workspace root on every call. Ask when the root is unclear. Do not infer it from the server cwd, MCP roots, or panel history. Before changing a ticket, call issue_get and pass its latest digest as expectedDigest. When replacing the body, pass the same digest as bodyDigest. On conflict, reread and compare before retrying. The tools maintain Updated. Read back every saved change and report rejected or partially saved writes.';
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function rpcError(id, code, message) {

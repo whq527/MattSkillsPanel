@@ -56,3 +56,7 @@ Antigravity App 提供了两种右侧栏可视化承载机制（官方标准 MCP
 - **将全部 Matt Skills 一并打入插件**：会与用户全局 `~/.gemini/config/skills/` 的既有自定义技能产生覆盖/冲突，违背单一职责。拒绝。
 - **拆分独立 `matt` 与纯 UI 插件两个 MCP Server**：虽然能保留独立 `matt` 名称，但导致双进程、双配置维护，违背插件统一启停目标。拒绝。
 - **将 `plugin.json` / `mcp_config.json` 直接混放进 `.github/extensions/matt-local-panel/`**：Copilot 与 Antigravity 专有文件混杂，不利于通过 `agy plugin validate --strict` 与干净分发。拒绝。
+
+## 2026-12-26 修订 · 票据工具命名
+
+上文保留历史约定。现统一使用 `issue_create`、`issue_get`、`issue_list`、`issue_patch`，按宿主实际暴露的命名空间调用。服务 `matt`、Antigravity 的 `matt-panel_matt` 和 Codex 的 `mcp__matt` 保持不变。

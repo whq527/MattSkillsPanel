@@ -25,3 +25,7 @@ Node 通过 stdio 启动，脚本路径 `${PLUGIN_ROOT}/dist/mcp-server.mjs` 作
 将产物同步到 `%USERPROFILE%/.codex/plugins/matt-panel/`，在个人级 `%USERPROFILE%/.agents/plugins/marketplace.json` 中仅增量维护本插件条目，来源路径相对市场根写成 `./.codex/plugins/matt-panel`。通过 Codex CLI 从已注册的本地市场安装和升级，校验版本、启用状态和宿主管理的安装缓存。
 
 同版本的文件变化可能被刷新机制跳过，因此仅当分发内容变化时递增构建版本。脚本分别报告源同步、安装缓存核验和桌面端加载状态。Windows 实测已确认首次自动安装及桌面加载。
+
+## 2026-12-26 修订 · 票据工具命名
+
+上文保留历史约定。现统一使用 `issue_create`、`issue_get`、`issue_list`、`issue_patch`，按宿主实际暴露的命名空间调用。服务 `matt`、Antigravity 的 `matt-panel_matt` 和 Codex 的 `mcp__matt` 保持不变。

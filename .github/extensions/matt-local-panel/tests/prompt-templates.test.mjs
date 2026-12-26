@@ -72,7 +72,7 @@ test('follow-up suggestions filter candidates and preserve decisions independent
   assert.match(section.text, /跳过「已转票」「已实现」「已放弃」「已合并」.*已转票和已合并保留目标链接/);
 });
 
-test('version 14 overrides predating changes and suggestions remain editable without a reset', async (t) => {
+test('version 15 overrides predating changes and suggestions remain editable without a reset', async (t) => {
   const directory = await createDirectory(t);
   const overrides = {};
   for (const id of ['tpl.fix', 'tpl.implement', 'specSupplement', 'tpl.review', 'tpl.diagnose',
@@ -81,7 +81,7 @@ test('version 14 overrides predating changes and suggestions remain editable wit
       .replace('{{shared:requirementChanges}}', '')
       .replace('{{shared:followUpSuggestions}}', '自定义内容');
   }
-  await writeFile(path.join(directory, 'prompt-templates.json'), JSON.stringify({ templateSetVersion: 14, overrides }));
+  await writeFile(path.join(directory, 'prompt-templates.json'), JSON.stringify({ templateSetVersion: 15, overrides }));
   const { config, notice } = await loadPromptConfiguration(directory);
   assert.equal(notice, null);
   assert.deepEqual(config.overrides, overrides);
@@ -119,7 +119,7 @@ test('the map-to-spec parent template is catalogued with a map-specific label an
   const [command, url] = template.text.split('\n');
   assert.equal(command, '/to-spec');
   assert.equal(url, '{url}');
-  assert.equal(defaultPromptConfiguration.templateSetVersion, 14);
+  assert.equal(defaultPromptConfiguration.templateSetVersion, 15);
 });
 
 test('the default map-to-spec prompt covers the safe handoff contract', () => {
@@ -150,7 +150,7 @@ test('the default map-to-spec prompt covers the safe handoff contract', () => {
   assert.match(text, /不自动继续 `\/to-tickets`/);
   // 规格落点与工具创建。
   assert.match(text, /\.scratch\/<feature>\/spec\.md/);
-  assert.match(text, /matt-issue_create/);
+  assert.match(text, /issue_create/);
   assert.match(text, /kind="spec"/);
   assert.match(text, /不手写/);
   // 成功后记交棒，失败即停。
@@ -173,13 +173,11 @@ test('issue prompts use the local Matt MCP tool names and supported operations',
   const allText = [...templates.values()].join('\n');
 
   assert.doesNotMatch(allText, /deck_|\bdeck\b/i);
-  for (const name of ['matt-issue_create', 'matt-issue_get', 'matt-issue_list', 'matt-issue_patch']) {
-    assert.ok(allText.includes(name), `missing local MCP tool ${name}`);
-  }
+  assert.doesNotMatch(allText, /matt-issue_|（Antigravity：/);
   for (const name of ['matt-panel_matt', 'issue_create', 'issue_get', 'issue_list', 'issue_patch']) {
-    assert.ok(templates.get('shared.sharedTools').includes(name), `missing Antigravity MCP tool ${name} in sharedTools`);
-    assert.ok(templates.get('setupRun').includes(name), `missing Antigravity MCP tool ${name} in setupRun`);
+    assert.ok(templates.get('shared.sharedTools').includes(name), name);
   }
+  assert.match(templates.get('setupRun'), /\{\{shared:sharedTools\}\}/);
   assert.match(templates.get('specSplit'), /kind="ticket".*ticketType="task"/);
   assert.match(templates.get('complete'), /status="closed".*工具没有 `close` 参数/);
   assert.equal(templates.get('complete').startsWith('/'), false);
@@ -292,7 +290,7 @@ test('mapToSpec preview expands the sample map path and shared-section overrides
   });
   assert.ok(text.startsWith('/to-spec\nC:/example/project/.scratch/example/map.md\n'));
   assert.match(text, /从自定义原则出发。/);
-  assert.match(text, /matt-issue_create/);
+  assert.match(text, /issue_create/);
   assert.doesNotMatch(text, /\{\{shared:|\{[A-Za-z][A-Za-z0-9]*\}/);
 });
 
@@ -313,7 +311,7 @@ test('suggestion review edits survive reload and expand shared tools when copied
   assert.match(text, /expectedDigest.*bodyDigest/s);
   assert.match(text, /逐张读回.*成功、失败.*待处理/);
   assert.match(text, /重试前.*已有目标.*已写回来源.*只补.*重复建票/);
-  assert.match(text, /matt-issue_get/);
+  assert.match(text, /issue_get/);
   assert.doesNotMatch(text, /\{\{shared:/);
 });
 
@@ -490,7 +488,7 @@ test('changing the template-set version backs up the old config and resets overr
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 });
 
-test('a version-13 config with an existing-template override is backed up and reset while defaults upgrade to version 14', async (t) => {
+test('a version-14 config with an existing-template override is backed up and reset while defaults upgrade to version 15', async (t) => {
   const directory = await createDirectory(t);
   const template = listPromptTemplates().find(({ id }) => id === 'mapToSpec');
   const existingTemplate = listPromptTemplates().find(({ id }) => id === 'complete');
@@ -503,9 +501,9 @@ test('a version-13 config with an existing-template override is backed up and re
   const result = await loadPromptConfiguration(directory);
   const backupPath = result.notice?.match(/备份：(.+)$/)?.[1];
 
-  assert.equal(oldConfig.templateSetVersion, 13);
+  assert.equal(oldConfig.templateSetVersion, 14);
   assert.ok(backupPath, result.notice ?? 'expected version reset notice');
-  assert.equal(result.config.templateSetVersion, 14);
+  assert.equal(result.config.templateSetVersion, 15);
   assert.deepEqual(result.config.overrides, {});
   assert.equal(listPromptTemplates(result.config).find(({ id }) => id === 'mapToSpec').text, template.text);
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);

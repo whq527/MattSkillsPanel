@@ -386,7 +386,7 @@ test('suggestion review copies a read-only workspace discussion or the edited pr
   assert.equal(review.label, '建议盘点');
   assert.equal(review.command, '/grill-me');
   assertFullyExpanded(review.text);
-  for (const rule of [/不跟随面板筛选/, /已关闭/, /失败项/, /不得声称全量/, /全部出处/, /只问一次/, /暂缓.*条件满足/, /已转票、已实现、已放弃、已合并/, /每轮.*等待/, /不建票、不写回/, /matt-issue_list/]) {
+  for (const rule of [/不跟随面板筛选/, /已关闭/, /失败项/, /不得声称全量/, /全部出处/, /只问一次/, /暂缓.*条件满足/, /已转票、已实现、已放弃、已合并/, /每轮.*等待/, /不建票、不写回/, /issue_list/]) {
     assert.match(review.text, rule);
   }
   assert.match(review.text, /明确确认.*组合.*去向.*写回范围/);
@@ -492,7 +492,7 @@ test('the unconfirmed-ownership triage prompt asks for the Type and the spec or 
   // 已确认的线索要写进提示词，免得代理从头再查一遍。
   assert.match(result.text, /缺少可识别的 Type，无法确定归属父对象。/);
   // 分诊结论要靠工具写回：带上 type 参数，并核对写回后的归属。
-  assert.match(result.text, /matt-issue_patch[^\n]*`type`/);
+  assert.match(result.text, /issue_patch[^\n]*`type`/);
   assert.match(result.text, /ownership/);
   assert.doesNotMatch(result.text, /（解析器没有给出额外线索）/);
 });
@@ -787,7 +787,7 @@ test('map to-spec action is available for every non-wontfix map regardless of st
         assert.equal(result.unavailableReason, null);
         assert.ok(result.text.startsWith('/to-spec\n.scratch/demo/map.md\n'), `${status}`);
         assertFullyExpanded(result.text);
-        assert.match(result.text, /matt-issue_create/);
+        assert.match(result.text, /issue_create/);
         assert.match(result.text, /## 交棒记录/);
         assert.match(result.text, /规格正文.*来源地图.*map\.md/);
         assert.match(result.text, /读回.*规格.*地图.*部分失败/);
@@ -969,7 +969,7 @@ test('shortcut actions that solve their placeholders are copyable', () => {
   const checkup = buildShortcutPrompt('checkup');
   assert.equal(checkup.label, '体检');
   assert.match(checkup.text, /游离的开放票/);
-  assert.match(checkup.text, /matt-issue_list/);
+  assert.match(checkup.text, /issue_list/);
   assertFullyExpanded(checkup.text);
 
   const handoff1 = buildShortcutPrompt('handoff1', { timestamp: '20260101-000000-000' });

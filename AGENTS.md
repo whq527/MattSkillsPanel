@@ -18,7 +18,7 @@ single-context layout. See `docs/agents/domain.md`.
 
 ### MCP tools
 
-本地 Markdown 票据工具由 MCP server `matt` 提供：`matt-issue_create`、`matt-issue_get`、`matt-issue_list`、`matt-issue_patch`。
+本地 Markdown 票据工具由 MCP server `matt` 提供：`issue_create`、`issue_get`、`issue_list`、`issue_patch`。按宿主实际暴露的命名空间调用（Antigravity 为 `matt-panel_matt`，Codex 为 `mcp__matt`）。
 
 **这四个工具不会自动出现。** 会话开始时先检查工具是否可用：
 
@@ -42,4 +42,4 @@ single-context layout. See `docs/agents/domain.md`.
 
 用户区部署（包在 `~/.copilot/extensions/matt-local-panel/`）时，`args` 改绝对路径，在 `~/.copilot/mcp-config.json` 注册。此时子进程 cwd 不可预测，**每次调用都必须显式传 `root`**。
 
-**写入前先问用户**：票据放在哪个工作区根目录。确认后把该绝对路径作为 `root` 传入。只有用户明确说"就是当前项目"时才可省略 `root`。
+**写入前先问用户**：票据放在哪个工作区根目录。确认后把该绝对路径作为 `root` 传入。每次调用都显式传入 `root`。修改前用 `issue_get` 读取最新 `digest`，作为 `issue_patch` 的 `expectedDigest`，替换正文时 `bodyDigest` 同值。冲突时重读合并，保存后读回核实，不手写票据。
