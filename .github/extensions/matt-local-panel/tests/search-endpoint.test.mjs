@@ -249,9 +249,9 @@ test('switching filters with a card selected re-renders the list instead of blan
     client.indexOf('function syncPreviewVisibility('),
     client.indexOf('function renderList('),
   );
-  assert.match(syncBody, /renderedCardIds\(view,/);
+  assert.match(syncBody, /filterCandidateIds\(view\)/);
   assert.match(syncBody, /previewRetained\(\{ selectedId, visibleIds,/);
-  // 预览保留判定不得复用结果行统计用的 viewVisibleIds。
+  // 预览保留判定不得复用结果行统计用的 viewVisibleIds；折叠不丢详情，因此也不能按渲染集合判断。
   assert.doesNotMatch(syncBody, /viewVisibleIds/, '预览判定复用 viewVisibleIds 会回退到旧顺序');
   // viewVisibleIds 只留在结果行统计与首个命中两处。
   const viewVisibleUsage = client.match(/viewVisibleIds\(/g) || [];

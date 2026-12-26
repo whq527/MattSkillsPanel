@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+
+class FakeElement {
+  constructor(tagName) {
+    this.tagName = tagName.toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.dataset = {};
+    this.listeners = {};
+    this.className = '';
+    this.textContent = '';
+    this.hidden = false;
+    this.classList = { add: (name) => { this.className = `${this.className} ${name}`.trim(); } };
+  }
+
+  appendChild(child) {
+    this.children.push(child);
+    return child;
+  }
+
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
+
+  addEventListener(type, listener) {
+    (this.listeners[type] ||= []).push(listener);
+  }
+}
+
+globalThis.document = { createElement: (tagName) => new FakeElement(tagName) };
+
+const extensionDirectory = new URL('..', import.meta.url);
+const clientSource = await readFile(new URL('client.js', extensionDirectory), 'utf8');
+const functionStart = (name) => {
+  const index = clientSource.indexOf(`function ${name}`);
+  assert.ok(index >= 0, `client.js 缺少 function ${name}`);
+  return index;
+};
+const slice = (name, nextName) => clientSource.slice(functionStart(name), functionStart(nextName));
+const { appendObjectGroups } = new Function(
+  'makeIcon',
+  `${slice('makeElement', 'promptTemplateIsDirty')}\n`
+  + `${slice('appendObjectGroups', 'renderList')}\n`
+  + 'return { appendObjectGroups };',
+)((name) => {
+  const icon = new FakeElement('span');
+  icon.attributes.icon = name;
+  return icon;
+});
+
+function collect(node, predicate, found = []) {
+  if (predicate(node)) found.push(node);
+  for (const child of node.children) collect(child, predicate, found);
+  return found;
+}
+
+const textOf = (node) => [node.textContent, ...node.children.map(textOf)].filter(Boolean).join(' ').trim();
+
+function groupFixture({ withCompleted = true } = {}) {
+  const task2 = { id: 'task-2' };
+  const task10 = { id: 'task-10' };
+  const doneTask = { id: 'done-task' };
+  const doneResearch = { id: 'done-research' };
+  return {
+    key: 'feature:deploy',
+    featureName: 'deploy',
+    virtual: false,
+    parents: [
+      { parent: { id: 'spec', title: '部署规格' }, matched: true },
+      { parent: { id: 'map', title: '部署地图' }, matched: true },
+    ],
+    childTiers: [
+      { key: 'implementation', label: '实施票', children: [task2, task10] },
+    ],
+    children: [task2, task10],
+    completedSections: withCompleted ? [
+      {
+        parentId: 'spec',
+        count: 2,
+        children: [doneTask, doneResearch],
+        childTiers: [
+          { key: 'implementation', label: '实施票', children: [doneTask] },
+          { key: 'decision', label: '决策票', children: [doneResearch] },
+        ],
+      },
+      {
+        parentId: 'map',
+        count: 1,
+        children: [doneTask],
+        childTiers: [{ key: 'implementation', label: '实施票', children: [doneTask] }],
+      },
+    ] : [],
+    totalChildCount: 4,
+  };
+}
+
+function render(options = {}) {
+  const { collapsed = false, expanded = [], group = groupFixture() } = options;
+  const host = new FakeElement('div');
+  const expandedSet = new Set(expanded);
+  appendObjectGroups(
+    host,
+    [group],
+    (item, child = false) => {
+      const card = new FakeElement('article');
+      card.dataset.objectId = item.id;
+      card.dataset.child = String(child);
+      return card;
+    },
+    (candidate) => collapsed && candidate === group.key,
+    (parentId) => expandedSet.has(parentId),
+  );
+  return host.children[0];
+}
+
+test('unfinished parent cards carry a 已完成 N switch and only expanded parents append a 已完成 (N) section', () => {
+  const section = render({ expanded: ['spec'] });
+  const parentToggles = collect(section, (node) => node.className === 'completed-children-toggle');
+  assert.deepEqual(
+    parentToggles.map((node) => [node.dataset.completedParent, textOf(node), node.attributes['aria-expanded']]),
+    [
+      ['spec', '已完成 2', 'true'],
+      ['map', '已完成 1', 'false'],
+    ],
+  );
+  for (const toggle of parentToggles.filter((node) => node.attributes['aria-expanded'] === 'true')) {
+    assert.match(toggle.attributes['aria-controls'], /^completed-feature:deploy-/);
+    assert.match(toggle.attributes['aria-controls'], new RegExp(toggle.dataset.completedParent));
+  }
+  assert.equal(parentToggles.find((node) => node.attributes['aria-expanded'] === 'false').attributes['aria-controls'], undefined, '收起时不指向不存在的子票区');
+
+  const childList = collect(section, (node) => node.className === 'child-list')[0];
+  assert.deepEqual(
+    collect(childList, (node) => node.dataset.child === 'true').map((node) => node.dataset.objectId),
+    ['task-2', 'task-10', 'done-task', 'done-research'],
+    '未完成子票保持在前，只有 spec 的已完成子票追加在后面',
+  );
+
+  const dividers = collect(childList, (node) => ['completed-section-toggle', 'completed-child-list'].includes(node.className));
+  const divider = dividers.find((node) => node.className === 'completed-section-toggle');
+  assert.ok(divider, '展开的父票有已完成分隔栏');
+  assert.equal(textOf(divider), '已完成 (2)');
+  assert.equal(divider.dataset.completedParent, 'spec');
+  assert.equal(divider.attributes['aria-expanded'], 'true');
+  assert.equal(dividers.filter((node) => node.className === 'completed-section-toggle').length, 1);
+  assert.equal(dividers.filter((node) => node.className === 'completed-child-list').length, 1);
+  const completedList = dividers.find((node) => node.className === 'completed-child-list');
+  assert.equal(completedList.id, divider.attributes['aria-controls']);
+  assert.deepEqual(
+    collect(completedList, (node) => node.dataset.child === 'true').map((node) => node.dataset.objectId),
+    ['done-task', 'done-research'],
+  );
+  assert.deepEqual(
+    collect(completedList, (node) => typeof node.dataset.childTier === 'string').map((node) => node.dataset.childTier),
+    ['implementation', 'decision'],
+    '已完成区沿用实施票/决策票分档与原排序',
+  );
+});
+
+test('collapsed completed sections keep the parent switch but remove the divider and extra cards; a collapsed group shows its parent switch collapsed too', () => {
+  const closed = render({ expanded: [] });
+  const closedToggles = collect(closed, (node) => node.className === 'completed-children-toggle');
+  assert.deepEqual(closedToggles.map((node) => node.attributes['aria-expanded']), ['false', 'false']);
+  assert.equal(collect(closed, (node) => node.className === 'completed-section-toggle').length, 0);
+  assert.equal(collect(closed, (node) => node.className === 'completed-child-list').length, 0);
+  const childList = collect(closed, (node) => node.className === 'child-list')[0];
+  assert.deepEqual(
+    collect(childList, (node) => node.dataset.child === 'true').map((node) => node.dataset.objectId),
+    ['task-2', 'task-10'],
+  );
+
+  const groupCollapsed = render({ collapsed: true, expanded: ['spec'] });
+  const collapsedChildList = collect(groupCollapsed, (node) => node.className === 'child-list')[0];
+  assert.equal(collapsedChildList.hidden, true);
+  assert.equal(collect(groupCollapsed, (node) => node.className === 'completed-section-toggle').length, 1);
+  assert.equal(
+    collect(groupCollapsed, (node) => node.className === 'completed-children-toggle')[0].attributes['aria-expanded'],
+    'false',
+    '分组折叠时父票开关呈收起态',
+  );
+  assert.equal(collect(groupCollapsed, (node) => node.className === 'collapse-button').length, 1);
+  assert.equal(collect(groupCollapsed, (node) => node.className === 'completed-section-toggle').length, 1, '子票区仍在 DOM 中，分组重新展开即可恢复');
+});
+
+test('a group whose only children are completed ones still renders a collapsible child area', () => {
+  const group = groupFixture();
+  group.children = [];
+  group.childTiers = [];
+  const section = render({ group, expanded: ['spec'] });
+  const collapseButton = collect(section, (node) => node.className === 'collapse-button')[0];
+  assert.ok(collapseButton, '只剩已完成子票时分组仍可收起');
+  const childList = collect(section, (node) => node.className === 'child-list')[0];
+  assert.ok(childList);
+  assert.equal(childList.hidden, false);
+  assert.equal(collect(childList, (node) => node.className === 'completed-section-toggle').length, 1);
+});
+
+test('appendObjectGroups with no completed sections keeps its original child rendering', () => {
+  const section = render({ group: groupFixture({ withCompleted: false }) });
+  assert.equal(collect(section, (node) => node.className === 'completed-children-toggle').length, 0);
+  assert.equal(collect(section, (node) => node.className === 'completed-section-toggle').length, 0);
+  const childList = collect(section, (node) => node.className === 'child-list')[0];
+  assert.deepEqual(
+    collect(childList, (node) => node.dataset.child === 'true').map((node) => node.dataset.objectId),
+    ['task-2', 'task-10'],
+  );
+});

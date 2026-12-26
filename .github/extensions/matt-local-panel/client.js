@@ -1,7 +1,9 @@
 import { buildActionPrompt, buildMapAdvancePrompt, buildMapToSpecPrompt, buildParentClosePrompt, buildSpecImplementPrompt, buildSpecSplitPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
 import { buildCopyPrompt, buildForClipboard, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
-import { deriveCardFilterView, renderedCardIds, viewVisibleIds } from './card-filter.mjs';
+import {
+  anyParentExpanded, deriveCardFilterView, extraCompletedCardIds, filterCandidateIds, renderedCardIds, viewVisibleIds,
+} from './card-filter.mjs';
 import {
   applyBodySearchResult, applySnapshotStale, beginBodySearch, bodyHitHits, bodySearchBusy,
   bodySearchSummary, createBodySearchState, searchControlsUsable, switchToAllResults,
@@ -156,6 +158,7 @@ const setListScrollTop = (value) => {
 };
 const readErrors = document.getElementById('read-errors');
 const listSummary = document.getElementById('list-summary');
+const childrenMasterToggle = document.getElementById('toggle-all-children');
 const cardFilterControls = document.getElementById('card-filter-controls');
 const cardSearchInput = document.getElementById('card-search-input');
 const cardSearchModes = document.getElementById('card-search-modes');
@@ -235,6 +238,12 @@ let previewedDraft = null;
 let promptPreviewRequest = 0;
 let promptEditorBusy = false;
 const collapsedParents = new Set();
+// 未完成模式下每张父票自己的「已完成 N」展开状态；折叠分组不丢，切全局状态或换工作区才清。
+const expandedCompletedParents = new Set();
+function resetListExpansion() {
+  collapsedParents.clear();
+  expandedCompletedParents.clear();
+}
 let selectedId = null;
 let selectedContentHash = null;
 let narrowPreviewOpen = false;
@@ -1956,6 +1965,8 @@ const ICON_PATHS = {
   chevronDown: 'M3.5 6 8 10.5 12.5 6',
   arrowUp: 'M8 12.5v-9M4.2 7.2 8 3.5l3.8 3.7',
   arrowDown: 'M8 3.5v9M4.2 8.8 8 12.5l3.8-3.7',
+  collapseAll: 'M3.5 7.5 8 3l4.5 4.5M3.5 12.5 8 8l4.5 4.5',
+  expandAll: 'M3.5 3.5 8 8l4.5-4.5M3.5 8.5 8 13l4.5-4.5',
 };
 
 // 描边图标工厂：路径数据与是否填充由调用方显式给出，不再靠哨兵名（如 'type'）猜。
@@ -2590,11 +2601,11 @@ function dropExcludedPreview() {
   refreshTickRails();
 }
 
-// 渲染前核对：可见集合按「本次渲染实际画出的卡片」（含折叠状态）判定，与结果行统计用的
-// viewVisibleIds 分开。核对本身不碰 DOM；被筛掉时只清选中，卡片照常在随后的渲染里画完。
+// 渲染前核对：折叠只隐藏行，不算把卡片筛掉。候选集合包含可点开的已完成子票，
+// 只有筛选真正排除它时才退出预览；核对本身不碰 DOM，卡片照常在随后的渲染里画完。
 function syncPreviewVisibility(view) {
   if (!snapshot || selectedId === null) return;
-  const visibleIds = renderedCardIds(view, { isCollapsed: (id) => collapsedParents.has(id) });
+  const visibleIds = filterCandidateIds(view);
   const retained = previewRetained({ selectedId, visibleIds, exists: (id) => !!findObject(id) });
   if (window.__mlpDiag) console.debug('[mlp-diag] preview check', { selectedId, retained, visibleCount: visibleIds.length });
   if (retained) return;
@@ -2605,10 +2616,16 @@ function syncPreviewVisibility(view) {
 // 定位完成后与 module-preflight.mjs 一起删除。
 window.__mlpDiag = false;
 
-function appendObjectGroups(container, groups, createMarkedCard, isCollapsed) {
+function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, isCompletedExpanded = () => false) {
   for (const [groupIndex, folderGroup] of groups.entries()) {
-    const { key, featureName, virtual, parents: groupParents, children, childTiers, totalChildCount } = folderGroup;
+    const {
+      key, featureName, virtual, parents: groupParents, children, childTiers,
+      completedSections = [], totalChildCount,
+    } = folderGroup;
     const collapsed = isCollapsed(key);
+    const expandedSections = completedSections.filter((section) => isCompletedExpanded(section.parentId));
+    const hasChildRows = children.length > 0 || expandedSections.length > 0;
+    const completedSectionId = (parentId) => `completed-${key}-${parentId}`.replace(/\s+/g, '-');
     const groupLabel = virtual
       ? (featureName ? `${featureName} · 未知父级` : '未知父级')
       : (featureName || groupParents[0]?.parent?.title || '未命名目录');
@@ -2622,7 +2639,7 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed) {
       ? `${totalChildCount} 张归属未确定票据`
       : `${totalChildCount} 张目录内票据`;
     heading.appendChild(makeElement('p', '', countLabel));
-    if (children.length) {
+    if (hasChildRows) {
       const collapseButton = makeElement('button', 'collapse-button', collapsed ? '展开子票' : '收起子票');
       collapseButton.type = 'button';
       collapseButton.appendChild(makeIcon(collapsed ? 'chevronRight' : 'chevronDown'));
@@ -2638,12 +2655,32 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed) {
       for (const { parent, matched } of groupParents) {
         const parentCard = createMarkedCard(parent);
         if (!matched) parentCard.classList.add('object-entry--context');
+        const section = completedSections.find((candidate) => candidate.parentId === parent.id);
+        if (section) {
+          // 整个目录的子票都被分组折叠时，父票开关呈收起态；它自己的展开设置仍留在状态里，
+          // 分组重新展开后按原样恢复。
+          const expanded = isCompletedExpanded(parent.id) && !collapsed;
+          const row = makeElement('div', 'completed-children-row');
+          const toggle = makeElement('button', 'completed-children-toggle');
+          toggle.type = 'button';
+          toggle.dataset.completedParent = parent.id;
+          toggle.setAttribute('aria-expanded', String(expanded));
+          // 收起时子票区不在 DOM 里，不留下指向不存在 id 的 aria-controls。
+          if (expanded) toggle.setAttribute('aria-controls', completedSectionId(parent.id));
+          toggle.title = expanded
+            ? `收起 ${section.count} 张已完成子票`
+            : `展开 ${section.count} 张已完成子票`;
+          toggle.appendChild(makeIcon(expanded ? 'chevronDown' : 'chevronRight'));
+          toggle.appendChild(makeElement('span', 'completed-children-toggle-label', `已完成 ${section.count}`));
+          row.appendChild(toggle);
+          parentCard.appendChild(row);
+        }
         parentStack.appendChild(parentCard);
       }
       group.appendChild(parentStack);
     }
 
-    if (children.length) {
+    if (hasChildRows) {
       const childList = makeElement('div', 'child-list');
       childList.id = `children-${key}`;
       childList.hidden = collapsed;
@@ -2659,10 +2696,65 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed) {
         }
         for (const child of tier.children) childList.appendChild(createMarkedCard(child, true));
       }
+      // 已完成子票接在未完成区下方；同一目录里每个展开的父票各带自己的分隔栏与子票，
+      // 子票归属已经在视图里按父票分好，这里只负责按父票原顺序画出。
+      for (const section of expandedSections) {
+        const completedListId = completedSectionId(section.parentId);
+        const divider = makeElement('button', 'completed-section-toggle');
+        divider.type = 'button';
+        divider.dataset.completedParent = section.parentId;
+        divider.setAttribute('aria-expanded', 'true');
+        divider.setAttribute('aria-controls', completedListId);
+        divider.title = '收起已完成子票';
+        divider.appendChild(makeElement('span', 'completed-section-label', `已完成 (${section.count})`));
+        divider.appendChild(makeIcon('chevronDown'));
+        childList.appendChild(divider);
+
+        const completedList = makeElement('div', 'completed-child-list');
+        completedList.id = completedListId;
+        completedList.setAttribute('aria-label', `已完成 (${section.count}) 子票`);
+        const showCompletedTierHeadings = section.childTiers.length > 1;
+        for (const tier of section.childTiers) {
+          if (showCompletedTierHeadings) {
+            const tierHeading = makeElement('div', 'child-tier-heading');
+            tierHeading.dataset.childTier = tier.key;
+            tierHeading.appendChild(makeElement('span', '', tier.label));
+            tierHeading.appendChild(makeElement('span', 'child-tier-count', String(tier.children.length)));
+            completedList.appendChild(tierHeading);
+          }
+          for (const child of tier.children) completedList.appendChild(createMarkedCard(child, true));
+        }
+        childList.appendChild(completedList);
+      }
       group.appendChild(childList);
     }
     container.appendChild(group);
   }
+}
+
+function syncChildrenMasterToggle(view) {
+  if (!childrenMasterToggle) return;
+  const active = Boolean(snapshot);
+  childrenMasterToggle.hidden = !active;
+  if (!active) {
+    childrenMasterToggle.disabled = true;
+    childrenMasterToggle.replaceChildren();
+    return;
+  }
+  const expanded = anyParentExpanded(view, {
+    isCollapsed: (key) => collapsedParents.has(key),
+    expandedCompleted: expandedCompletedParents,
+  });
+  const expandable = view.groups.some((group) =>
+    group.children.length > 0
+    || group.completedSections.some((section) =>
+      expandedCompletedParents.has(section.parentId) && section.children.length > 0));
+  childrenMasterToggle.disabled = !expandable;
+  childrenMasterToggle.dataset.childrenToggle = expanded ? 'collapse' : 'expand';
+  const label = expanded ? '折叠所有子票' : '展开所有子票';
+  childrenMasterToggle.title = label;
+  childrenMasterToggle.setAttribute('aria-label', label);
+  childrenMasterToggle.replaceChildren(makeIcon(expanded ? 'collapseAll' : 'expandAll'));
 }
 
 function renderList() {
@@ -2679,6 +2771,7 @@ function renderList() {
     setListScrollTop(scrollTop);
     window.scrollTo(0, pageScrollTop);
     hideBackToParent();
+    syncChildrenMasterToggle(null);
     return;
   }
 
@@ -2690,7 +2783,13 @@ function renderList() {
   const hitCounts = bodyHitHits(bodySearch, { mode: cardSearch.mode, stale: snapshotStale.hidden === false });
   const createMarkedCard = (item, child = false) => createCard(item, child, hitCounts[item.id] || 0);
   renderCardFilterControls(view);
-  appendObjectGroups(objectList, view.groups, createMarkedCard, (key) => collapsedParents.has(key));
+  appendObjectGroups(
+    objectList,
+    view.groups,
+    createMarkedCard,
+    (key) => collapsedParents.has(key),
+    (parentId) => expandedCompletedParents.has(parentId),
+  );
 
   if (view.unowned.length) {
     const section = makeElement('section', 'unowned-section');
@@ -2716,8 +2815,14 @@ function renderList() {
     objectList.appendChild(makeElement('p', 'empty-note', message));
   }
 
+  const extraCompletedCount = extraCompletedCardIds(view, {
+    expandedCompleted: expandedCompletedParents,
+    isCollapsed: (key) => collapsedParents.has(key),
+  }).length;
   listSummary.textContent = `显示 ${view.visibleCount} / 共 ${view.totalCount} 张卡片`
+    + (extraCompletedCount > 0 ? ` · 额外展开 ${extraCompletedCount} 张已完成` : '')
     + (snapshot.errors.length ? ` · ${snapshot.errors.length} 项读取错误` : '');
+  syncChildrenMasterToggle(view);
   syncSearchResetButton();
   updateBodySearchStatus();
   renderBodySearchResult(view);
@@ -2738,7 +2843,7 @@ function renderSnapshot(nextSnapshot) {
   syncDocsWithSnapshot();
   syncGitWithSnapshot();
   if (!snapshot?.root) {
-    collapsedParents.clear();
+    resetListExpansion();
     narrowPreviewOpen = false;
     updateResponsiveView();
     snapshotStale.hidden = true;
@@ -2758,7 +2863,7 @@ function renderSnapshot(nextSnapshot) {
 
   if (selectedId && !findObject(selectedId)) {
     showUnavailable(selectedPreviewRecord, '所选对象已不在最新扫描结果中；没有显示缓存正文。可再次刷新检查它是否已移回。');
-  } else if (selectedId && !renderedCardIds(listView(), { isCollapsed: (id) => collapsedParents.has(id) }).includes(selectedId)) {
+  } else if (selectedId && !filterCandidateIds(listView()).includes(selectedId)) {
     // 刷新后卡片还在、只是被当前筛选排除：同样退出预览，不留一块指向不可见对象的正文。
     // renderList() 已完整画完新视图，这里清选中不会留下空白列表。
     dropExcludedPreview();
@@ -7091,11 +7196,35 @@ objectList.addEventListener('click', (event) => {
   if (busy) return;
   const resetFilterButton = event.target.closest('[data-card-filter-reset]');
   if (resetFilterButton && objectList.contains(resetFilterButton)) {
+    const previousStatus = cardFilters.status;
     cardFilters = { status: 'all', types: [], labels: [] };
+    if (previousStatus !== 'all') resetListExpansion();
     renderList();
     [...cardFilterControls.querySelectorAll('button[data-filter-group]')]
       .find((button) => button.dataset.filterGroup === 'status' && button.dataset.filterValue === 'all')
       ?.focus({ preventScroll: true });
+    return;
+  }
+
+  const completedButton = event.target.closest('[data-completed-parent]');
+  if (completedButton && objectList.contains(completedButton)) {
+    const parentId = completedButton.dataset.completedParent;
+    const groupKey = completedButton.closest('section.object-group')?.dataset.groupKey;
+    if (groupKey && collapsedParents.has(groupKey)) {
+      // 分组折叠时点开某个父票的已完成开关，直接展开该目录并显示这个父票的已完成子票。
+      collapsedParents.delete(groupKey);
+      expandedCompletedParents.add(parentId);
+    } else if (expandedCompletedParents.has(parentId)) {
+      expandedCompletedParents.delete(parentId);
+    } else {
+      expandedCompletedParents.add(parentId);
+    }
+    const scrollTop = listScrollTop();
+    renderList();
+    const focusedButton = [...objectList.querySelectorAll('[data-completed-parent]')]
+      .find((button) => button.dataset.completedParent === parentId);
+    focusedButton?.focus({ preventScroll: true });
+    setListScrollTop(scrollTop);
     return;
   }
 
@@ -7116,6 +7245,24 @@ objectList.addEventListener('click', (event) => {
   const button = event.target.closest('[data-object-id]');
   if (!button || !objectList.contains(button) || button.disabled) return;
   void loadPreview(button.dataset.objectId);
+});
+
+childrenMasterToggle.addEventListener('click', () => {
+  if (!snapshot || childrenMasterToggle.disabled) return;
+  const view = listView();
+  if (anyParentExpanded(view, {
+    isCollapsed: (key) => collapsedParents.has(key),
+    expandedCompleted: expandedCompletedParents,
+  })) {
+    for (const group of view.groups) {
+      const hasCompletedShown = group.completedSections.some((section) =>
+        expandedCompletedParents.has(section.parentId) && section.children.length > 0);
+      if (group.children.length > 0 || hasCompletedShown) collapsedParents.add(group.key);
+    }
+  } else {
+    for (const group of view.groups) collapsedParents.delete(group.key);
+  }
+  renderList();
 });
 
 // 输入变化立即生效：筛选只看本地快照，同步重渲染；正文检索防抖 250ms，停顿后才发一次请求。
@@ -7186,7 +7333,9 @@ cardSearchClear.addEventListener('click', () => {
 // 检索词没动，因此不重发请求：命中数与全库数照旧，只是本视图此刻把它们全算进来了。
 bodySearchSwitchAll.addEventListener('click', () => {
   bodySearchDebounce.cancel();
+  const previousStatus = cardFilters.status;
   cardFilters = switchToAllResults(cardFilters);
+  if (cardFilters.status !== previousStatus) resetListExpansion();
   cardSearch = { ...cardSearch, text: '' };
   cardSearchInput.value = '';
   syncSearchResetButton();
@@ -7235,6 +7384,7 @@ cardFilterControls.addEventListener('click', (event) => {
 
   const { filterGroup, filterValue, filterClear } = button.dataset;
   if (filterGroup === 'status') {
+    if (filterValue !== cardFilters.status) resetListExpansion();
     cardFilters.status = filterValue;
   } else if (filterGroup === 'types' || filterGroup === 'labels') {
     const current = cardFilters[filterGroup];
@@ -7270,7 +7420,7 @@ function resetWorkspaceSelectionState() {
   updateSearchModeButtons();
   savedListScrollTop = 0;
   savedWindowScrollY = 0;
-  collapsedParents.clear();
+  resetListExpansion();
   previewRequest += 1;
   resetDocsView();
   resetGitView();

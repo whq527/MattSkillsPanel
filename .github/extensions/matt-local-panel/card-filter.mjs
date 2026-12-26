@@ -95,6 +95,58 @@ export function renderedCardIds(view, { isCollapsed = () => false } = {}) {
 }
 
 /**
+ * 未完成视图里，当前实际展开显示出来的已完成子票 id，按渲染顺序。
+ * 分组折叠时整块子票都不显示，所以这些额外子票也不算「实际显示」。
+ */
+export function extraCompletedCardIds(view, { expandedCompleted = new Set(), isCollapsed = () => false } = {}) {
+  const ids = [];
+  for (const group of view?.groups || []) {
+    const key = group.key ?? group.id ?? group.parent?.id;
+    if (key && isCollapsed(key)) continue;
+    for (const section of group.completedSections || []) {
+      if (!expandedCompleted.has(section.parentId)) continue;
+      for (const child of section.children) ids.push(child.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * 筛选后仍有资格出现在列表里的卡片 id（不受折叠或已完成区展开状态影响）。
+ * 预览是否保留用它判定：折叠只隐藏卡片，不算把卡片筛掉。
+ */
+export function filterCandidateIds(view) {
+  const ids = viewVisibleIds(view);
+  const seen = new Set(ids);
+  for (const group of view?.groups || []) {
+    for (const section of group.completedSections || []) {
+      for (const child of section.children) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        ids.push(child.id);
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * 当前列表中是否还有父票在展示子票：
+ * 未折叠分组里的未完成子票，或未折叠分组里已展开的已完成子票。
+ */
+export function anyParentExpanded(view, { isCollapsed = () => false, expandedCompleted = new Set() } = {}) {
+  for (const group of view?.groups || []) {
+    const key = group.key ?? group.id ?? group.parent?.id;
+    if (key && isCollapsed(key)) continue;
+    if ((group.children || []).length > 0) return true;
+    for (const section of group.completedSections || []) {
+      if (expandedCompleted.has(section.parentId) && section.children.length > 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 文本筛选：给定快照、筛选状态与工具栏里的检索文本，返回可见集合与文本筛选相关计数。
  * 只看票号与标题；命中数与 mode 无关（模式只决定输入框此刻用在筛选还是正文搜索）。
  */
@@ -238,6 +290,33 @@ export function deriveCardFilterView(snapshot, filters = {}) {
 
     if (!shownParents.length && !children.length) continue;
 
+    // 未完成模式只在当前已展示的父票旁放宽「完成」这一条状态：
+    // 检索词、Type、Label 继续生效，按父票各自的 childIds 归属，原筛选统计不动。
+    const completedSections = [];
+    if (status === 'unfinished') {
+      const claimedCompletedIds = new Set();
+      for (const { parent } of shownParents) {
+        const completed = [];
+        for (const childId of parent.childIds || []) {
+          if (claimedCompletedIds.has(childId)) continue;
+          const ticket = ticketsById.get(childId);
+          if (!ticket || !isEndedCard(ticket)) continue;
+          if (ticket.parentId && ticket.parentId !== parent.id) continue;
+          if (!matchesFacets(ticket)) continue;
+          claimedCompletedIds.add(childId);
+          completed.push(ticket);
+        }
+        if (!completed.length) continue;
+        const { tiers: completedTiers, children: completedChildren } = partitionChildrenByTier(completed, sort.child);
+        completedSections.push({
+          parentId: parent.id,
+          count: completedChildren.length,
+          children: completedChildren,
+          childTiers: completedTiers,
+        });
+      }
+    }
+
     const primaryParent = orderedParents[0];
     rawGroups.push({
       id: bucket.key,
@@ -251,6 +330,7 @@ export function deriveCardFilterView(snapshot, filters = {}) {
       parents: shownParents,
       children,
       childTiers,
+      completedSections,
       totalChildCount: allChildren.length,
     });
   }

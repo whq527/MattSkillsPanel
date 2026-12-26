@@ -13,7 +13,7 @@ test('the list heading row, search row, and fixed status toolbar precede the onl
 
   assert.match(
     panel,
-    /<div class="list-heading-row">\s*<h2 id="list-heading">本地对象<\/h2>\s*<p id="list-summary"><\/p>\s*<\/div>/,
+    /<div class="list-heading-row">\s*<h2 id="list-heading">本地对象<\/h2>\s*<p id="list-summary"><\/p>/,
     '「本地对象」和当前显示数/总数在同一行',
   );
   const headingRow = panel.indexOf('<div class="list-heading-row">');

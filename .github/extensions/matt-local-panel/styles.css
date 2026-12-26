@@ -1097,6 +1097,26 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 .list-heading-row { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; }
 .panel-heading .list-heading-row p { margin: 0; }
 .list-heading-row #list-summary { margin-left: auto; text-align: right; }
+.children-master-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  align-self: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--surface);
+  cursor: pointer;
+}
+.children-master-toggle:hover:not(:disabled) { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.children-master-toggle:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+.children-master-toggle:disabled { opacity: .45; cursor: default; }
+.children-master-toggle .btn-icon { width: 16px; height: 16px; }
 /* 宽版面只有票据列表滚动；标题、检索与状态工具栏固定在滚动容器之外。 */
 .list-scroll { min-width: 0; }
 .list-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
@@ -1819,6 +1839,45 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   letter-spacing: .02em;
 }
 .child-tier-heading:first-child { margin-top: 0; }
+.completed-children-row { display: flex; padding: 0 12px 9px; }
+.completed-children-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 9px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: .72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.completed-children-toggle:hover:not(:disabled) { color: var(--on-accent); background: var(--accent); }
+.completed-children-toggle:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+.completed-children-toggle .btn-icon { width: 12px; height: 12px; }
+.completed-section-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 6px;
+  border: 0;
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+  background: transparent;
+  font-size: .72rem;
+  font-weight: 750;
+  letter-spacing: .02em;
+  text-align: left;
+}
+.completed-section-toggle:hover:not(:disabled) { color: var(--accent); background: var(--accent-soft); }
+.completed-section-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.completed-section-toggle .btn-icon { width: 12px; height: 12px; flex: none; }
+.completed-child-list { display: grid; gap: 6px; }
 .child-tier-count {
   padding: 0 6px;
   border: 1px solid var(--line);
