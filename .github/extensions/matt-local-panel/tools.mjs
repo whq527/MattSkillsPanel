@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { BLOCKED_BY_FIELD_PATTERN, STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, UPDATED_FIELD_PATTERN, blockedValues, fieldListBlock, formatUpdatedValue, normalized, parentKindForType, parseFieldLine, parseMattMarkdown, parseTicketNumber, parseUpdatedValue, resolveTicketParentKind, unownedReasonFor, valueOfFieldLine, withoutFencedCode } from './markdown.mjs';
@@ -985,8 +985,26 @@ async function patchIssue(root, args, now = () => new Date()) {
       const immediatelyBeforeWrite = readDocument(await readSafeBuffer(root, relativePath));
       const latestDigest = digest(immediatelyBeforeWrite.text);
       if (latestDigest !== actualDigest) return receipt('rejected', '替换前目标已变化，未写入任何内容。', { relativePath, expectedDigest: actualDigest, actualDigest: latestDigest });
-      await atomicWrite(path.join(root, ...relativePath.split('/')), newBuffer);
-    } catch (error) { return receipt('rejected', `文件写入失败或替换前核对失败：${errorMessage(error)}`, { relativePath }); }
+      const targetPath = path.join(root, ...relativePath.split('/'));
+      const temporaryPath = `${targetPath}.tmp-${randomBytes(4).toString('hex')}`;
+      try {
+        await fs.writeFile(temporaryPath, newBuffer, { flag: 'wx' });
+        const latest = readDocument(await readSafeBuffer(root, relativePath));
+        const latestDigest = digest(latest.text);
+        if (latestDigest !== actualDigest) {
+          await fs.rm(temporaryPath, { force: true });
+          return receipt('rejected', '临时文件写好后目标已变化，未替换原文件。', { relativePath, expectedDigest: actualDigest, actualDigest: latestDigest });
+        }
+        await fs.rename(temporaryPath, targetPath);
+      } catch (error) {
+        try { await fs.rm(temporaryPath, { force: true }); } catch {}
+        throw error;
+      }
+    } catch (error) { return receipt('rejected', `文件写入失败或替换前核对失败：${errorMessage(error)}`, {
+      requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
+      operation: 'patch', digestBefore: actualDigest, digestAfter: null, changedCount: 0,
+      execution: 'failed', verification: 'unknown', reason: errorMessage(error), blockedBy: 'atomic_replace',
+    }); }
 
     const rawAfter = await readSafeBuffer(root, relativePath);
     const after = readDocument(rawAfter);
@@ -1012,9 +1030,18 @@ async function patchIssue(root, args, now = () => new Date()) {
       requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
       operation: 'patch', digestBefore: actualDigest, digestAfter: afterDigest, changedCount: changedFields.length,
       execution: 'success', verification: 'pending', digest: afterDigest, updatedAt: reparsed.fieldUpdatedAt,
+      warning: '最后一次指纹检查与原子替换之间仍存在竞争窗口。',
+      fields: {
+        ...(Object.hasOwn(expected, 'type') ? { type: reparsed.ticketType } : {}),
+        ...(Object.hasOwn(expected, 'title') ? { title: reparsed.title } : {}),
+        ...(Object.hasOwn(expected, 'status') ? { status: reparsed.status } : {}),
+        ...(Object.hasOwn(expected, 'assignee') ? { assignee: reparsed.assignee } : {}),
+        ...(Object.hasOwn(expected, 'labels') ? { labels: reparsed.labels } : {}),
+        ...(Object.hasOwn(expected, 'blockedBy') ? { blockedBy: reparsed.blockedBy } : {}),
+        ...(Object.hasOwn(expected, 'comment') ? { comment: { ...expected.comment, timestamp: commentInfo.timestamp } } : {}),
+      },
       ...(statusLabelChanges ? { labelChanges: statusLabelChanges } : {}),
       ...(ownershipAfterType ? { ownership: ownershipAfterType } : {}),
-      warning: '最后一次指纹检查与原子替换之间仍存在竞争窗口。',
     };
     return receipt('saved', 'Markdown 对象已更新并完成读回核对。', data);
   });

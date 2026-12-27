@@ -191,7 +191,7 @@ test('issue_get can omit the full body and issue_patch returns a compact receipt
   assert.equal(result.data.operation, 'patch');
   assert.equal(result.data.execution, 'success');
   assert.equal(result.data.verification, 'pending');
-  assert.equal(Object.hasOwn(result.data, 'fields'), false);
+  assert.equal(Object.hasOwn(result.data, 'fields'), true);
   assert.equal((await readFile(filePath, 'utf8')).includes('Long body stays on disk.'), true);
 });
 
