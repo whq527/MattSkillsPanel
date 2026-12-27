@@ -947,7 +947,13 @@ async function patchIssue(root, args, now = () => new Date()) {
   if (Object.hasOwn(args, 'body') && typeof args.body !== 'string') throw new Error('body 必须是文本。');
   if (Object.hasOwn(args, 'edits') && Object.hasOwn(args, 'body')) throw new Error('edits 与整段 body 替换互斥。');
   if (Object.hasOwn(args, 'edits') && (!Array.isArray(args.edits) || !args.edits.length)) throw new Error('edits 必须是非空数组。');
-  if (Object.hasOwn(args, 'edits')) for (const [editIndex, edit] of args.edits.entries()) if (!edit || typeof edit !== 'object' || Array.isArray(edit) || Object.keys(edit).some((key) => !['oldText', 'newText'].includes(key)) || typeof edit.oldText !== 'string' || edit.oldText === '' || typeof edit.newText !== 'string') throw Object.assign(new Error('每个 edit 必须包含非空 oldText 与文本 newText。'), { editIndex });
+  if (Object.hasOwn(args, 'edits')) {
+    for (const [editIndex, edit] of args.edits.entries()) {
+      if (!edit || typeof edit !== 'object' || Array.isArray(edit) || Object.keys(edit).some((key) => !['oldText', 'newText'].includes(key)) || typeof edit.oldText !== 'string' || edit.oldText === '' || typeof edit.newText !== 'string') {
+        return receipt('rejected', '每个 edit 必须包含非空 oldText 与文本 newText。', { field: 'edits', editIndex, reason: 'invalid_edit', execution: 'not_executed', verification: 'not_required' });
+      }
+    }
+  }
   if ((Object.hasOwn(args, 'body') || Object.hasOwn(args, 'edits')) && args.bodyDigest !== args.expectedDigest) {
     return receipt('rejected', '替换正文必须提供与 expectedDigest 完全相同的 bodyDigest。', { expectedDigest: args.expectedDigest ?? null, bodyDigest: args.bodyDigest ?? null });
   }

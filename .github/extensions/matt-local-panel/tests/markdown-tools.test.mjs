@@ -85,6 +85,7 @@ test('incremental edits reject unsafe requests without changing file bytes', asy
     const args = { feature: 'guard', kind: 'ticket', number: 1, expectedDigest: got.data.digest, bodyDigest: got.data.digest, edits };
     const result = await call(tools, 'patch', args, root);
     assert.equal(result.status, 'rejected', name);
+    if (name === 'empty') assert.equal(result.data.editIndex, 0);
     assert.equal(await readFile(file, 'utf8'), original, name);
   }
 });
