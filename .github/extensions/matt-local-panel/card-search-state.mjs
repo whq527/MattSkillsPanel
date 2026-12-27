@@ -39,6 +39,16 @@ export function beginBodySearch(state = createBodySearchState(), text) {
   };
 }
 
+// 详情改变了搜索缓存。先撤下这张卡的旧命中，其余标记保留到新请求结算。
+// 不可读数由服务端按快照统计，重复读取失败也不会累加。
+export function beginBodySearchAfterRead(state, { object, unavailable, bodyChanged }) {
+  if (!object || object.virtual || (!unavailable && !bodyChanged) || !normalizeQuery(state.viewText)) return null;
+  const hits = { ...state.hits };
+  const removed = hits[object.id] ?? 0;
+  delete hits[object.id];
+  return beginBodySearch({ ...state, hits, totalHits: state.totalHits - removed }, state.viewText);
+}
+
 // result: { hits?, totalHits?, unreadable?, text? }；error 为非空字符串时表示本次检索失败。
 // 只有「当前在途请求」的响应才被接受；先前发起的请求即使晚到也被丢弃。
 export function applyBodySearchResult(state = createBodySearchState(), requestId, result = {}) {

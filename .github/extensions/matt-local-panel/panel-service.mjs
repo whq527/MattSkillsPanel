@@ -1345,14 +1345,19 @@ export async function createPanelService({
               updates.push({ id: ticket.id, blocked: ticket.blocked });
             }
           }
+          // 对照搜索缓存：失败后即使原样恢复，也需要客户端重新检索。
+          const bodyChanged = instance.bodies.get(current.id)?.contentHash !== contentHash;
           instance.bodies.set(current.id, { contentHash, markdown });
           return {
             object: publicObject(current),
             markdown,
             contentHash,
+            bodyChanged,
             ...(updates.length ? { updates } : {}),
           };
         } catch (error) {
+          // 真实文件读取失败后，搜索通过缺失的缓存条目统计不可读对象。
+          instance.bodies.delete(current.id);
           return {
             object: publicObject(current),
             unavailable: true,

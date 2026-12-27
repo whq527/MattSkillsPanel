@@ -4,6 +4,7 @@ import {
   applyBodySearchResult,
   applySnapshotStale,
   beginBodySearch,
+  beginBodySearchAfterRead,
   bodyHitHits,
   bodySearchBusy,
   createBodySearchState,
@@ -98,6 +99,54 @@ test('an in-flight search keeps the previous hits visible instead of blanking th
   const settled = applyBodySearchResult(next.state, next.requestId, { hits: { b: 4 }, totalHits: 4, unreadable: 0, text: '新词' });
   assert.equal(settled.searching, false);
   assert.deepEqual(bodyHitHits(settled, { mode: 'search' }), { b: 4 });
+});
+
+test('a failed detail read removes only that mark and supersedes searches already in flight', () => {
+  const view = { mode: 'search', visibleIds: ['a', 'b'] };
+  const original = { hits: { a: 2, b: 1, c: 3 }, totalHits: 6, unreadable: 0 };
+  const first = beginBodySearch(createBodySearchState(), '独有词 旁证词');
+  const shown = applyBodySearchResult(first.state, first.requestId, original);
+  const inFlight = beginBodySearch(shown, shown.text);
+  const failedRead = { object: { id: 'a' }, unavailable: true };
+  const retry = beginBodySearchAfterRead(inFlight.state, failedRead);
+  assert.equal(retry.state.text, '独有词 旁证词');
+  assert.equal(bodySearchBusy(retry.state, view), true);
+  assert.deepEqual(bodyHitHits(retry.state, view), { b: 1, c: 3 });
+  const late = applyBodySearchResult(retry.state, inFlight.requestId, original);
+  assert.deepEqual(bodyHitHits(late, view), { b: 1, c: 3 });
+  const offline = applyBodySearchResult(late, retry.requestId, { error: '离线' });
+  assert.deepEqual(bodyHitHits(offline, view), { b: 1, c: 3 });
+  assert.equal(bodySearchSummary(offline, view).libraryHits, 4);
+  const current = applyBodySearchResult(late, retry.requestId, {
+    hits: { b: 1, c: 3 }, totalHits: 4, unreadable: 1,
+  });
+  assert.deepEqual(bodySearchSummary(current, view), {
+    viewHits: 1, libraryHits: 4, unreadable: 1, none: false, canSwitchToAll: true,
+  });
+  assert.deepEqual(applyBodySearchResult(current, inFlight.requestId, original), current);
+  const repeated = beginBodySearchAfterRead(current, failedRead);
+  const error = applyBodySearchResult(repeated.state, repeated.requestId, { error: '离线' });
+  assert.deepEqual(bodyHitHits(error, view), { b: 1, c: 3 });
+  assert.equal(error.unreadable, 1);
+  const restored = beginBodySearchAfterRead(error, { object: { id: 'a' }, bodyChanged: true });
+  const done = applyBodySearchResult(restored.state, restored.requestId, original);
+  assert.deepEqual(bodyHitHits(done, view), original.hits);
+  assert.equal(bodySearchSummary(done, view).unreadable, 0);
+});
+
+test('detail changes use pending input, skip virtual or unchanged reads and respect cleared searches', () => {
+  const state = beginBodySearch(createBodySearchState(), '旧词').state;
+  const changed = { object: { id: 'a' }, bodyChanged: true };
+  const pending = { ...state, requestId: 0, viewText: '新词' };
+  const lateInput = applyBodySearchResult(pending, state.requestId, { text: '旧词', hits: { a: 1 } });
+  assert.equal(beginBodySearchAfterRead(lateInput, changed).state.text, '新词');
+  assert.equal(beginBodySearchAfterRead(state, { object: { id: 'a' }, bodyChanged: false }), null);
+  assert.equal(beginBodySearchAfterRead(state, { object: { virtual: true }, unavailable: true }), null);
+  const reset = applySnapshotStale(state);
+  assert.equal(beginBodySearchAfterRead(reset, changed), null);
+  const next = beginBodySearch(reset, '另一个工作区');
+  const late = applyBodySearchResult(next.state, state.requestId, { hits: { a: 9 }, totalHits: 9 });
+  assert.deepEqual(late, next.state);
 });
 
 test('a failed search reports an error and keeps the previous result', () => {

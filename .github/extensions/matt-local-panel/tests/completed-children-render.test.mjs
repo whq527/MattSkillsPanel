@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { deriveCardFilterView } from '../card-filter.mjs';
-import { bodyHitHits } from '../card-search-state.mjs';
+import { deriveCardFilterView, extraCompletedCardIds, viewVisibleIds } from '../card-filter.mjs';
+import { bodyHitHits, bodySearchBusy, bodySearchSummary } from '../card-search-state.mjs';
 
 class FakeElement {
   constructor(tagName) {
@@ -18,8 +18,17 @@ class FakeElement {
   }
 
   appendChild(child) {
+    child.parentElement = this;
     this.children.push(child);
     return child;
+  }
+
+  get childNodes() {
+    return this.children;
+  }
+
+  replaceChildren(...children) {
+    this.children = children;
   }
 
   setAttribute(name, value) {
@@ -59,6 +68,102 @@ function collect(node, predicate, found = []) {
 }
 
 const textOf = (node) => [node.textContent, ...node.children.map(textOf)].filter(Boolean).join(' ').trim();
+
+function searchList() {
+  const ticket = (id, parentId, status, labels = ['bug']) =>
+    ({ id, kind: 'ticket', ticketType: 'task', parentId, status, labels });
+  const snapshot = {
+    parents: [
+      { id: 'spec', kind: 'spec', featureName: 'deploy', status: 'open', childIds: ['a', 'b', 'done', 'other'] },
+      { id: 'map', kind: 'map', featureName: 'deploy', status: 'open', childIds: ['resolved'] },
+    ],
+    tickets: [
+      ticket('a', 'spec', 'open'), ticket('b', 'spec', 'open'), ticket('done', 'spec', 'done'),
+      ticket('other', 'spec', 'closed', ['enhancement']), ticket('resolved', 'map', 'resolved'),
+    ],
+    errors: [],
+  };
+  const stub = () => new FakeElement('span');
+  const noop = () => {};
+  const panel = {
+    snapshot, cardFilters: { status: 'unfinished', labels: ['bug'] }, cardSort: undefined,
+    cardSearch: { mode: 'search' }, snapshotStale: { hidden: true }, selectedId: null,
+    bodySearch: { viewText: '部署', hits: { a: 1, b: 3, done: 2, resolved: 1, other: 5 }, totalHits: 12 },
+    expandedCompletedParents: new Set(), collapsedParents: new Set(),
+    objectList: new FakeElement('div'), listSummary: {}, bodySearchCounts: {}, bodySearchResult: {}, bodySearchSwitchAll: {},
+    deriveCardFilterView, extraCompletedCardIds, viewVisibleIds, bodyHitHits, bodySearchBusy, bodySearchSummary,
+    appendObjectGroups, makeTypeChip: stub, createCardTools: stub, createCardAction: stub,
+    window: { scrollTo: noop }, listScrollTop: noop, setListScrollTop: noop, pendingListScrollAnchor: undefined,
+    cardFilterSections: {}, renderCardFilterControls: noop, syncPreviewVisibility: noop, syncChildrenMasterToggle: noop,
+    syncSearchResetButton: noop, updateBodySearchStatus: noop, refreshTickRails: noop, refreshBackToParent: noop,
+  };
+  const renderList = new Function(...Object.keys(panel), [
+    slice('makeElement', 'promptTemplateIsDirty'),
+    slice('addChip', 'createCardTools'),
+    slice('listView', 'dropExcludedPreview'),
+    slice('renderBodySearchResult', 'updateBodySearchStatus'),
+    slice('renderList()', 'renderSnapshot'),
+    'return renderList;',
+  ].join('\n'))(...Object.values(panel));
+  return { ...panel, renderList };
+}
+
+test('body search counts only matching completed children enabled per parent, even under a collapsed group', () => {
+  const panel = searchList();
+  const check = (hits, extra) => {
+    panel.renderList();
+    assert.equal(panel.bodySearchCounts.textContent, `本视图命中 ${hits} · 全库命中 12`);
+    assert.equal(panel.listSummary.textContent, '显示 4 / 共 7 张卡片' + (extra ? ` · 额外展开 ${extra} 张已完成` : ''));
+  };
+  check(4, 0);
+  panel.expandedCompletedParents.add('spec');
+  check(6, 1);
+  panel.collapsedParents.add('feature:deploy');
+  check(6, 0);
+  panel.collapsedParents.clear();
+  check(6, 1);
+  panel.expandedCompletedParents.add('map');
+  check(7, 2);
+  panel.expandedCompletedParents.delete('spec');
+  check(5, 1);
+  panel.expandedCompletedParents.delete('map');
+  check(4, 0);
+});
+
+test('group collapse hides child marks without removing them, and changing or clearing the query replaces marks', () => {
+  const panel = searchList();
+  const check = (counts, expected, visibleCount) => {
+    panel.renderList();
+    assert.equal(panel.bodySearchResult.hidden, !counts);
+    assert.equal(panel.bodySearchCounts.textContent, counts);
+    const marked = [];
+    for (const card of collect(panel.objectList, (node) => node.dataset.objectId)) {
+      const id = card.dataset.objectId;
+      const chips = collect(card, (node) => node.className === 'hit-chip');
+      const bars = collect(card.parentElement, (node) => node.className === 'entry-hit-bar');
+      assert.deepEqual(chips.map((chip) => chip.textContent), expected[id] ? [`${expected[id]} 处命中`] : [], id);
+      assert.equal(bars.length, chips.length, id);
+      if (chips.length) marked.push(id);
+    }
+    assert.deepEqual(marked.sort(), Object.keys(expected).sort());
+    const chips = collect(panel.objectList, (node) => node.className === 'hit-chip');
+    assert.equal(chips.length, marked.length);
+    assert.equal(chips.filter((chip) => {
+      for (let node = chip; node; node = node.parentElement) if (node.hidden) return false;
+      return true;
+    }).length, visibleCount);
+  };
+  check('本视图命中 4 · 全库命中 12', { a: 1, b: 3 }, 2);
+  panel.collapsedParents.add('feature:deploy');
+  check('本视图命中 4 · 全库命中 12', { a: 1, b: 3 }, 0);
+  panel.collapsedParents.clear();
+  panel.expandedCompletedParents.add('spec');
+  check('本视图命中 6 · 全库命中 12', { a: 1, b: 3, done: 2 }, 3);
+  Object.assign(panel.bodySearch, { viewText: '规划', hits: { spec: 2 }, totalHits: 2 });
+  check('本视图命中 2 · 全库命中 2', { spec: 2 }, 1);
+  Object.assign(panel.bodySearch, { viewText: '', hits: {}, totalHits: 0 });
+  check('', {}, 0);
+});
 
 function groupFixture({ withCompleted = true } = {}) {
   const task2 = { id: 'task-2' };

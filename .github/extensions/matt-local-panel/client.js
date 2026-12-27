@@ -5,7 +5,7 @@ import {
   anyParentExpanded, deriveCardFilterView, extraCompletedCardIds, filterCandidateIds, renderedCardIds, viewVisibleIds,
 } from './card-filter.mjs';
 import {
-  applyBodySearchResult, applySnapshotStale, beginBodySearch, bodyHitHits, bodySearchBusy,
+  applyBodySearchResult, applySnapshotStale, beginBodySearch, beginBodySearchAfterRead, bodyHitHits, bodySearchBusy,
   bodySearchSummary, createBodySearchState, searchControlsUsable, switchToAllResults,
 } from './card-search-state.mjs';
 import { BODY_SEARCH_DEBOUNCE_MS, createDebounce } from './card-search-debounce.mjs';
@@ -2449,7 +2449,11 @@ function getCardSearchForm() {
 
 // 输入框与「切到搜索模式补一次请求」共用同一入口：一处决定何时发请求、何时丢弃旧结果。
 function startBodySearch() {
-  const started = beginBodySearch(bodySearch, cardSearch.text);
+  dispatchBodySearch(beginBodySearch(bodySearch, cardSearch.text));
+}
+
+function dispatchBodySearch(started) {
+  bodySearchDebounce.cancel();
   bodySearch = started.state;
   if (started.requestId) {
     void fetchBodySearch(started.requestId, started.state.text);
@@ -2484,7 +2488,10 @@ function renderBodySearchResult(view) {
     ? bodySearchSummary(bodySearch, {
       mode: cardSearch.mode,
       stale: snapshotStale.hidden === false,
-      visibleIds: viewVisibleIds(view),
+      // 父票开关决定已完成子票是否计入，分组折叠只隐藏卡片。
+      visibleIds: viewVisibleIds(view).concat(extraCompletedCardIds(view, {
+        expandedCompleted: expandedCompletedParents,
+      })),
       status: cardFilters.status,
     })
     : null;
@@ -2534,7 +2541,8 @@ function syncSearchControls() {
   getCardSearchForm()?.setAttribute('aria-disabled', String(!usable));
 }
 
-function clearBodySearchForStaleSnapshot() {
+// 清空结果时保留请求序号，避免换工作区或切回搜索后复用旧请求的编号。
+function clearBodySearch() {
   bodySearchDebounce.cancel();
   bodySearch = applySnapshotStale(bodySearch);
   setBodySearchStatus('');
@@ -2549,9 +2557,7 @@ function updateSearchModeButtons() {
 function resetCardSearch() {
   const changed = cardSearch.text !== '' || cardSearch.mode !== 'filter';
   // 正文检索与检索框同寿命：清空检索词也清掉命中、在途请求与待发的防抖计时。
-  bodySearchDebounce.cancel();
-  bodySearch = createBodySearchState();
-  setBodySearchStatus('');
+  clearBodySearch();
   if (!changed) return false;
   cardSearch = { text: '', mode: 'filter' };
   cardSearchInput.value = '';
@@ -3188,7 +3194,7 @@ function markSnapshotStale(message) {
   snapshotStale.hidden = false;
   snapshotStale.textContent = message;
   // 快照不可信就不再假装检索有效：停用控件、清掉已显示的命中，并作废在途请求。
-  clearBodySearchForStaleSnapshot();
+  clearBodySearch();
   selectedPreviewMarkdown = null;
   syncSearchControls();
   for (const button of objectList.querySelectorAll('[data-object-id]')) button.disabled = true;
@@ -3308,8 +3314,17 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
   }
   preview.replaceChildren(makeElement('p', 'empty-note', '正在只读读取文件…'));
   try {
+    const sourceSnapshot = snapshot;
     const result = await host.transport.readObject(id);
-    if (requestId !== previewRequest || selectedId !== id) return false;
+    // 同一快照内，即使预览已切到另一张卡，读盘仍可能改变共享的搜索缓存。
+    const retry = snapshot === sourceSnapshot && snapshotStale.hidden && cardSearch.mode === 'search'
+      ? beginBodySearchAfterRead(bodySearch, result)
+      : null;
+    if (retry) dispatchBodySearch(retry);
+    if (requestId !== previewRequest || selectedId !== id) {
+      if (retry) renderList();
+      return false;
+    }
     if (result.object) {
       selectedPreviewRecord = result.object;
       const applyUpdate = (targetId, patch) => {
@@ -6634,7 +6649,7 @@ async function refreshWorkspace() {
   setNotice('正在重新扫描当前选中目录；这不是后台实时监控。');
 
   // 刷新期间快照不可信：检索控件先停手，命中标记先清掉；失败时由 markSnapshotStale 再次兜底。
-  clearBodySearchForStaleSnapshot();
+  clearBodySearch();
   selectedPreviewMarkdown = null;
   syncSearchControls();
 
@@ -6657,6 +6672,7 @@ async function refreshWorkspace() {
         const change = selectedId
           ? classifyRefreshChange(previousContentHash, refreshedObject?.contentHash, !!refreshedObject)
           : null;
+        if (result.root && cardSearch.mode === 'search' && cardSearch.text.trim()) startBodySearch();
         renderSnapshot(result);
         if (!result.root) {
           setNotice(result.workspaceMessage || '当前会话项目尚未初始化 .scratch；可初始化后再次刷新。', false, 'warning');
@@ -7346,11 +7362,10 @@ cardSearchInput.addEventListener('input', () => {
   syncSearchResetButton();
   if (cardSearch.mode === 'search') {
     if (cardSearch.text.trim() === '') {
-      bodySearchDebounce.cancel();
       startBodySearch();
     } else {
-      // 在途期间保留上一次结果，并立刻挂上「正在搜索」，不让列表先变空再填满。
-      bodySearch = { ...bodySearch, viewText: cardSearch.text, searching: true, error: '' };
+      // 保留已结算的标记，但旧响应不能在防抖期间覆盖详情重查要用的新词。
+      bodySearch = { ...bodySearch, requestId: 0, viewText: cardSearch.text, searching: true, error: '' };
       bodySearchDebounce.schedule();
     }
   }
@@ -7358,20 +7373,17 @@ cardSearchInput.addEventListener('input', () => {
 });
 
 async function fetchBodySearch(requestId, text) {
+  let result;
   try {
-    const result = await host.transport.search(text);
-    // 本次结算就是预览高亮的来源：只有「当前在途请求」的响应会被接受，晚到的旧词不会改写高亮。
-    bodySearch = applyBodySearchResult(bodySearch, requestId, { ...result, text });
-    // 成功与失败都重画预览：失败只是「没有新命中」，既有高亮该按当前状态收回。
-    renderList();
-    renderPreviewSearchHighlight();
+    result = await host.transport.search(text);
   } catch (error) {
-    // 失败不冒充「没有命中」：保留上一次结算的结果，并把错误显示在检索行里。
-    const message = error instanceof Error ? error.message : String(error);
-    bodySearch = applyBodySearchResult(bodySearch, requestId, { error: message, text });
-    renderList();
-    renderPreviewSearchHighlight();
+    result = { error: error instanceof Error ? error.message : String(error) };
   }
+  const next = applyBodySearchResult(bodySearch, requestId, { ...result, text });
+  if (next === bodySearch) return;
+  bodySearch = next;
+  renderList();
+  renderPreviewSearchHighlight();
 }
 
 cardSearchClear.addEventListener('click', () => {
@@ -7405,12 +7417,8 @@ cardSearchModes.addEventListener('click', (event) => {
   cardSearch.mode = nextMode;
   updateSearchModeButtons();
   // 模式切换立即生效：取消待发的防抖计时，按当前文本立刻补一次请求或清掉旧命中。
-  bodySearchDebounce.cancel();
   if (nextMode === 'search') startBodySearch();
-  else {
-    bodySearch = createBodySearchState();
-    setBodySearchStatus('');
-  }
+  else clearBodySearch();
   renderList();
 });
 
@@ -7475,9 +7483,7 @@ function resetWorkspaceSelectionState() {
   cardFilterSections = { extra: false, sort: false };
   cardFilterExtraMenu = null;
   cardSearch = { text: '', mode: 'filter' };
-  bodySearchDebounce.cancel();
-  bodySearch = createBodySearchState();
-  setBodySearchStatus('');
+  clearBodySearch();
   cardSearchInput.value = '';
   updateSearchModeButtons();
   savedListScrollTop = 0;

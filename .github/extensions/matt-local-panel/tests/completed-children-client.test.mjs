@@ -41,7 +41,7 @@ test('client derives completed candidates and counts only what is actually displ
     /\(extraCompletedCount > 0 \? ` · 额外展开 \$\{extraCompletedCount\} 张已完成` : ''\)/,
     '额外展开数只在大于零时出现在原统计之后',
   );
-  assert.match(renderListBody, /appendObjectGroups\(\s*objectList,\s*view\.groups,\s*createMarkedCard,\s*\(key\) => collapsedParents\.has\(key\),\s*\(parentId\) => expandedCompletedParents\.has\(parentId\),?\s*\);/);
+  assert.match(renderListBody, /appendObjectGroups\(\s*objectList,\s*view\.groups,\s*createMarkedCard,\s*\(key\) => collapsedParents\.has\(key\),\s*\(parentId\) => expandedCompletedParents\.has\(parentId\),\s*settledHits,?\s*\);/);
   assert.match(renderListBody, /syncChildrenMasterToggle\(view\)/);
 });
 
