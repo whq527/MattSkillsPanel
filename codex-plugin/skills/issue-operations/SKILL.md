@@ -14,7 +14,7 @@ Pass the user's confirmed absolute workspace `root` every time. Ask if the root 
 - `issue_list` with `{"root":"C:/work/project","feature":"example"}`.
 - `issue_get_many` with `{"root":"C:/work/project","items":[{"feature":"example","kind":"ticket","number":1}]}`.
 - `issue_create` with `{"root":"C:/work/project","feature":"example","kind":"ticket","ticketType":"task","title":"Example","body":"Acceptance criteria"}`.
-- `issue_get` with `{"root":"C:/work/project","feature":"example","kind":"ticket","number":1,"includeMarkdown":false}` returns identity, fields and digest without the Markdown body. Omit `includeMarkdown` (or use `true`) when the full text is needed.
+- `issue_get` with `{"root":"C:/work/project","feature":"example","kind":"ticket","number":1,"includeBody":false}` returns one `markdown` value and omits the duplicate `body` field. Omit `includeBody` (or use `true`) when both are useful.
 - `issue_patch` with `{"root":"C:/work/project","feature":"example","kind":"ticket","number":1,"expectedDigest":"<latest digest>","bodyDigest":"<latest digest>","body":"New acceptance criteria"}`.
 
 For a read-only inventory, allow only `issue_list`, `issue_get_many` and `issue_get`. Check the host's tool schemas. With `compact: true`, follow `nextCursor` using `cursor` and check `scanComplete` and `errors` even on the last page. Batch only the identities. Follow `nextIndex` for remaining items and each item's `nextCursor` for more Markdown. Discard fragments on a digest change. Relist and read only changed, new or missing items. If batch reading is unavailable, use `issue_get` per item. If compact listing is unavailable, use the legacy list and disclose gaps in scan and change verification.

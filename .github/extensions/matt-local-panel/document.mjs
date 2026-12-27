@@ -181,10 +181,11 @@ export function splitHeaderAndBody(text) {
   return { headerText, bodyText: lines.slice(index).join('') };
 }
 
-export async function atomicWrite(filePath, buffer) {
+export async function atomicWrite(filePath, buffer, { beforeRename } = {}) {
   const temporaryPath = `${filePath}.tmp-${randomBytes(4).toString('hex')}`;
   try {
     await fs.writeFile(temporaryPath, buffer, { flag: 'wx' });
+    if (beforeRename) await beforeRename({ filePath, temporaryPath });
     await fs.rename(temporaryPath, filePath);
   } catch (error) {
     try { await fs.rm(temporaryPath, { force: true }); } catch {}

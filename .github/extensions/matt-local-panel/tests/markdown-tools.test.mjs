@@ -174,11 +174,11 @@ test('issue_create stamps Updated on every object kind and issue_patch refreshes
   assert.match(mapText, /^Updated: 2026-11-30 09:02:03$/m);
 });
 
-test('issue_get can omit the full body and issue_patch returns a compact receipt with identity and verification state', async (t) => {
+test('issue_get can omit duplicate body and issue_patch returns a compact receipt with identity and verification state', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
   const filePath = await put(root, 'compact-receipt', 'spec.md', '# Compact receipt\n\nStatus: open\n\nLong body stays on disk.\n');
-  const read = await call(tools, 'get', { feature: 'compact-receipt', kind: 'spec', includeMarkdown: false }, root);
+  const read = await call(tools, 'get', { feature: 'compact-receipt', kind: 'spec', includeBody: false }, root);
   assert.equal(read.status, 'saved');
   assert.equal(Object.hasOwn(read.data, 'markdown'), true);
   assert.equal(Object.hasOwn(read.data, 'body'), false);
@@ -193,6 +193,42 @@ test('issue_get can omit the full body and issue_patch returns a compact receipt
   assert.equal(result.data.verification, 'pending');
   assert.equal(Object.hasOwn(result.data, 'fields'), true);
   assert.equal((await readFile(filePath, 'utf8')).includes('Long body stays on disk.'), true);
+});
+
+test('public issue tools return compact create and conflict receipts and expose a transport-size comparison', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const create = await call(tools, 'create', { feature: 'receipt-create', kind: 'spec', title: 'Receipt create', body: 'A'.repeat(2048) }, root);
+  assert.equal(create.status, 'saved');
+  assert.equal(create.data.execution, 'success');
+  assert.equal(create.data.verification, 'pending');
+  assert.equal(create.data.kind, 'spec');
+  assert.equal(create.data.relativePath, '.scratch/receipt-create/spec.md');
+  assert.equal(create.data.number, null);
+  assert.equal(create.data.digest, hash(await readFile(path.join(root, ...create.data.relativePath.split('/')), 'utf8')));
+
+  const full = await call(tools, 'get', { feature: 'receipt-create', kind: 'spec' }, root);
+  const compact = await call(tools, 'get', { feature: 'receipt-create', kind: 'spec', includeBody: false }, root);
+  const statusPatch = await call(tools, 'patch', { feature: 'receipt-create', kind: 'spec', expectedDigest: compact.data.digest, status: 'closed', requestId: 'write-status' }, root);
+  const conflict = await call(tools, 'patch', { feature: 'receipt-create', kind: 'spec', expectedDigest: compact.data.digest, status: 'open', requestId: 'stale' }, root);
+  assert.equal(conflict.status, 'rejected');
+  assert.equal(conflict.data.execution, 'conflict');
+  assert.equal(conflict.data.verification, 'not_required');
+  assert.equal(statusPatch.status, 'saved');
+  assert.equal(statusPatch.data.verification, 'pending');
+
+  const fieldOnlyWrite = await call(tools, 'patch', { feature: 'receipt-create', kind: 'spec', expectedDigest: statusPatch.data.digestAfter, body: 'B'.repeat(2048), bodyDigest: statusPatch.data.digestAfter, requestId: 'write-body' }, root);
+  assert.equal(fieldOnlyWrite.status, 'saved');
+  const bodyWriteReceiptChars = JSON.stringify(fieldOnlyWrite).length;
+  const fieldWriteReceiptChars = JSON.stringify(statusPatch).length;
+  const fullReadChars = JSON.stringify(full).length;
+  const compactReadChars = JSON.stringify(compact).length;
+  assert.ok(bodyWriteReceiptChars < fullReadChars, `write receipt ${bodyWriteReceiptChars} should be smaller than full read ${fullReadChars}`);
+  assert.ok(compactReadChars < fullReadChars, `compact read ${compactReadChars} should be smaller than full read ${fullReadChars}`);
+  assert.ok(fieldWriteReceiptChars > 0 && fieldOnlyWrite.data.changedCount === 1);
+  const statusRead = await call(tools, 'get', { feature: 'receipt-create', kind: 'spec', includeBody: false }, root);
+  const bodyRead = await call(tools, 'get', { feature: 'receipt-create', kind: 'spec' }, root);
+  t.diagnostic(`public issue_* calls: 8; status flow bytes: ${Buffer.byteLength(JSON.stringify({ expectedDigest: compact.data.digest, status: 'closed' })) + Buffer.byteLength(JSON.stringify(statusPatch)) + Buffer.byteLength(JSON.stringify(statusRead))}; body flow bytes: ${Buffer.byteLength(JSON.stringify({ expectedDigest: statusPatch.data.digestAfter, bodyDigest: statusPatch.data.digestAfter, body: 'B'.repeat(2048) })) + bodyWriteReceiptChars + Buffer.byteLength(JSON.stringify(bodyRead))}`);
 });
 
 test('issue_create reuse stamps a missing Updated row and refreshes an expired one across spec, map, and ticket', async (t) => {
@@ -719,7 +755,8 @@ test('body replacement requires matching digests and preserves other fields', as
   const after = (await readFile(filePath)).toString('utf8');
   // 正文替换会新增一行 Updated 时间；除它以外，其余部分必须与替换前一致。
   assert.equal(after.replace(/\r?\nUpdated: [^\r\n]*/, ''), `${before.slice(0, before.indexOf('Old body.'))}New body.`);
-  assert.equal(saved.data.fields.body, 'New body.');
+  const independentlyRead = await call(tools, 'get', { feature: 'body', kind: 'spec' }, root);
+  assert.equal(independentlyRead.data.body, 'New body.');
   assert.equal(saved.data.digest, hash(after));
 });
 
@@ -1256,7 +1293,7 @@ test('spec patch inserts labels and assignee after Status without changing the b
   assert.ok(after.indexOf('Assignees: Ada') > after.indexOf('Status: open'));
   assert.ok(after.indexOf('Label: bug') < after.indexOf('Body remains'));
   assert.ok(after.indexOf('Assignees: Ada') < after.indexOf('Body remains'));
-  assert.equal(result.data.fields.body, undefined);
+  assert.equal(Object.hasOwn(result.data.fields, 'body'), false);
   assert.equal(after.slice(after.indexOf('Body remains')), original.slice(original.indexOf('Body remains')));
 });
 

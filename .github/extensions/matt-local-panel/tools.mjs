@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { BLOCKED_BY_FIELD_PATTERN, STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, UPDATED_FIELD_PATTERN, blockedValues, fieldListBlock, formatUpdatedValue, normalized, parentKindForType, parseFieldLine, parseMattMarkdown, parseTicketNumber, parseUpdatedValue, resolveTicketParentKind, unownedReasonFor, valueOfFieldLine, withoutFencedCode } from './markdown.mjs';
@@ -19,7 +19,11 @@ const BLOCKED_BY_SCHEMA = {
 // ponytail: dependency mutations serialize per workspace; use graph-component locks if contention matters.
 const directoryLocks = new Map();
 
-function receipt(status, message, data = {}) { return { status, message, data }; }
+function receipt(status, message, data = {}) {
+  const execution = data.execution ?? (status === 'saved' ? 'success' : status === 'rejected' ? 'conflict' : status === 'partial' ? 'failed' : 'not_executed');
+  const verification = data.verification ?? (status === 'saved' ? 'pending' : status === 'rejected' ? 'not_required' : status === 'partial' ? 'pending' : 'not_required');
+  return { status, message, data: { execution, verification, ...data } };
+}
 function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
 function digest(markdown) { return createHash('sha256').update(markdown, 'utf8').digest('hex'); }
 function withDirectoryLock(directory, operation) {
@@ -518,7 +522,7 @@ async function titleIsPresent(markdown) {
 }
 
 async function createIssue(root, args, now = () => new Date()) {
-  assertKeys(args, ['feature', 'kind', 'ticketType', 'title', 'slug', 'status', 'labels', 'assignee', 'blockedBy', 'body']);
+  assertKeys(args, ['feature', 'kind', 'ticketType', 'title', 'slug', 'status', 'labels', 'assignee', 'blockedBy', 'body', 'requestId']);
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
   const title = requiredText(args.title, 'title');
@@ -551,20 +555,38 @@ async function createIssue(root, args, now = () => new Date()) {
       targetExisted = info.isDirectory() && !info.isSymbolicLink();
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     const realDirectory = await ensureDirectoryWithin(root, targetDirectory);
-    const writeTargetFile = async (absolutePath, relativePath, markdown, bom = false) => {
+    const writeTargetFile = async (absolutePath, relativePath, markdown, bom = false, expectedDigest = null) => {
       try {
-        await atomicWrite(absolutePath, writeDocument({ text: markdown, bom }));
-        return null;
+        await atomicWrite(absolutePath, writeDocument({ text: markdown, bom }), {
+          beforeRename: async () => {
+            if (!expectedDigest) {
+              try { await readSafeBuffer(root, relativePath); throw Object.assign(new Error('目标文件在创建前已出现。'), { code: 'MATT_DIGEST_CONFLICT' }); }
+              catch (error) { if (error.code !== 'ENOENT') throw error; }
+              return;
+            }
+            const latest = readDocument(await readSafeBuffer(root, relativePath));
+            const latestDigest = digest(latest.text);
+            if (latestDigest !== expectedDigest) throw Object.assign(new Error('临时文件写好后目标已变化，未替换原文件。'), { code: 'MATT_DIGEST_CONFLICT', actualDigest: latestDigest });
+          },
+        });
+      return null;
       } catch (error) {
-        const data = { directory: { status: targetExisted ? 'unchanged' : 'created', path: realDirectory }, file: { status: 'failed', path: relativePath } };
+        const conflict = error.code === 'MATT_DIGEST_CONFLICT';
+        const data = {
+          directory: { status: targetExisted ? 'unchanged' : 'created', path: realDirectory },
+          file: { status: 'failed', path: relativePath }, execution: conflict ? 'conflict' : 'failed',
+          verification: conflict ? 'not_required' : 'pending', reason: errorMessage(error),
+          blockedBy: conflict ? 'digest_changed' : 'atomic_replace',
+        };
         return receipt(targetExisted ? 'rejected' : 'partial', targetExisted ? `文件写入失败：${errorMessage(error)}` : `目录已创建但文件写入失败：${errorMessage(error)}`, data);
       }
     };
     const reuseExisting = async ({ relativePath, absolutePath, existing, message, number = null, entries = [] }) => {
+      const existingDigest = digest(existing.text);
       const lines = existing.text.split(/(?<=\n)/);
       replaceHeaderField(lines, UPDATED_FIELD_PATTERN, updated, existing.eol);
       const markdown = lines.join('');
-      const writeFailure = await writeTargetFile(absolutePath, relativePath, markdown, existing.bom);
+      const writeFailure = await writeTargetFile(absolutePath, relativePath, markdown, existing.bom, existingDigest);
       if (writeFailure) return writeFailure;
       const written = readDocument(await readSafeBuffer(root, relativePath));
       const actualDigest = digest(written.text);
@@ -578,7 +600,9 @@ async function createIssue(root, args, now = () => new Date()) {
         });
       }
       return receipt('saved', message, {
-        number: number === null ? null : Number(number), relativePath, reused: true, digest: actualDigest, updatedAt: reparsed.fieldUpdatedAt,
+        requestId: args.requestId ?? null, feature, kind, number: number === null ? null : Number(number), relativePath, operation: 'create',
+        digestBefore: existingDigest, digestAfter: actualDigest, changedCount: 1, execution: 'success', verification: 'pending',
+        reused: true, digest: actualDigest, updatedAt: reparsed.fieldUpdatedAt,
         ...(reparsed.findings.length ? { findings: reparsed.findings } : {}),
       });
     };
@@ -610,7 +634,9 @@ async function createIssue(root, args, now = () => new Date()) {
       if (written.text !== markdown || written.bom) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, expectedDigest: digest(markdown), actualDigest: digest(written.text) });
       const reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: written.text });
       return receipt('saved', `${kind === 'spec' ? '规格' : '探索地图'}已创建。`, {
-        number: null, relativePath, reused: false, digest: digest(written.text),
+        requestId: args.requestId ?? null, feature, kind, number: null, relativePath, operation: 'create', digestBefore: null,
+        digestAfter: digest(written.text), changedCount: 1, execution: 'success', verification: 'pending',
+        reused: false, digest: digest(written.text),
         ...(reparsed.findings.length ? { findings: reparsed.findings } : {}),
       });
     }
@@ -657,14 +683,16 @@ async function createIssue(root, args, now = () => new Date()) {
       parentKindHint: parentKindForType(ticketType),
     });
     return receipt('saved', '票据已创建。', {
-      number: allocated, relativePath, reused: false, digest: digest(written.text),
+      requestId: args.requestId ?? null, feature, kind, number: allocated, relativePath, operation: 'create', digestBefore: null,
+      digestAfter: digest(written.text), changedCount: 1, execution: 'success', verification: 'pending',
+      reused: false, digest: digest(written.text),
       ...(reparsed.findings.length ? { findings: reparsed.findings } : {}),
     });
   });
 }
 async function getIssue(root, args) {
-  assertKeys(args, ['feature', 'kind', 'number', 'includeMarkdown']);
-  if (args.includeMarkdown !== undefined && typeof args.includeMarkdown !== 'boolean') throw new Error('includeMarkdown 必须是布尔值。');
+  assertKeys(args, ['feature', 'kind', 'number', 'includeBody']);
+  if (args.includeBody !== undefined && typeof args.includeBody !== 'boolean') throw new Error('includeBody 必须是布尔值。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
   if (kind === 'ticket' && (!Number.isSafeInteger(args.number) || args.number < 1)) throw new Error('读取票据时必须提供正整数 number。');
@@ -687,7 +715,7 @@ async function getIssue(root, args) {
     status: parsed.status, statusSource: parsed.statusSource, assignee: parsed.assignee, labels: parsed.labels, blockedBy: parsed.blockedBy,
     recognition: parsed.recognition, ownershipConfirmed: parsed.ownershipConfirmed, findings: parsed.findings,
     updatedAt: parsed.fieldUpdatedAt,
-    markdown: doc.text, ...(args.includeMarkdown === false ? {} : { body: splitHeaderAndBody(doc.text).bodyText }), digest: digest(doc.text),
+    markdown: doc.text, ...(args.includeBody === false ? {} : { body: splitHeaderAndBody(doc.text).bodyText }), digest: digest(doc.text),
   });
 }
 
@@ -982,28 +1010,16 @@ async function patchIssue(root, args, now = () => new Date()) {
     }
     const newBuffer = writeDocument({ text: updated, bom: before.bom });
     try {
-      const immediatelyBeforeWrite = readDocument(await readSafeBuffer(root, relativePath));
-      const latestDigest = digest(immediatelyBeforeWrite.text);
-      if (latestDigest !== actualDigest) return receipt('rejected', '替换前目标已变化，未写入任何内容。', { relativePath, expectedDigest: actualDigest, actualDigest: latestDigest });
       const targetPath = path.join(root, ...relativePath.split('/'));
-      const temporaryPath = `${targetPath}.tmp-${randomBytes(4).toString('hex')}`;
-      try {
-        await fs.writeFile(temporaryPath, newBuffer, { flag: 'wx' });
+      await atomicWrite(targetPath, newBuffer, { beforeRename: async () => {
         const latest = readDocument(await readSafeBuffer(root, relativePath));
         const latestDigest = digest(latest.text);
-        if (latestDigest !== actualDigest) {
-          await fs.rm(temporaryPath, { force: true });
-          return receipt('rejected', '临时文件写好后目标已变化，未替换原文件。', { relativePath, expectedDigest: actualDigest, actualDigest: latestDigest });
-        }
-        await fs.rename(temporaryPath, targetPath);
-      } catch (error) {
-        try { await fs.rm(temporaryPath, { force: true }); } catch {}
-        throw error;
-      }
-    } catch (error) { return receipt('rejected', `文件写入失败或替换前核对失败：${errorMessage(error)}`, {
+        if (latestDigest !== actualDigest) throw Object.assign(new Error('临时文件写好后目标已变化，未替换原文件。'), { code: 'MATT_DIGEST_CONFLICT', actualDigest: latestDigest });
+      } });
+    } catch (error) { const conflict = error.code === 'MATT_DIGEST_CONFLICT'; return receipt('rejected', `文件写入失败或替换前核对失败：${errorMessage(error)}`, {
       requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
       operation: 'patch', digestBefore: actualDigest, digestAfter: null, changedCount: 0,
-      execution: 'failed', verification: 'unknown', reason: errorMessage(error), blockedBy: 'atomic_replace',
+      execution: conflict ? 'conflict' : 'failed', verification: conflict ? 'not_required' : 'pending', reason: errorMessage(error), blockedBy: conflict ? 'digest_changed' : 'atomic_replace',
     }); }
 
     const rawAfter = await readSafeBuffer(root, relativePath);
@@ -1038,6 +1054,7 @@ async function patchIssue(root, args, now = () => new Date()) {
         ...(Object.hasOwn(expected, 'assignee') ? { assignee: reparsed.assignee } : {}),
         ...(Object.hasOwn(expected, 'labels') ? { labels: reparsed.labels } : {}),
         ...(Object.hasOwn(expected, 'blockedBy') ? { blockedBy: reparsed.blockedBy } : {}),
+        ...(Object.hasOwn(expected, 'body') ? { body: splitHeaderAndBody(after.text).bodyText } : {}),
         ...(Object.hasOwn(expected, 'comment') ? { comment: { ...expected.comment, timestamp: commentInfo.timestamp } } : {}),
       },
       ...(statusLabelChanges ? { labelChanges: statusLabelChanges } : {}),
@@ -1058,7 +1075,7 @@ const schemas = {
       title: { type: 'string', minLength: 1 }, slug: { type: 'string' }, status: { type: 'string' },
       labels: { type: 'array', items: { type: 'string' } }, assignee: { type: 'string' },
       blockedBy: BLOCKED_BY_SCHEMA,
-      body: { type: 'string' },
+      body: { type: 'string' }, requestId: { type: 'string' },
     }, required: ['feature', 'kind', 'title'],
     allOf: [{ if: { properties: { kind: { const: 'ticket' } }, required: ['kind'] }, then: { required: ['ticketType'] } }],
   },
@@ -1067,7 +1084,7 @@ const schemas = {
     properties: {
       root: { type: 'string', description: '工作区根的本地绝对路径；省略时使用 MCP server 进程的当前目录。' },
       feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] }, number: { type: 'integer', minimum: 1 },
-      includeMarkdown: { type: 'boolean', default: true, description: 'false 时仅返回字段与指纹，不返回全文或正文。' },
+      includeBody: { type: 'boolean', default: true, description: 'false 时保留一份 markdown，但省略重复拆分的 body 字段。' },
     },
     required: ['feature', 'kind'],
   },
@@ -1128,23 +1145,36 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false, 
     },
     required: ['root', ...(base.required ?? [])],
   } : base;
-  const wrap = (operation) => async (args = {}) => {
+  const wrap = (operation, writeKind = null) => async (args = {}) => {
     const { root: requestedRoot, ...rest } = args && typeof args === 'object' ? args : {};
+    const writeIdentity = writeKind ? {
+      requestId: rest.requestId ?? null, feature: rest.feature ?? null, kind: rest.kind ?? null,
+      ...(rest.kind === 'ticket' && Number.isSafeInteger(rest.number) ? { number: rest.number } : {}),
+      operation: writeKind, relativePath: null, digestBefore: rest.expectedDigest ?? null, digestAfter: null,
+    } : {};
     if (requireRoot && !isAbsoluteWorkspaceRoot(requestedRoot)) {
-      return receipt('rejected', '每次调用都必须提供用户确认的本地绝对工作区路径 root。', { reason: 'root_required' });
+      return receipt('rejected', '每次调用都必须提供用户确认的本地绝对工作区路径 root。', writeKind ? { ...writeIdentity, execution: 'not_executed', verification: 'not_required', reason: 'root_required', blockedBy: 'root' } : { reason: 'root_required' });
     }
     let root;
     try {
       const candidate = typeof requestedRoot === 'string' && requestedRoot.trim() ? requestedRoot : process.cwd();
       root = await validateWorkspaceRoot(candidate);
     } catch (error) {
-      return receipt('rejected', `工作区根不可用：${errorMessage(error)}`, { reason: 'workspace_unavailable' });
+      return receipt('rejected', `工作区根不可用：${errorMessage(error)}`, writeKind ? { ...writeIdentity, execution: 'not_executed', verification: 'not_required', reason: 'workspace_unavailable', blockedBy: 'workspace' } : { reason: 'workspace_unavailable' });
     }
-    try { return await operation(root, rest, now); }
-    catch (error) { return receipt('rejected', `请求未执行：${errorMessage(error)}`, {}); }
+    try {
+      const result = await operation(root, rest, now);
+      if (!writeKind) return result;
+      return { ...result, data: { ...writeIdentity, ...result.data,
+        execution: result.data?.execution ?? (result.status === 'saved' ? 'success' : result.status === 'rejected' ? 'conflict' : result.status === 'partial' ? 'failed' : 'not_executed'),
+        verification: result.data?.verification ?? (result.status === 'saved' ? 'pending' : result.status === 'partial' ? 'pending' : 'not_required'),
+      } };
+    } catch (error) {
+      return receipt('rejected', `请求未执行：${errorMessage(error)}`, writeKind ? { ...writeIdentity, execution: 'not_executed', verification: 'not_required', reason: errorMessage(error), blockedBy: 'validation' } : {});
+    }
   };
   return [
-    { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: wrap((root, args, clock) => createIssue(root, args, clock)) },
+    { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: wrap((root, args, clock) => createIssue(root, args, clock), 'create') },
     { name: 'issue_get', annotations: { readOnlyHint: true }, title: '读取本地 Markdown 事项', description: '读取事项字段、正文和内容指纹。', parameters: schema(schemas.get), handler: wrap((root, args) => getIssue(root, args)) },
     { name: 'issue_get_many', annotations: { readOnlyHint: true }, title: '批量读取本地 Markdown 事项', description: '只读，按下标返回原文、路径、指纹及续读游标或失败原因。', parameters: schema(schemas.getMany), handler: wrap(getManyIssues) },
     { name: 'issue_list', annotations: { readOnlyHint: true }, title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。compact 分页返回指纹、分类总数、nextCursor、scanComplete 和 errors。', parameters: schema(schemas.list), handler: wrap(async (root, args) => {
@@ -1152,6 +1182,6 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false, 
       if (pluginVersion && result.status === 'saved') result.data.pluginVersion = pluginVersion;
       return result;
     }) },
-    { name: 'issue_patch', title: '更新本地 Markdown 事项', description: '根据内容指纹安全更新已有字段、正文或追加评论；写入后把 Updated 刷新为工具时钟的当前时间。', parameters: schema(schemas.patch), handler: wrap((root, args, clock) => patchIssue(root, args, clock)) },
+    { name: 'issue_patch', title: '更新本地 Markdown 事项', description: '根据内容指纹安全更新已有字段、正文或追加评论；写入后把 Updated 刷新为工具时钟的当前时间。', parameters: schema(schemas.patch), handler: wrap((root, args, clock) => patchIssue(root, args, clock), 'patch') },
   ];
 }
