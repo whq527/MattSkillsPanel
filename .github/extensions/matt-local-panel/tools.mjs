@@ -663,7 +663,8 @@ async function createIssue(root, args, now = () => new Date()) {
   });
 }
 async function getIssue(root, args) {
-  assertKeys(args, ['feature', 'kind', 'number']);
+  assertKeys(args, ['feature', 'kind', 'number', 'includeMarkdown']);
+  if (args.includeMarkdown !== undefined && typeof args.includeMarkdown !== 'boolean') throw new Error('includeMarkdown 必须是布尔值。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
   if (kind === 'ticket' && (!Number.isSafeInteger(args.number) || args.number < 1)) throw new Error('读取票据时必须提供正整数 number。');
@@ -686,7 +687,7 @@ async function getIssue(root, args) {
     status: parsed.status, statusSource: parsed.statusSource, assignee: parsed.assignee, labels: parsed.labels, blockedBy: parsed.blockedBy,
     recognition: parsed.recognition, ownershipConfirmed: parsed.ownershipConfirmed, findings: parsed.findings,
     updatedAt: parsed.fieldUpdatedAt,
-    markdown: doc.text, body: splitHeaderAndBody(doc.text).bodyText, digest: digest(doc.text),
+    ...(args.includeMarkdown === false ? {} : { markdown: doc.text, body: splitHeaderAndBody(doc.text).bodyText }), digest: digest(doc.text),
   });
 }
 
@@ -819,7 +820,7 @@ async function listIssues(root, args) {
 }
 
 async function patchIssue(root, args, now = () => new Date()) {
-  assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'bodyDigest', 'comment']);
+  assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'requestId', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'bodyDigest', 'comment']);
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
   const changedFields = WRITE_FIELDS.filter((field) => Object.hasOwn(args, field));
@@ -980,8 +981,12 @@ async function patchIssue(root, args, now = () => new Date()) {
       updated = updatedLines.join('');
     }
     const newBuffer = writeDocument({ text: updated, bom: before.bom });
-    try { await atomicWrite(path.join(root, ...relativePath.split('/')), newBuffer); }
-    catch (error) { return receipt('rejected', `文件写入失败，原文件未确认改变：${errorMessage(error)}`, { relativePath }); }
+    try {
+      const immediatelyBeforeWrite = readDocument(await readSafeBuffer(root, relativePath));
+      const latestDigest = digest(immediatelyBeforeWrite.text);
+      if (latestDigest !== actualDigest) return receipt('rejected', '替换前目标已变化，未写入任何内容。', { relativePath, expectedDigest: actualDigest, actualDigest: latestDigest });
+      await atomicWrite(path.join(root, ...relativePath.split('/')), newBuffer);
+    } catch (error) { return receipt('rejected', `文件写入失败或替换前核对失败：${errorMessage(error)}`, { relativePath }); }
 
     const rawAfter = await readSafeBuffer(root, relativePath);
     const after = readDocument(rawAfter);
@@ -1004,19 +1009,12 @@ async function patchIssue(root, args, now = () => new Date()) {
     if (parseUpdatedValue(stamp) !== reparsed.fieldUpdatedAt) mismatches.push('updated');
     if (mismatches.length) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, digest: afterDigest, mismatches, findings: reparsed.findings });
     const data = {
-      relativePath, digest: afterDigest, updatedAt: reparsed.fieldUpdatedAt,
+      requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
+      operation: 'patch', digestBefore: actualDigest, digestAfter: afterDigest, changedCount: changedFields.length,
+      execution: 'success', verification: 'verified', digest: afterDigest, updatedAt: reparsed.fieldUpdatedAt,
       ...(statusLabelChanges ? { labelChanges: statusLabelChanges } : {}),
       ...(ownershipAfterType ? { ownership: ownershipAfterType } : {}),
-      fields: {
-        ...(Object.hasOwn(expected, 'type') ? { type: reparsed.ticketType } : {}),
-        ...(Object.hasOwn(expected, 'title') ? { title: reparsed.title } : {}),
-        ...(Object.hasOwn(expected, 'status') ? { status: reparsed.status } : {}),
-        ...(Object.hasOwn(expected, 'assignee') ? { assignee: reparsed.assignee } : {}),
-        ...(Object.hasOwn(expected, 'labels') ? { labels: reparsed.labels } : {}),
-        ...(Object.hasOwn(expected, 'blockedBy') ? { blockedBy: reparsed.blockedBy } : {}),
-        ...(Object.hasOwn(expected, 'body') ? { body: splitHeaderAndBody(after.text).bodyText } : {}),
-        ...(commentInfo ? { comment: { ...expected.comment, timestamp: commentInfo.timestamp } } : {}),
-      },
+      warning: '最后一次指纹检查与原子替换之间仍存在竞争窗口。',
     };
     return receipt('saved', 'Markdown 对象已更新并完成读回核对。', data);
   });
@@ -1042,6 +1040,7 @@ const schemas = {
     properties: {
       root: { type: 'string', description: '工作区根的本地绝对路径；省略时使用 MCP server 进程的当前目录。' },
       feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] }, number: { type: 'integer', minimum: 1 },
+      includeMarkdown: { type: 'boolean', default: true, description: 'false 时仅返回字段与指纹，不返回全文或正文。' },
     },
     required: ['feature', 'kind'],
   },
@@ -1077,7 +1076,7 @@ const schemas = {
     properties: {
       root: { type: 'string', description: '工作区根的本地绝对路径；省略时使用 MCP server 进程的当前目录。' },
       feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] },
-      number: { type: 'integer', minimum: 1 }, expectedDigest: { type: 'string', minLength: 1 },
+      number: { type: 'integer', minimum: 1 }, expectedDigest: { type: 'string', minLength: 1 }, requestId: { type: 'string' },
       type: { type: 'string', enum: [...TICKET_TYPE_VALUES] },
       title: { type: 'string' }, status: { type: 'string' }, assignee: { type: 'string' },
       labels: { type: 'array', items: { type: 'string' } },

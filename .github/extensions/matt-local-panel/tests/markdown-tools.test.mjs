@@ -174,6 +174,27 @@ test('issue_create stamps Updated on every object kind and issue_patch refreshes
   assert.match(mapText, /^Updated: 2026-11-30 09:02:03$/m);
 });
 
+test('issue_get can omit the full body and issue_patch returns a compact receipt with identity and verification state', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const filePath = await put(root, 'compact-receipt', 'spec.md', '# Compact receipt\n\nStatus: open\n\nLong body stays on disk.\n');
+  const read = await call(tools, 'get', { feature: 'compact-receipt', kind: 'spec', includeMarkdown: false }, root);
+  assert.equal(read.status, 'saved');
+  assert.equal(Object.hasOwn(read.data, 'markdown'), false);
+  assert.equal(Object.hasOwn(read.data, 'body'), false);
+  const result = await call(tools, 'patch', { feature: 'compact-receipt', kind: 'spec', expectedDigest: read.data.digest, status: 'closed', requestId: 'req-1' }, root);
+  assert.equal(result.status, 'saved');
+  assert.equal(result.data.requestId, 'req-1');
+  assert.equal(result.data.kind, 'spec');
+  assert.equal(result.data.feature, 'compact-receipt');
+  assert.equal(result.data.relativePath, '.scratch/compact-receipt/spec.md');
+  assert.equal(result.data.operation, 'patch');
+  assert.equal(result.data.execution, 'success');
+  assert.equal(result.data.verification, 'verified');
+  assert.equal(Object.hasOwn(result.data, 'fields'), false);
+  assert.equal((await readFile(filePath, 'utf8')).includes('Long body stays on disk.'), true);
+});
+
 test('issue_create reuse stamps a missing Updated row and refreshes an expired one across spec, map, and ticket', async (t) => {
   const root = await createWorkspace(t);
   const clock = { value: new Date('2026-11-29T04:05:00.000Z') };
