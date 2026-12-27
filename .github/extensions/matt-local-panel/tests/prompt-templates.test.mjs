@@ -659,6 +659,10 @@ test('template bodies are bundled as JSON while code keeps stable template keys'
   assert.match(defaults.shared.sharedTools, /创建、复用、修改及来源同步分别授权/);
   assert.match(defaults.shared.sharedTools, /reuse: \{ relativePath, expectedDigest \}/);
   assert.match(defaults.shared.sharedTools, /目标已满足要求时可跳过创建/);
+  assert.match(defaults.shared.sharedTools, /纯字段.*scanComplete.*nextCursor.*errors.*复列/);
+  assert.match(defaults.templates.specExecute, /一个主代理.*ready-for-agent.*未阻塞.*未认领/);
+  assert.match(defaults.templates.specExecute, /issue_patch_many.*in-progress.*assignee.*逐票.*派发/);
+  assert.match(defaults.templates['tpl.implement'], /子代理不重复认领.*只写本票/);
 });
 
 // 这条断言的是行为而不是注释：模板标识一旦改名，已保存的覆盖项就再也认不回来。

@@ -20,5 +20,5 @@
 - 只读盘点仅允许 `issue_list`、`issue_get`、`issue_get_many`。先核对工具清单，缺少批读时逐项读取，列表不支持 `compact` 时用旧列表，并标明无法核实的扫描缺口和期间变化。
 - **写入前确认工作区根 `root`**：由于插件 MCP 子进程工作目录不可预测，每次调用 `issue_list`、`issue_get`、`issue_get_many`、`issue_create`、`issue_create_many`、`issue_patch`、`issue_patch_many` 时都应显式传入本地工作区绝对路径 `root`；在首次向某个项目执行写入前，先向用户确认票据所在的工作区根目录。
 - **禁止手写 `.scratch/` 票据文件**：不要用普通文件写入工具直接修改 `.scratch/` 下的规格或票据，统一通过 `matt-panel_matt` 的结构化工具操作，以保持格式保真、依赖检查与并发锁语义。
-- **乐观并发校验**：修改已有票据前，必须先调用 `issue_get` 获取最新 `digest`，并在 `issue_patch` 中传入 `expectedDigest`；替换正文时同时传入相同值的 `bodyDigest`。
+- **乐观并发校验**：纯字段修改可用范围完整、无错误且所需字段明确的精简列表指纹，修改后复列核实。信息不足、冲突、涉及正文或评论时，必须先调用 `issue_get` 获取最新 `digest`，并在 `issue_patch` 中传入 `expectedDigest`；替换正文时同时传入相同值的 `bodyDigest`。
 - **不手写 `Updated`**：`Updated` 字段由 `issue_create` / `issue_patch` 按工具时钟自动写入，不要自行计算时间或手动补写。

@@ -923,6 +923,8 @@ async function listIssues(root, args) {
     }
     items.push({
       feature: featureName, kind, ...(kind === 'ticket' ? { number } : {}), relativePath, title, status,
+      ticketType: record.ticketType ?? null, assignee: record.assignee, blockedBy: record.blockedBy,
+      blocked: record.blocked, recognition: record.recognition,
       digest: raw.startsWith('\uFEFF') ? digest(raw.slice(1)) : record.contentHash,
     });
     totals[kind] += 1;

@@ -1037,7 +1037,7 @@ test('compact issue_list pages stable scan results and reports scan completeness
   assert.deepEqual(first.data.totals, { spec: 1, map: 1, ticket: 2, total: 4 });
   const done = await call(tools, 'list', { compact: true, status: 'done', kind: 'ticket' }, root);
   assert.deepEqual(done.data.items.map((item) => item.number), [2]);
-  assert.deepEqual(Object.keys(first.data.items[0]).sort(), ['digest', 'feature', 'kind', 'relativePath', 'status', 'title']);
+  assert.deepEqual(Object.keys(first.data.items[0]).sort(), ['assignee', 'blocked', 'blockedBy', 'digest', 'feature', 'kind', 'recognition', 'relativePath', 'status', 'ticketType', 'title']);
 });
 
 test('issue_get_many reads ordered mixed documents, resumes Unicode chunks, and enforces receipt budget', async (t) => {
@@ -1971,6 +1971,60 @@ test('patch batch keeps prior success and stops only when the workspace becomes 
     assert.equal(await readFile(files[1], 'utf8'), original);
     assert.equal((await readFile(files[2], 'utf8')) === original, loseWorkspace);
   }
+});
+
+test('compact list, batch patch and relist verify five eligible claims without bodies', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const feature = 'claims';
+  await put(root, feature, 'spec.md', '# Dispatch\n\nStatus: open\n\nSpecification.\n');
+  for (let i = 1; i <= 9; i++) {
+    const id = String(i).padStart(2, '0');
+    const status = i === 9 ? 'review' : 'ready-for-agent';
+    const extra = i === 7 ? 'Assignees: Existing\n' : i === 8 ? 'Status: open\n' : '';
+    await put(root, feature, 'issues/' + id + '-task.md',
+      '# ' + id + ': Task ' + i + '\n\nType: task\nStatus: ' + status + '\nLabel: enhancement, ready-for-agent\n' +
+      extra + 'Blocked by: ' + (i === 6 ? '01' : '—') + '\n\nPrivate body.\n');
+  }
+  const log = [];
+  async function invoke(name, args) {
+    const result = await call(tools, name, args, root);
+    const request = JSON.stringify({ name, root, ...args });
+    const response = JSON.stringify(result);
+    assert.doesNotMatch(request + response, /"(?:body|markdown)":|Private body/);
+    log.push({ name, requestBytes: Buffer.byteLength(request), responseBytes: Buffer.byteLength(response) });
+    assert.equal(result.status, 'saved', response);
+    return result.data;
+  }
+  async function list() {
+    const page = await invoke('list', { feature, kind: 'ticket', compact: true });
+    assert.equal(page.scanComplete, true);
+    assert.equal(page.nextCursor, null);
+    assert.deepEqual(page.errors, []);
+    return page.items;
+  }
+  const initial = await list();
+  const eligible = initial.filter(row => row.ticketType === 'task' && row.status === 'ready-for-agent'
+    && row.assignee === '未记录' && row.blocked === false && row.recognition === '已识别');
+  assert.deepEqual(eligible.map(row => row.number).sort(), [1, 2, 3, 4, 5]);
+  assert.deepEqual(initial.find(row => row.number === 6).blockedBy, ['01']);
+  const items = eligible.map(({ number, digest }) => ({
+    feature, kind: 'ticket', number, requestId: 'claim-' + number, expectedDigest: digest,
+    status: 'in-progress', assignee: 'Agent-' + number,
+  }));
+  const receipt = await invoke('patch_many', { items });
+  const after = await list();
+  const verified = (item, result, row) => result?.execution === 'success' && result.requestId === item.requestId
+    && row.relativePath === result.relativePath && row.digest === result.digestAfter && !row.blocked
+    && row.recognition === '已识别' && row.status === item.status && row.assignee === item.assignee;
+  for (const [index, item] of items.entries()) {
+    const row = after.find(entry => entry.number === item.number);
+    assert.ok(verified(item, receipt.items[index], row), JSON.stringify(row));
+    assert.equal(verified(item, undefined, row), false);
+    assert.equal(verified(item, receipt.items[index], { ...row, status: 'review' }), false);
+  }
+  assert.deepEqual(log.map(entry => entry.name), ['list', 'patch_many', 'list']);
+  t.diagnostic(JSON.stringify({ claims: items.length, calls: log.length, log }));
 });
 
 test('patch batch preflights duplicate targets, malformed requests and combined cycles before writing', async (t) => {
