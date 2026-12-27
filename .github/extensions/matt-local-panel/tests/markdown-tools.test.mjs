@@ -122,6 +122,35 @@ test('no-op incremental edits do not write; request diagnostics show small patch
   assert.equal(Object.hasOwn(result.data, 'markdown'), false);
 });
 
+test('equivalent edits preserve mixed line endings alone and alongside real changes', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const target = { feature: 'mixed', kind: 'spec' };
+  const original = '# Mixed\r\n\r\nStatus: open\r\nUpdated: 2020-01-01 00:00:00\r\n\r\nAlpha\nBeta\r\nGamma\nTail';
+  const file = await put(root, target.feature, 'spec.md', original);
+  const { data } = await call(tools, 'get', target, root);
+  const args = { ...target, expectedDigest: data.digest, bodyDigest: data.digest };
+  const same = { oldText: 'Alpha\nBeta\r\nGamma', newText: 'Alpha\nBeta\r\nGamma' };
+  const equivalent = { ...same, newText: 'Alpha\r\nBeta\nGamma' };
+  for (const edit of [same, equivalent]) {
+    const result = await call(tools, 'patch', { ...args, edits: [edit] }, root);
+    assert.equal(result.data.reason, 'no_change');
+    assert.deepEqual(await readFile(file), Buffer.from(original));
+  }
+  const overlap = await call(tools, 'patch', { ...args, edits: [same, { oldText: 'Beta', newText: 'B' }] }, root);
+  assert.equal(overlap.data.reason, 'overlap');
+  assert.deepEqual(await readFile(file), Buffer.from(original));
+
+  const changed = await call(tools, 'patch', {
+    ...args, status: 'closed', edits: [equivalent, { oldText: 'Tail', newText: 'New\nTail' }],
+  }, root);
+  assert.equal(changed.status, 'saved');
+  const expected = original.replace('Status: open', 'Status: closed')
+    .replace('2020-01-01 00:00:00', '2026-11-22 12:00:00').replace('Tail', 'New\r\nTail');
+  assert.deepEqual(await readFile(file), Buffer.from(expected));
+  assert.equal((await call(tools, 'get', target, root)).data.markdown, expected);
+});
+
 test('long body status and incremental edits expose compact requests and receipts', async (t) => {
   const root = await createWorkspace(t); const tools = makeTools();
   await put(root, 'long', 'spec.md', '# Parent\n\nStatus: open\n\nParent.\n');

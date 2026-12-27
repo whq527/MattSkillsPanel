@@ -1126,6 +1126,8 @@ async function patchIssue(root, args, now = () => new Date()) {
       offsets[normalizedOffset] = bodyText.length;
       let result = bodyText;
       for (const edit of [...located].reverse()) {
+        // Validate every anchor first, then preserve the original bytes of equivalent spans.
+        if (edit.newText.replace(/\r\n/g, '\n') === normalizedBody.slice(edit.start, edit.end)) continue;
         const start = offsets[edit.start];
         const end = offsets[edit.end];
         result = result.slice(0, start) + edit.newText.replace(/\r\n|\r|\n/g, before.eol) + result.slice(end);

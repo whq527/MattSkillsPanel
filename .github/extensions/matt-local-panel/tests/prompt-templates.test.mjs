@@ -667,7 +667,9 @@ test('template bodies are bundled as JSON while code keeps stable template keys'
   assert.match(recovery, /原请求.*写入意图.*写前基线/);
   assert.match(recovery, /缺回执不能证明未执行/);
   assert.match(recovery, /正文与评论只统一换行.*空白.*顺序.*标点/);
-  assert.match(recovery, /原记录保留.*恰好新增一条.*暂停/);
+  assert.match(recovery, /评论须对照基线证明原记录保留.*恰好新增一条作者和内容匹配的记录/);
+  assert.match(recovery, /仅有旧同文、总数增加或近义表述不足为证/);
+  assert.match(recovery, /基线缺失或新增多条匹配时暂停，不重复追加/);
   assert.match(recovery, /确定未写.*授权.*最新指纹.*依赖/);
   assert.match(recovery, /撤销.*新操作.*另行授权/);
   assert.match(defaults.templates.suggestionReview, /每个来源单独授权.*单独核实/);
