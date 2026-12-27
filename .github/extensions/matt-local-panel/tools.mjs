@@ -523,6 +523,7 @@ async function titleIsPresent(markdown) {
 
 async function createIssue(root, args, now = () => new Date()) {
   assertKeys(args, ['feature', 'kind', 'ticketType', 'title', 'slug', 'status', 'labels', 'assignee', 'blockedBy', 'body', 'requestId']);
+  if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim() || args.requestId.length > 200)) throw new Error('requestId 必须是 1 到 200 字符的非空文本。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
   const title = requiredText(args.title, 'title');
@@ -849,6 +850,7 @@ async function listIssues(root, args) {
 
 async function patchIssue(root, args, now = () => new Date()) {
   assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'requestId', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'bodyDigest', 'comment']);
+  if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim() || args.requestId.length > 200)) throw new Error('requestId 必须是 1 到 200 字符的非空文本。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
   const changedFields = WRITE_FIELDS.filter((field) => Object.hasOwn(args, field));
@@ -1022,7 +1024,13 @@ async function patchIssue(root, args, now = () => new Date()) {
       execution: conflict ? 'conflict' : 'failed', verification: conflict ? 'not_required' : 'pending', reason: errorMessage(error), blockedBy: conflict ? 'digest_changed' : 'atomic_replace',
     }); }
 
-    const rawAfter = await readSafeBuffer(root, relativePath);
+    let rawAfter;
+    try { rawAfter = await readSafeBuffer(root, relativePath); }
+    catch (error) { return receipt('partial', `写入已替换但独立读回失败：${errorMessage(error)}`, {
+      requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
+      operation: 'patch', digestBefore: actualDigest, digestAfter: null, changedCount: changedFields.length,
+      execution: 'failed', verification: 'pending', reason: errorMessage(error), blockedBy: 'readback',
+    }); }
     const after = readDocument(rawAfter);
     const afterDigest = digest(after.text);
     const reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: after.text, number, entries });
@@ -1054,7 +1062,6 @@ async function patchIssue(root, args, now = () => new Date()) {
         ...(Object.hasOwn(expected, 'assignee') ? { assignee: reparsed.assignee } : {}),
         ...(Object.hasOwn(expected, 'labels') ? { labels: reparsed.labels } : {}),
         ...(Object.hasOwn(expected, 'blockedBy') ? { blockedBy: reparsed.blockedBy } : {}),
-        ...(Object.hasOwn(expected, 'body') ? { body: splitHeaderAndBody(after.text).bodyText } : {}),
         ...(Object.hasOwn(expected, 'comment') ? { comment: { ...expected.comment, timestamp: commentInfo.timestamp } } : {}),
       },
       ...(statusLabelChanges ? { labelChanges: statusLabelChanges } : {}),
