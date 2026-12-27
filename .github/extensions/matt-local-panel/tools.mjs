@@ -523,7 +523,7 @@ async function titleIsPresent(markdown) {
 
 async function createIssue(root, args, now = () => new Date()) {
   assertKeys(args, ['feature', 'kind', 'ticketType', 'title', 'slug', 'status', 'labels', 'assignee', 'blockedBy', 'body', 'requestId']);
-  if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim() || args.requestId.length > 200)) throw new Error('requestId 必须是 1 到 200 字符的非空文本。');
+  if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim())) throw new Error('requestId 必须是非空文本。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
   const title = requiredText(args.title, 'title');
@@ -567,7 +567,7 @@ async function createIssue(root, args, now = () => new Date()) {
             }
             const latest = readDocument(await readSafeBuffer(root, relativePath));
             const latestDigest = digest(latest.text);
-            if (latestDigest !== expectedDigest) throw Object.assign(new Error('临时文件写好后目标已变化，未替换原文件。'), { code: 'MATT_DIGEST_CONFLICT', actualDigest: latestDigest });
+            if (latestDigest !== expectedDigest || latest.bom !== bom) throw Object.assign(new Error('临时文件写好后目标内容或 BOM 已变化，未替换原文件。'), { code: 'MATT_DIGEST_CONFLICT', actualDigest: latestDigest });
           },
         });
       return null;
@@ -589,9 +589,21 @@ async function createIssue(root, args, now = () => new Date()) {
       const markdown = lines.join('');
       const writeFailure = await writeTargetFile(absolutePath, relativePath, markdown, existing.bom, existingDigest);
       if (writeFailure) return writeFailure;
-      const written = readDocument(await readSafeBuffer(root, relativePath));
+      let written;
+      try { written = readDocument(await readSafeBuffer(root, relativePath)); }
+      catch (error) { return receipt('partial', `复用写入已替换但独立读回失败：${errorMessage(error)}`, {
+        requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
+        operation: 'create', digestBefore: existingDigest, digestAfter: null, changedCount: 1,
+        execution: 'failed', verification: 'pending', reason: errorMessage(error), blockedBy: 'readback',
+      }); }
       const actualDigest = digest(written.text);
-      const reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: written.text, number, entries });
+      let reparsed;
+      try { reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: written.text, number, entries }); }
+      catch (error) { return receipt('partial', `写入已替换但读回解析失败：${errorMessage(error)}`, {
+        requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
+        operation: 'create', digestBefore: existingDigest, digestAfter: actualDigest, changedCount: 1,
+        execution: 'failed', verification: 'pending', reason: errorMessage(error), blockedBy: 'readback_parse',
+      }); }
       const mismatches = [];
       if (written.text !== markdown || written.bom !== existing.bom) mismatches.push('markdown');
       if (parseUpdatedValue(updated) !== reparsed.fieldUpdatedAt) mismatches.push('updated');
@@ -631,9 +643,23 @@ async function createIssue(root, args, now = () => new Date()) {
       if (parsed.recognition === '格式冲突') return receipt('rejected', '文件存在格式冲突，未执行写入。', { findings: parsed.findings });
       const writeFailure = await writeTargetFile(absolutePath, relativePath, markdown);
       if (writeFailure) return writeFailure;
-      const written = readDocument(await readSafeBuffer(root, relativePath));
-      if (written.text !== markdown || written.bom) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, expectedDigest: digest(markdown), actualDigest: digest(written.text) });
-      const reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: written.text });
+      let written;
+      try { written = readDocument(await readSafeBuffer(root, relativePath)); }
+      catch (error) { return receipt('partial', `文件已创建但独立读回失败：${errorMessage(error)}`, {
+        requestId: args.requestId ?? null, feature, kind, number: null, relativePath, operation: 'create', digestBefore: null,
+        digestAfter: null, changedCount: 1, execution: 'failed', verification: 'pending', reason: errorMessage(error), blockedBy: 'readback',
+      }); }
+      if (written.text !== markdown || written.bom) return receipt('partial', '文件已写入但读回核对不符。', {
+        requestId: args.requestId ?? null, feature, kind, number: null, relativePath, operation: 'create', digestBefore: null,
+        digestAfter: digest(written.text), changedCount: 1, execution: 'failed', verification: 'pending',
+        reason: 'markdown_or_bom_mismatch', blockedBy: 'readback_compare', expectedDigest: digest(markdown), actualDigest: digest(written.text),
+      });
+      let reparsed;
+      try { reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: written.text }); }
+      catch (error) { return receipt('partial', `文件已创建但读回解析失败：${errorMessage(error)}`, {
+        requestId: args.requestId ?? null, feature, kind, number: null, relativePath, operation: 'create', digestBefore: null,
+        digestAfter: digest(written.text), changedCount: 1, execution: 'failed', verification: 'pending', reason: errorMessage(error), blockedBy: 'readback_parse',
+      }); }
       return receipt('saved', `${kind === 'spec' ? '规格' : '探索地图'}已创建。`, {
         requestId: args.requestId ?? null, feature, kind, number: null, relativePath, operation: 'create', digestBefore: null,
         digestAfter: digest(written.text), changedCount: 1, execution: 'success', verification: 'pending',
@@ -677,12 +703,25 @@ async function createIssue(root, args, now = () => new Date()) {
     }
     const writeFailure = await writeTargetFile(absolutePath, relativePath, markdown);
     if (writeFailure) return writeFailure;
-    const written = readDocument(await readSafeBuffer(root, relativePath));
-    if (written.text !== markdown || written.bom) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, expectedDigest: digest(markdown), actualDigest: digest(written.text) });
-    const reparsed = await parseRecord(root, {
+    let written;
+    try { written = readDocument(await readSafeBuffer(root, relativePath)); }
+    catch (error) { return receipt('partial', `票据已创建但独立读回失败：${errorMessage(error)}`, {
+      requestId: args.requestId ?? null, feature, kind, number: allocated, relativePath, operation: 'create', digestBefore: null,
+      digestAfter: null, changedCount: 1, execution: 'failed', verification: 'pending', reason: errorMessage(error), blockedBy: 'readback',
+    }); }
+    if (written.text !== markdown || written.bom) return receipt('partial', '文件已写入但读回核对不符。', {
+      requestId: args.requestId ?? null, feature, kind, number: allocated, relativePath, operation: 'create', digestBefore: null,
+      digestAfter: digest(written.text), changedCount: 1, execution: 'failed', verification: 'pending',
+      reason: 'markdown_or_bom_mismatch', blockedBy: 'readback_compare', expectedDigest: digest(markdown), actualDigest: digest(written.text),
+    });
+    let reparsed;
+    try { reparsed = await parseRecord(root, {
       feature, kind: 'ticket', relativePath, markdown: written.text, number, entries: [...entries, { name: fileName }],
       parentKindHint: parentKindForType(ticketType),
-    });
+    }); } catch (error) { return receipt('partial', `票据已创建但读回解析失败：${errorMessage(error)}`, {
+      requestId: args.requestId ?? null, feature, kind, number: allocated, relativePath, operation: 'create', digestBefore: null,
+      digestAfter: digest(written.text), changedCount: 1, execution: 'failed', verification: 'pending', reason: errorMessage(error), blockedBy: 'readback_parse',
+    }); }
     return receipt('saved', '票据已创建。', {
       requestId: args.requestId ?? null, feature, kind, number: allocated, relativePath, operation: 'create', digestBefore: null,
       digestAfter: digest(written.text), changedCount: 1, execution: 'success', verification: 'pending',
@@ -850,7 +889,7 @@ async function listIssues(root, args) {
 
 async function patchIssue(root, args, now = () => new Date()) {
   assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'requestId', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'bodyDigest', 'comment']);
-  if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim() || args.requestId.length > 200)) throw new Error('requestId 必须是 1 到 200 字符的非空文本。');
+  if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim())) throw new Error('requestId 必须是非空文本。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
   const changedFields = WRITE_FIELDS.filter((field) => Object.hasOwn(args, field));
@@ -1016,7 +1055,7 @@ async function patchIssue(root, args, now = () => new Date()) {
       await atomicWrite(targetPath, newBuffer, { beforeRename: async () => {
         const latest = readDocument(await readSafeBuffer(root, relativePath));
         const latestDigest = digest(latest.text);
-        if (latestDigest !== actualDigest) throw Object.assign(new Error('临时文件写好后目标已变化，未替换原文件。'), { code: 'MATT_DIGEST_CONFLICT', actualDigest: latestDigest });
+        if (latestDigest !== actualDigest || latest.bom !== before.bom) throw Object.assign(new Error('临时文件写好后目标内容或 BOM 已变化，未替换原文件。'), { code: 'MATT_DIGEST_CONFLICT', actualDigest: latestDigest });
       } });
     } catch (error) { const conflict = error.code === 'MATT_DIGEST_CONFLICT'; return receipt('rejected', `文件写入失败或替换前核对失败：${errorMessage(error)}`, {
       requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
@@ -1033,7 +1072,13 @@ async function patchIssue(root, args, now = () => new Date()) {
     }); }
     const after = readDocument(rawAfter);
     const afterDigest = digest(after.text);
-    const reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: after.text, number, entries });
+    let reparsed;
+    try { reparsed = await parseRecord(root, { feature, kind, relativePath, markdown: after.text, number, entries }); }
+    catch (error) { return receipt('partial', `写入已替换但读回解析失败：${errorMessage(error)}`, {
+      requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
+      operation: 'patch', digestBefore: actualDigest, digestAfter: afterDigest, changedCount: changedFields.length,
+      execution: 'failed', verification: 'pending', reason: errorMessage(error), blockedBy: 'readback_parse',
+    }); }
     const mismatches = [];
     if (after.text !== updated || after.bom !== before.bom) mismatches.push('markdown');
     // Type 改了就必须重新看归属：父文件可能缺、也可能与新 Type 对不上，这属于真实的写入后果，不算读回不符。

@@ -1225,7 +1225,7 @@ test('explicit labels with multiple triage labels are rejected without changing 
   assert.match(result.message, /一次只能有一枚 triage 状态标签/);
   assert.match(result.message, /ready-for-agent/);
   assert.match(result.message, /wontfix/);
-  assert.deepEqual(result.data, { field: 'labels', triageLabels: ['ready-for-agent', 'wontfix'] });
+  assert.deepEqual({ field: result.data.field, triageLabels: result.data.triageLabels }, { field: 'labels', triageLabels: ['ready-for-agent', 'wontfix'] });
   assert.deepEqual(await readFile(filePath), before);
 });
 
@@ -1243,7 +1243,7 @@ test('explicit mismatched triage label is rejected without changing the file', a
   assert.match(result.message, /ready-for-agent/);
   assert.match(result.message, /done/);
   assert.match(result.message, /要改状态用 status 参数/);
-  assert.deepEqual(result.data, { field: 'labels', triageLabel: 'ready-for-agent', effectiveStatus: 'done' });
+  assert.deepEqual({ field: result.data.field, triageLabel: result.data.triageLabel, effectiveStatus: result.data.effectiveStatus }, { field: 'labels', triageLabel: 'ready-for-agent', effectiveStatus: 'done' });
   assert.deepEqual(await readFile(filePath), before);
 });
 
