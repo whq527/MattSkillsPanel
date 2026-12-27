@@ -43,6 +43,14 @@ const { makeGitDirLabel, makeGitOldPathLabel } = new Function(
   + 'return { makeGitDirLabel, makeGitOldPathLabel };',
 )();
 
+function assertIsolatedPath(label, expected) {
+  assert.equal(label.children.length, 1);
+  const text = label.children[0];
+  assert.equal(text.tagName, 'BDI');
+  assert.equal(text.attributes.dir, 'ltr');
+  assert.equal(text.textContent, expected);
+}
+
 test('Git directory prefix is an isolated LTR label inside the RTL left-truncation container', () => {
   const dir = '.scratch/panel-compact-navigation/issues/';
   const label = makeGitDirLabel(dir);
@@ -50,12 +58,7 @@ test('Git directory prefix is an isolated LTR label inside the RTL left-truncati
   assert.equal(label.tagName, 'BDI');
   assert.equal(label.className, 'gx-dir');
   assert.equal(label.textContent, '', '外层容器不能直接承载路径文本，否则 RTL 会把首尾的中性字符换位');
-  assert.equal(label.children.length, 1);
-
-  const text = label.children[0];
-  assert.equal(text.tagName, 'BDI');
-  assert.equal(text.attributes.dir, 'ltr');
-  assert.equal(text.textContent, dir);
+  assertIsolatedPath(label, dir);
 });
 
 test('Git oldPath label is isolated LTR so leading dots and slashes keep their positions', () => {
@@ -65,12 +68,7 @@ test('Git oldPath label is isolated LTR so leading dots and slashes keep their p
   assert.equal(label.tagName, 'SPAN');
   assert.equal(label.className, 'gx-orig');
   assert.equal(label.textContent, '');
-  assert.equal(label.children.length, 1);
-
-  const text = label.children[0];
-  assert.equal(text.tagName, 'BDI');
-  assert.equal(text.attributes.dir, 'ltr');
-  assert.equal(text.textContent, `← ${oldPath}`);
+  assertIsolatedPath(label, `← ${oldPath}`);
 });
 
 test('all Git directory and old-path render sites go through the isolated LTR label helpers', () => {

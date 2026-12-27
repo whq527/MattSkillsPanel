@@ -1663,10 +1663,9 @@ test('patch inserts a missing status row after the last header field', async (t)
   assert.ok(after.indexOf('Status: needs-info') < after.indexOf('Description.'));
 });
 
-test('the Updated field is the object update time and accepts both key spellings', () => {
-  const local = new Date(2026, 10, 29, 12, 5, 0).getTime();
-  const parsed = parseMattMarkdown({
-    markdown: '# 01: Time\n\nType: task\nStatus: open\n**Updated**: 2026-11-29 12:05:00\n\nBody.\n',
+function parseTimeTicket(fields) {
+  return parseMattMarkdown({
+    markdown: `# 01: Time\n\nType: task\nStatus: open\n${fields}\n\nBody.\n`,
     kind: 'ticket',
     relativePath: '.scratch/time/issues/01-time.md',
     featureName: 'time',
@@ -1674,68 +1673,33 @@ test('the Updated field is the object update time and accepts both key spellings
     parentKind: 'spec',
     ticketNumbers: ['01'],
   });
+}
+
+test('the Updated field is the object update time and accepts both key spellings', () => {
+  const local = new Date(2026, 10, 29, 12, 5, 0).getTime();
+  const parsed = parseTimeTicket('**Updated**: 2026-11-29 12:05:00');
   assert.equal(parsed.fieldUpdatedAt, local);
   assert.doesNotMatch(parsed.findings.join(' '), /Updated/);
 
-  const chinese = parseMattMarkdown({
-    markdown: '# 01: Time\n\nType: task\nStatus: open\n更新时间：2026-11-29 12:05:00\n\nBody.\n',
-    kind: 'ticket',
-    relativePath: '.scratch/time/issues/01-time.md',
-    featureName: 'time',
-    ticketNumber: '01',
-    parentKind: 'spec',
-    ticketNumbers: ['01'],
-  });
+  const chinese = parseTimeTicket('更新时间：2026-11-29 12:05:00');
   assert.equal(chinese.fieldUpdatedAt, local);
 });
 
 test('an ISO Updated value is readable while an unparseable one falls back with a finding', () => {
-  const iso = parseMattMarkdown({
-    markdown: '# 01: Time\n\nType: task\nStatus: open\nUpdated: 2026-11-29T04:05:00Z\n\nBody.\n',
-    kind: 'ticket',
-    relativePath: '.scratch/time/issues/01-time.md',
-    featureName: 'time',
-    ticketNumber: '01',
-    parentKind: 'spec',
-    ticketNumbers: ['01'],
-  });
+  const iso = parseTimeTicket('Updated: 2026-11-29T04:05:00Z');
   assert.equal(iso.fieldUpdatedAt, Date.parse('2026-11-29T04:05:00Z'));
 
-  const offset = parseMattMarkdown({
-    markdown: '# 01: Time\n\nType: task\nStatus: open\nUpdated: 2026-11-29T12:05:00+08:00\n\nBody.\n',
-    kind: 'ticket',
-    relativePath: '.scratch/time/issues/01-time.md',
-    featureName: 'time',
-    ticketNumber: '01',
-    parentKind: 'spec',
-    ticketNumbers: ['01'],
-  });
+  const offset = parseTimeTicket('Updated: 2026-11-29T12:05:00+08:00');
   assert.equal(offset.fieldUpdatedAt, Date.parse('2026-11-29T12:05:00+08:00'));
 
-  const invalid = parseMattMarkdown({
-    markdown: '# 01: Time\n\nType: task\nStatus: open\nUpdated: 昨天下午\n\nBody.\n',
-    kind: 'ticket',
-    relativePath: '.scratch/time/issues/01-time.md',
-    featureName: 'time',
-    ticketNumber: '01',
-    parentKind: 'spec',
-    ticketNumbers: ['01'],
-  });
+  const invalid = parseTimeTicket('Updated: 昨天下午');
   assert.equal(invalid.fieldUpdatedAt, null);
   assert.match(invalid.findings.join(' '), /Updated/);
   assert.notEqual(invalid.recognition, '格式冲突');
 });
 
 test('a repeated Updated field is a conflict instead of taking the last value', () => {
-  const parsed = parseMattMarkdown({
-    markdown: '# 01: Time\n\nType: task\nStatus: open\nUpdated: 2026-11-29 12:05:00\nUpdated: 2026-11-30 12:05:00\n\nBody.\n',
-    kind: 'ticket',
-    relativePath: '.scratch/time/issues/01-time.md',
-    featureName: 'time',
-    ticketNumber: '01',
-    parentKind: 'spec',
-    ticketNumbers: ['01'],
-  });
+  const parsed = parseTimeTicket('Updated: 2026-11-29 12:05:00\nUpdated: 2026-11-30 12:05:00');
   assert.equal(parsed.recognition, '格式冲突');
   assert.equal(parsed.fieldUpdatedAt, null);
 });

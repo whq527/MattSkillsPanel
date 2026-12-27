@@ -100,9 +100,9 @@ function parent(overrides = {}) {
   };
 }
 
-function assertFullyExpanded(text) {
-  assert.doesNotMatch(text, /\{\{shared:/);
-  assert.doesNotMatch(text, /\{[a-zA-Z][a-zA-Z0-9]*\}/);
+function assertFullyExpanded(text, sample) {
+  assert.doesNotMatch(text, /\{\{shared:/, sample);
+  assert.doesNotMatch(text, /\{[a-zA-Z][a-zA-Z0-9]*\}/, sample);
 }
 
 test('ticket and direct spec implementation preserve the first implementation baseline', () => {
@@ -178,7 +178,7 @@ test('decision ticket types map to grill, research and prototype', () => {
     assert.equal(result.actionKind, kind);
     assert.equal(result.label, label);
     assert.ok(result.text.includes('.scratch/demo/issues/20-example.md'));
-    assertFullyExpanded(result.text);
+    assertFullyExpanded(result.text, kind);
   }
 });
 
@@ -242,11 +242,6 @@ test('Category: bug selects the bug action without a bug label', () => {
   assert.equal(result.actionKind, 'fix');
 });
 
-test('needs-info and ready-for-human map to supplement and takeover', () => {
-  assert.equal(buildActionPrompt(ticket({ status: 'needs-info' })).actionKind, 'supplement');
-  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human' })).actionKind, 'takeover');
-});
-
 test('a decision ticket parked at ready-for-human keeps its own action instead of the takeover', () => {
   // ready-for-human 只说「这一步必须有人参与」，不说明人要去做外部的事：
   // grilling 天生 HITL，人参与的方式是被盘问并拍板，按接手处理会把票导向「列人工清单」。
@@ -301,8 +296,7 @@ test('a task ticket in open or in-progress goes directly to implement, never way
       const result = buildActionPrompt(ticket({ status, ticketType: 'task', labels }));
       assert.equal(result.actionKind, 'implement', `${status} ${labels.join(',')}`);
       assert.equal(result.label, '实施');
-      assert.equal(result.command, '/implement');
-      assert.doesNotMatch(result.command, /wayfinder/);
+      assert.equal(result.command, '/implement', `${status} ${labels.join(',')}`);
       assertFullyExpanded(result.text);
     }
   }
@@ -407,14 +401,17 @@ test('suggestion review copies a read-only workspace discussion or the edited pr
   }).text, custom);
 });
 
-test('every built-in prompt starts with the command its card shows', () => {
-  const statuses = [
+function ticketPromptCases() {
+  return [
     ['needs-triage', ['bug']], ['ready-for-human', []], ['needs-info', []], ['open', ['bug']],
     ['open', ['wayfinder:task']], ['ready-for-agent', []], ['review', []], ['open', []],
   ];
-  for (const [status, labels] of statuses) {
+}
+
+test('every built-in prompt starts with the command its card shows', () => {
+  for (const [status, labels] of ticketPromptCases()) {
     const result = buildActionPrompt(ticket({ status, labels }));
-    assert.equal(result.command, result.text.split('\n', 1)[0].trim(), `${result.actionKind}`);
+    assert.equal(result.command, result.text.split('\n', 1)[0].trim(), `${status} ${labels.join(',')}`);
   }
   for (const kind of ['handoff1', 'handoff2', 'fixate', 'suggestionReview', 'checkup']) {
     const result = buildShortcutPrompt(kind, { timestamp: '20260101-000000-000', path: '.scratch/handoff/x.md' });
@@ -423,25 +420,18 @@ test('every built-in prompt starts with the command its card shows', () => {
   }
 });
 
-test('a ticket whose type cannot be confirmed has no action', () => {
-  const result = buildActionPrompt(ticket({ ticketType: null, recognition: '部分识别' }));
-  assert.equal(result.actionKind, null);
-  assert.match(result.unavailableReason, /类型/);
-});
-
-test('a format-conflict ticket has no action', () => {
-  const result = buildActionPrompt(ticket({ recognition: '格式冲突' }));
-  assert.equal(result.actionKind, null);
-  assert.match(result.unavailableReason, /格式冲突/);
-});
-
-test('an unreadable ticket has no action', () => {
-  for (const overrides of [{ status: '未读取' }, { readError: 'EACCES' }]) {
+for (const [name, overrides, reason] of [
+  ['unconfirmed type', { ticketType: null, recognition: '部分识别' }, /类型/],
+  ['format conflict', { recognition: '格式冲突' }, /格式冲突/],
+  ['unread status', { status: '未读取' }, /读取/],
+  ['EACCES', { readError: 'EACCES' }, /读取/],
+]) {
+  test(`ticket has no action: ${name}`, () => {
     const result = buildActionPrompt(ticket(overrides));
     assert.equal(result.actionKind, null);
-    assert.match(result.unavailableReason, /读取/);
-  }
-});
+    assert.match(result.unavailableReason, reason);
+  });
+}
 
 test('a partially recognised ticket whose Status is merely missing still gets an action', () => {
   const result = buildActionPrompt(ticket({
@@ -530,7 +520,6 @@ test('triage stays actionable when only the ownership is missing but the Type is
 });
 
 test('a confirmed-ownership ticket keeps its status ladder', () => {
-  assert.equal(buildActionPrompt(ticket({ status: 'ready-for-agent' })).actionKind, 'implement');
   assert.equal(buildActionPrompt(ticket({ status: 'needs-triage' })).actionKind, 'diagnose');
   assert.equal(buildActionPrompt(ticket({ status: 'ready-for-human' })).actionKind, 'takeover');
   assert.equal(buildActionPrompt(ticket({ status: 'needs-info' })).actionKind, 'supplement');
@@ -603,9 +592,6 @@ test('unmatched statuses fall through to the ask-matt router in one pass', () =>
     assert.match(result.text, /不要用首行的 ask-matt/);
     assertFullyExpanded(result.text);
   }
-  assert.equal(buildActionPrompt(ticket({ status: 'open', labels: ['wayfinder:task'] })).actionKind, 'implement');
-  assert.equal(buildActionPrompt(ticket({ status: 'in-progress', ticketType: 'task', labels: [] })).actionKind, 'implement');
-  assert.equal(buildActionPrompt(ticket({ status: 'review' })).actionKind, 'review');
 });
 
 test('unsplit specs offer a direct implement action reusing tpl.implement', () => {
@@ -687,8 +673,7 @@ test('the supplement action carries an absolute spec path but refuses unconfirme
 test('a spec carrying ready-for-agent is never given the ticket implement action', () => {
   for (const progress of [{ done: 0, total: 0, percent: 0 }, { done: 0, total: 3, percent: 0 }]) {
     const result = buildActionPrompt(parent({ status: 'ready-for-agent', progress }));
-    assert.ok(['specSplit', 'specExecute'].includes(result.actionKind));
-    assert.equal(result.actionKind === 'implement', false);
+    assert.ok(['specSplit', 'specExecute'].includes(result.actionKind), `total=${progress.total}`);
   }
 });
 
@@ -969,18 +954,11 @@ test('the synthetic unknown parent has no action', () => {
 });
 
 test('every ticket action kind produces text without leftover placeholders or shared markers', () => {
-  const statuses = [
-    ['needs-triage', ['bug']], ['ready-for-human', []], ['needs-info', []], ['open', ['bug']],
-    ['open', ['wayfinder:task']], ['ready-for-agent', []], ['review', []], ['open', []],
-  ];
-  for (const [status, labels] of statuses) {
+  for (const [status, labels] of ticketPromptCases()) {
     const result = buildActionPrompt(ticket({ status, labels }));
-    assert.ok(result.text, `status=${status} labels=${labels.join(',')}`);
-    assertFullyExpanded(result.text);
-  }
-  for (const ticketType of ['grilling', 'research', 'prototype']) {
-    const result = buildActionPrompt(ticket({ ticketType, labels: [] }));
-    assertFullyExpanded(result.text);
+    const sample = `status=${status} labels=${labels.join(',')}`;
+    assert.ok(result.text, sample);
+    assertFullyExpanded(result.text, sample);
   }
 });
 

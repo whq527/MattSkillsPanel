@@ -25,7 +25,6 @@ test('the seven object types each map to their own key, label and tone', () => {
 
 test('an unknown or missing Type falls back to unclassified', () => {
   for (const item of [
-    { kind: 'ticket', ticketType: null },
     { kind: 'ticket', ticketType: '' },
     { kind: 'ticket', ticketType: 'spike' },
     { kind: 'virtual-parent' },

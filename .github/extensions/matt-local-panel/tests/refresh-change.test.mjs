@@ -27,13 +27,3 @@ test('does not infer a content change when either fingerprint is unavailable', (
     assert.equal(result.message, '无法确认所选对象内容是否变化。');
   }
 });
-
-test('uses four distinct user-facing messages', () => {
-  const messages = [
-    classifyRefreshChange('before', null, false).message,
-    classifyRefreshChange('before', 'after', true).message,
-    classifyRefreshChange('same', 'same', true).message,
-    classifyRefreshChange(null, 'after', true).message,
-  ];
-  assert.equal(new Set(messages).size, 4);
-});

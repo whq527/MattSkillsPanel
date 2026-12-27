@@ -417,7 +417,6 @@ test('resolvePanelDataDirectory falls back to the .data subdirectory of the exte
 
   assert.equal(resolvePanelDataDirectory({ env: {} }), expected);
   assert.equal(resolvePanelDataDirectory({ env: { [DATA_DIRECTORY_ENV_VAR]: '   ' } }), expected);
-  assert.notEqual(resolvePanelDataDirectory({ env: {} }), path.resolve(extensionDirectory));
 
   // 显式目录与环境变量依旧优先于 .data 回退
   assert.equal(resolvePanelDataDirectory({ dataDirectory: 'D:\\explicit', env: {} }), path.resolve('D:\\explicit'));

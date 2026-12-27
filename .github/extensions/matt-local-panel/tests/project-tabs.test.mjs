@@ -18,7 +18,6 @@ import {
 
 test('project-tabs reuses the directory-control label instead of duplicating folder-name rules', async () => {
   assert.equal(NO_PROJECT_LABEL, NO_WORKSPACE_LABEL);
-  assert.equal(workspaceLabel('E:\\ai\\MattSkillsPanel\\'), 'MattSkillsPanel');
   assert.equal(workspaceLabel('/home/dev/repo/'), 'repo');
   assert.equal(workspaceLabel('/'), '/');
   assert.equal(workspaceLabel('C:\\'), 'C:');

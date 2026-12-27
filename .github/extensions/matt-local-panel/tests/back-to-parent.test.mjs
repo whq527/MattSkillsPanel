@@ -119,7 +119,7 @@ test('shows both stacked buttons in middle of expanded child list', () => {
 });
 
 test('shows only back-to-parent button at bottom of child list and clamps vertically as it exits', () => {
-  const atBottom = resolveBackToParentTarget({
+  const target = (childListBottom, position = {}) => resolveBackToParentTarget({
     viewport: VIEWPORT,
     groups: [{
       parentId: 'spec-a',
@@ -129,47 +129,28 @@ test('shows only back-to-parent button at bottom of child list and clamps vertic
       groupTop: -900,
       parentBottom: -760,
       childListTop: -752,
-      childListBottom: 688,
+      childListBottom,
       childContentLeft: 72,
+      ...position,
     }],
   });
+
+  const atBottom = target(688);
   assert.ok(atBottom);
   assert.equal(atBottom.showUp, true);
   assert.equal(atBottom.showDown, false);
   assert.equal(atBottom.top, 688 - BACK_TO_PARENT_BUTTON_SIZE);
 
-  const exiting = resolveBackToParentTarget({
-    viewport: VIEWPORT,
-    groups: [{
-      parentId: 'spec-a',
-      parentTitle: '规格 A',
-      expanded: true,
-      childCount: 6,
-      groupTop: -900,
-      parentBottom: -760,
-      childListTop: -752,
-      childListBottom: 220,
-      childContentLeft: 72,
-    }],
-  });
+  const exiting = target(220);
   assert.ok(exiting);
   assert.equal(exiting.showUp, true);
   assert.equal(exiting.showDown, false);
   assert.equal(exiting.top, 220 - BACK_TO_PARENT_BUTTON_SIZE);
 
-  const exited = resolveBackToParentTarget({
-    viewport: VIEWPORT,
-    groups: [{
-      parentId: 'spec-a',
-      parentTitle: '规格 A',
-      expanded: true,
-      childCount: 6,
-      groupTop: -1000,
-      parentBottom: -860,
-      childListTop: -852,
-      childListBottom: VIEWPORT.top + BACK_TO_PARENT_BUTTON_SIZE - 1,
-      childContentLeft: 72,
-    }],
+  const exited = target(VIEWPORT.top + BACK_TO_PARENT_BUTTON_SIZE - 1, {
+    groupTop: -1000,
+    parentBottom: -860,
+    childListTop: -852,
   });
   assert.equal(exited, null);
 });

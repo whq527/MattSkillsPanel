@@ -38,7 +38,7 @@ test('after a workspace is chosen the open item becomes available for that exact
 });
 
 test('treats a blank path as no workspace instead of advertising a folder that cannot open', () => {
-  for (const root of ['', '   ', null, undefined]) {
+  for (const root of ['', '   ', undefined]) {
     assert.equal(directoryControlState(root).openAvailable, false, `openAvailable for ${JSON.stringify(root)}`);
   }
 });

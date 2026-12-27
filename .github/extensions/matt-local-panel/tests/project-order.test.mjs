@@ -113,46 +113,34 @@ test('normalizeProjectOrder seeds from recent history (newest first) and prepend
 });
 
 test('normalizeProjectOrder keeps an established order on clicks, prepends newcomers and drops candidates that left', () => {
-  // 普通点击已有项目：最近历史 [B, A] 置顶，但顺序原样保留。
-  assert.deepEqual(
-    normalizeProjectOrder({ stored: ['D:\\B', 'D:\\A'], recent: ['D:\\B', 'D:\\A'], currentRoot: 'D:\\A', platform: 'win32' }),
-    { order: ['D:\\B', 'D:\\A'], usesStoredOrder: true },
-  );
-  // 新项目（不在存储顺序里）排前，其余已存项目相对顺序不变。
-  assert.deepEqual(
-    normalizeProjectOrder({ stored: ['D:\\B', 'D:\\A'], recent: ['D:\\C', 'D:\\A', 'D:\\B'], currentRoot: 'D:\\C', platform: 'win32' }),
-    { order: ['D:\\C', 'D:\\B', 'D:\\A'], usesStoredOrder: true },
-  );
-  // 多个缺失项按最近历史从新到旧排在已存项之前。
-  assert.deepEqual(
-    normalizeProjectOrder({ stored: ['D:\\B'], recent: ['D:\\E', 'D:\\D', 'D:\\A', 'D:\\B'], currentRoot: 'D:\\A', platform: 'win32' }),
-    { order: ['D:\\E', 'D:\\D', 'D:\\A', 'D:\\B'], usesStoredOrder: true },
-  );
-  // 当前项目不在历史里但已在顺序中：原位保留，不被置前。
-  assert.deepEqual(
-    normalizeProjectOrder({ stored: ['D:\\B', 'D:\\C', 'D:\\A'], recent: ['D:\\B', 'D:\\A'], currentRoot: 'D:\\C', platform: 'win32' }),
-    { order: ['D:\\B', 'D:\\C', 'D:\\A'], usesStoredOrder: true },
-  );
-  // 当前项目不在历史里也不在顺序中：缺失项最前。
-  assert.deepEqual(
-    normalizeProjectOrder({ stored: ['D:\\B', 'D:\\A'], recent: ['D:\\A'], currentRoot: 'D:\\C', platform: 'win32' }),
-    { order: ['D:\\C', 'D:\\A'], usesStoredOrder: true },
-  );
-  // 候选离开（被移出历史且不是当前）：从投影与写回结果剔除。
-  assert.deepEqual(
-    normalizeProjectOrder({ stored: ['D:\\B', 'D:\\C', 'D:\\A'], recent: ['D:\\A', 'D:\\B'], currentRoot: 'D:\\B', platform: 'win32' }),
-    { order: ['D:\\B', 'D:\\A'], usesStoredOrder: true },
-  );
-  // 离开后重新进入：按新加入排最前，不恢复旧位置。
-  assert.deepEqual(
-    normalizeProjectOrder({ stored: ['D:\\B', 'D:\\A'], recent: ['D:\\C', 'D:\\A', 'D:\\B'], currentRoot: 'D:\\B', platform: 'win32' }),
-    { order: ['D:\\C', 'D:\\B', 'D:\\A'], usesStoredOrder: true },
-  );
-  // 大小写身份一致：存储里的写法按首次出现保留，不会重复补入。
-  assert.deepEqual(
-    normalizeProjectOrder({ stored: ['d:\\a', 'D:\\B'], recent: ['D:\\A', 'D:\\B'], currentRoot: 'D:\\A', platform: 'win32' }),
-    { order: ['d:\\a', 'D:\\B'], usesStoredOrder: true },
-  );
+  function check(name, input, order) {
+    assert.deepEqual(normalizeProjectOrder({ ...input, platform: 'win32' }), { order, usesStoredOrder: true }, name);
+  }
+
+  check('普通点击已有项目：最近历史 [B, A] 置顶，但顺序原样保留',
+    { stored: ['D:\\B', 'D:\\A'], recent: ['D:\\B', 'D:\\A'], currentRoot: 'D:\\A' },
+    ['D:\\B', 'D:\\A']);
+  check('新项目（不在存储顺序里）排前，其余已存项目相对顺序不变',
+    { stored: ['D:\\B', 'D:\\A'], recent: ['D:\\C', 'D:\\A', 'D:\\B'], currentRoot: 'D:\\C' },
+    ['D:\\C', 'D:\\B', 'D:\\A']);
+  check('多个缺失项按最近历史从新到旧排在已存项之前',
+    { stored: ['D:\\B'], recent: ['D:\\E', 'D:\\D', 'D:\\A', 'D:\\B'], currentRoot: 'D:\\A' },
+    ['D:\\E', 'D:\\D', 'D:\\A', 'D:\\B']);
+  check('当前项目不在历史里但已在顺序中：原位保留，不被置前',
+    { stored: ['D:\\B', 'D:\\C', 'D:\\A'], recent: ['D:\\B', 'D:\\A'], currentRoot: 'D:\\C' },
+    ['D:\\B', 'D:\\C', 'D:\\A']);
+  check('当前项目不在历史里也不在顺序中：缺失项最前',
+    { stored: ['D:\\B', 'D:\\A'], recent: ['D:\\A'], currentRoot: 'D:\\C' },
+    ['D:\\C', 'D:\\A']);
+  check('候选离开（被移出历史且不是当前）：从投影与写回结果剔除',
+    { stored: ['D:\\B', 'D:\\C', 'D:\\A'], recent: ['D:\\A', 'D:\\B'], currentRoot: 'D:\\B' },
+    ['D:\\B', 'D:\\A']);
+  check('离开后重新进入：按新加入排最前，不恢复旧位置',
+    { stored: ['D:\\B', 'D:\\A'], recent: ['D:\\C', 'D:\\A', 'D:\\B'], currentRoot: 'D:\\B' },
+    ['D:\\C', 'D:\\B', 'D:\\A']);
+  check('大小写身份一致：存储里的写法按首次出现保留，不会重复补入',
+    { stored: ['d:\\a', 'D:\\B'], recent: ['D:\\A', 'D:\\B'], currentRoot: 'D:\\A' },
+    ['d:\\a', 'D:\\B']);
 });
 
 test('normalizeProjectOrder treats explicitly entered roots as newcomers even when a stale stored order still lists them', () => {

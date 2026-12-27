@@ -171,23 +171,17 @@ test('renders without anchors when no headings are supplied', () => {
   assert.equal(collect(host, (node) => node.tagName === 'H1').length, 1);
 });
 
+function demoSkills() {
+  return [
+    { name: 'manual-demo', command: '/manual-demo', summary: '只能由人调用', invocation: 'manual' },
+    { name: 'auto-demo', command: '/auto-demo', summary: '模型可自行触发', invocation: 'auto' },
+  ];
+}
+
 test('renders the invocation and installed badges in the command column immediately after each skill command', () => {
   const skillList = new FakeElement('ul');
   const renderSkillList = skillListRenderer(skillList);
-  const skills = [
-    {
-      name: 'manual-demo',
-      command: '/manual-demo',
-      summary: '只能由人调用',
-      invocation: 'manual',
-    },
-    {
-      name: 'auto-demo',
-      command: '/auto-demo',
-      summary: '模型可自行触发',
-      invocation: 'auto',
-    },
-  ];
+  const skills = demoSkills();
   const expectedLabels = ['主动', '被动'];
   const environment = {
     skillsDirectory: '/tmp/skills',
@@ -237,10 +231,7 @@ test('renders the invocation and installed badges in the command column immediat
 test('renders no environment badge when installed is null, while invocation badges and actions stay unchanged', () => {
   const skillList = new FakeElement('ul');
   const renderSkillList = skillListRenderer(skillList);
-  const skills = [
-    { name: 'manual-demo', command: '/manual-demo', summary: '只能由人调用', invocation: 'manual' },
-    { name: 'auto-demo', command: '/auto-demo', summary: '模型可自行触发', invocation: 'auto' },
-  ];
+  const skills = demoSkills();
 
   renderSkillList(skills, { skillsDirectory: null, provenance: 'unknown', installed: null });
 
