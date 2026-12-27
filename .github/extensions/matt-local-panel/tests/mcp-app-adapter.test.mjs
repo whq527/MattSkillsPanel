@@ -201,7 +201,7 @@ test('single-file HTML build produces CSP-safe artifact under 10 MiB without ext
   assert.match(built.html, /gx-v-D/, '单文件构建产物应包含原型 D 视觉类');
   assert.doesNotMatch(built.html, /尚未接入该接口/);
   assert.ok(built.html.includes(TOGGLE_AUX_PANE_METHOD), '单文件构建产物应包含侧边栏文件预览请求方法');
-  assert.ok(built.html.includes('--color-background-primary'), '单文件构建产物应映射宿主主题样式变量');
+  assert.match(built.html, /getHostContext/, '单文件构建产物应保留 MCP App 宿主主题信号读取');
 
   // Verify panel source code strictly stays pure-clipboard without any sendMessage / updateModelContext calls.
   for (const filename of [
@@ -1228,6 +1228,7 @@ test('MCP App preferences persist to plugin data dir across view restarts and sy
       getEffectiveTheme: () => effectiveTheme,
       getError: () => error,
       hooks: {
+        getSystemTheme: () => 'dark',
         applyFontSizeValue: (spec, value) => { fontSizes[spec.id] = value; },
         applyThemeSelection: (selected, effective) => {
           selectedTheme = selected;
@@ -1341,6 +1342,11 @@ test('MCP App preferences persist to plugin data dir across view restarts and sy
   assert.equal(dom2.cssVars.get('--color-background-primary'), '#fafafa');
   assert.equal(dom2.cssVars.get('--color-text-primary'), '#202020');
   assert.equal(dom2.cssVars.has('--color-border-primary'), false, '宿主切换主题后应清理上一主题遗留的 CSS 变量');
+  client2.emitHostContextChanged({ theme: null, styles: { variables: null } });
+  assert.equal(dom2.getEffectiveTheme(), 'dark');
+  assert.equal(dom2.cssVars.size, 0, '宿主撤回样式信号后应清除旧变量');
+  client2.emitHostContextChanged({ theme: 'light' });
+  assert.equal(dom2.getEffectiveTheme(), 'light', '恢复宿主主题信号后跟随模式应重新采用宿主主题');
 
   // Reset persists defaults to disk so a subsequent session recovers defaults.
   await coord2.reset();

@@ -433,6 +433,25 @@ test('system theme follows OS when the host has no theme and manual choices take
   assert.equal(systemListener, null);
 });
 
+test('host theme withdrawal returns system mode to OS and a restored host signal takes precedence again', async () => {
+  const mock = createMockAdapter();
+  const dom = createFakeDomHooks();
+  dom.hooks.getSystemTheme = () => 'light';
+  const coordinator = createPreferenceCoordinator(createHostSession(mock.adapter), dom.hooks);
+  await coordinator.restore();
+  coordinator.bindHostTheme();
+  mock.emitHostTheme({ theme: 'dark', styles: { '--host-surface': '#222' } });
+  assert.equal(dom.getEffectiveTheme(), 'dark');
+  mock.emitHostTheme(null);
+  assert.equal(dom.getEffectiveTheme(), 'light');
+  assert.equal(dom.cssVars.has('--host-surface'), false);
+  mock.emitHostTheme({ theme: 'dark' });
+  assert.equal(dom.getEffectiveTheme(), 'dark');
+  await coordinator.saveTheme('light');
+  mock.emitHostTheme(null);
+  assert.equal(dom.getEffectiveTheme(), 'light', '手动主题不受宿主信号撤回影响');
+});
+
 test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance headers, preferences endpoints, URL sync, clipboard and unload', async (t) => {
   const root = await createSampleWorkspace(t);
   const openedDirs = [];

@@ -127,13 +127,16 @@ function extractHostTheme(context) {
 
 function mergeHostTheme(previous, patch, clearStylesOnThemeChange = false) {
   if (!isRecord(patch)) return previous;
+  const explicitlyClearsTheme = Object.hasOwn(patch, 'theme') && patch.theme === null;
   const hasThemePatch = patch.theme === 'light' || patch.theme === 'dark';
   const { present: hasStylesPatch, variables } = extractRawStyleVariables(patch);
-  if (!hasThemePatch && !hasStylesPatch) return previous;
+  if (!hasThemePatch && !hasStylesPatch && !explicitlyClearsTheme) return previous;
 
-  const nextTheme = hasThemePatch ? patch.theme : (previous?.theme ?? null);
+  const nextTheme = explicitlyClearsTheme ? null : (hasThemePatch ? patch.theme : (previous?.theme ?? null));
   const themeChanged = Boolean(hasThemePatch && previous?.theme && patch.theme !== previous.theme);
-  const nextStyles = themeChanged && (hasStylesPatch || clearStylesOnThemeChange) ? {} : { ...(previous?.styles || {}) };
+  const nextStyles = explicitlyClearsTheme || (themeChanged && (hasStylesPatch || clearStylesOnThemeChange))
+    ? {}
+    : { ...(previous?.styles || {}) };
   if (hasStylesPatch && variables) {
     for (const [key, value] of Object.entries(variables)) {
       if (typeof value === 'string' && value.trim()) {
@@ -313,9 +316,7 @@ export function createMcpAppHostAdapter(options = {}) {
   const unbindHostContext = subscribeAppEvent(app, 'hostcontextchanged', (patch) => {
     const nextTheme = mergeHostTheme(currentHostTheme, patch, codexPluginMode);
     currentHostTheme = nextTheme;
-    if (nextTheme) {
-      hostThemeHub.emit(nextTheme);
-    }
+    hostThemeHub.emit(nextTheme);
   });
 
   function knownRecoveryRoot() {
@@ -641,13 +642,7 @@ export function createMcpAppHostAdapter(options = {}) {
   }
 
   function getHostTheme() {
-    const latestFromApp = extractHostTheme(app.getHostContext?.());
-    if (latestFromApp) {
-      currentHostTheme = mergeHostTheme(currentHostTheme, {
-        theme: latestFromApp.theme,
-        styles: { variables: latestFromApp.styles },
-      });
-    }
+    currentHostTheme = mergeHostTheme(currentHostTheme, app.getHostContext?.(), codexPluginMode);
     return currentHostTheme;
   }
 
