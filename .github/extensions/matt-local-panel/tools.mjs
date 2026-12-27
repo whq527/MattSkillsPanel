@@ -1078,6 +1078,7 @@ async function patchIssue(root, args, now = () => new Date()) {
       if (fieldLocations.blockedBy.metadata) replaceMetadataField(updatedLines, 'DSH-BLOCKED-BY', value);
     }
     let updated = updatedLines.join('');
+    const headerOnlyVersion = updated;
     let expectedBody = null;
     if (Object.hasOwn(expected, 'edits')) {
       const { headerText, bodyText } = splitHeaderAndBody(updated);
@@ -1109,7 +1110,7 @@ async function patchIssue(root, args, now = () => new Date()) {
         result = result.slice(0, start) + edit.newText.replace(/\r\n|\r|\n/g, before.eol) + result.slice(end);
       }
       expectedBody = result;
-      if (splitHeaderAndBody(updated).bodyText !== bodyText) return receipt('rejected', '编辑前正文解析不稳定，未写入。', { field: 'edits', reason: 'body_parse_changed' });
+      if (bodyText !== splitHeaderAndBody(before.text).bodyText) return receipt('rejected', '编辑前正文解析不稳定，未写入。', { field: 'edits', reason: 'body_parse_changed' });
       updated = `${headerText}${result}`;
     }
     if (Object.hasOwn(expected, 'body')) {
@@ -1122,20 +1123,41 @@ async function patchIssue(root, args, now = () => new Date()) {
       updated = candidate;
     }
     let commentInfo = null;
-    if (Object.hasOwn(expected, 'comment')) {
-      updatedLines = updated.split(/(?<=\n)/);
-      commentInfo = appendComment(updatedLines, { ...expected.comment, now });
-      updated = updatedLines.join('');
-    }
     const editedBody = Object.hasOwn(expected, 'edits') ? expectedBody : null;
-    const headerOnlyCandidate = splitHeaderAndBody(updated).bodyText;
-    if (Object.hasOwn(expected, 'edits') && headerOnlyCandidate !== editedBody) return receipt('rejected', '编辑结果会改变文件头解析，未写入。', { field: 'edits', reason: 'header_parse_changed' });
-    const noContentChange = updated === before.text;
+    if (Object.hasOwn(expected, 'body') || Object.hasOwn(expected, 'edits')) {
+      let bodyCandidateParsed;
+      let headerOnlyParsed;
+      try {
+        bodyCandidateParsed = await parseRecord(root, { feature, kind, relativePath, markdown: updated, number, entries });
+        headerOnlyParsed = await parseRecord(root, { feature, kind, relativePath, markdown: headerOnlyVersion, number, entries });
+      } catch (error) { return receipt('rejected', `无法核实正文修改不会更改受管字段：${errorMessage(error)}`, { field: 'body', reason: 'body_reparse_failed' }); }
+      const protectedKeys = ['title', 'status', 'labels', 'assignee', 'blockedBy', 'ticketType'];
+      const differs = bodyCandidateParsed.recognition === '格式冲突' || protectedKeys.some((key) => JSON.stringify(bodyCandidateParsed[key]) !== JSON.stringify(headerOnlyParsed[key]));
+      if (differs) return receipt('rejected', '正文修改改变了受管字段解析或引入格式冲突，未写入。', { field: 'body', reason: 'managed_field_changed' });
+      if (Object.hasOwn(expected, 'edits') && splitHeaderAndBody(updated).bodyText !== editedBody) return receipt('rejected', '编辑结果会改变文件头解析，未写入。', { field: 'edits', reason: 'header_parse_changed' });
+    }
+    const fieldsUnchanged = changedFields.every((field) => {
+      if (field === 'edits') return true;
+      if (field === 'type') return expected.type === parsed.ticketType;
+      if (field === 'title') return expected.title === parsed.title;
+      if (field === 'status') return normalized(expected.status) === normalized(parsed.status);
+      if (field === 'assignee') return normalized(expected.assignee) === normalized(parsed.assignee);
+      if (field === 'labels') return sameLabels(expected.labels, parsed.labels);
+      if (field === 'blockedBy') return normalizeBlocked(expected.blockedBy).join('|') === normalizeBlocked(parsed.blockedBy).join('|');
+      return false;
+    });
+    const editsOnlyNoop = Object.hasOwn(expected, 'edits') && editedBody === splitHeaderAndBody(before.text).bodyText && fieldsUnchanged;
+    const noContentChange = editsOnlyNoop && !Object.hasOwn(expected, 'comment');
     if (noContentChange) return receipt('saved', '请求无需写入。', {
       requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
       operation: 'patch', digestBefore: actualDigest, digestAfter: actualDigest, changedCount: 0,
       execution: 'not_executed', verification: 'not_required', reason: 'no_change', digest: actualDigest,
     });
+    if (Object.hasOwn(expected, 'comment')) {
+      updatedLines = updated.split(/(?<=\n)/);
+      commentInfo = appendComment(updatedLines, { ...expected.comment, now });
+      updated = updatedLines.join('');
+    }
     // 兜底：字段替换与评论追加都可能带走那一行（例如清空 Label 行时整行消失），结尾再确认一次。
     const hasStamp = () => locateLine(updated.split(/(?<=\n)/), (line) => valueOfFieldLine(line, UPDATED_FIELD_PATTERN) !== null);
     if (!hasStamp()) {
