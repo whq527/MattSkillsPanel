@@ -594,6 +594,32 @@ async function createIssue(root, args, now = () => new Date()) {
         relativePath, operation: 'create', digestBefore: args.reuse.expectedDigest, digestAfter: existingDigest,
         execution: 'conflict', verification: 'not_required', reason: 'digest_changed',
       });
+      let parsedExisting;
+      try {
+        parsedExisting = await parseRecord(root, { feature, kind, relativePath, markdown: existing.text, number, entries });
+      } catch (error) { return receipt('rejected', '无法核实复用目标格式。', { relativePath, execution: 'conflict', verification: 'not_required', reason: errorMessage(error) }); }
+      if (parsedExisting.recognition === '格式冲突') return receipt('rejected', '复用目标存在格式冲突。', { relativePath, findings: parsedExisting.findings, execution: 'conflict', verification: 'not_required', reason: 'format_conflict' });
+      const requested = [
+        ['status', args.status, parsedExisting.status],
+        ['assignee', args.assignee, parsedExisting.assignee],
+        ['labels', args.labels, parsedExisting.labels],
+        ['blockedBy', args.blockedBy, parsedExisting.blockedBy],
+        ['body', args.body, splitHeaderAndBody(existing.text).bodyText],
+      ];
+      const differs = requested.some(([key, value, actual]) => Object.hasOwn(args, key) && (
+        key === 'labels' ? JSON.stringify(checkedLabels(value)) !== JSON.stringify(actual)
+          : key === 'blockedBy' ? normalizeBlocked(checkedBlockedBy(value, kind, ticketType)).join('|') !== normalizeBlocked(actual).join('|')
+            : key === 'body' ? normalizedNewlines(value, existing.eol) !== normalizedNewlines(actual, existing.eol)
+              : String(value) !== String(actual ?? '')
+      ));
+      if (differs) return receipt('rejected', '复用目标不满足显式约束；请先核实后使用 issue_patch。', { relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_constraints_mismatch' });
+      if (kind === 'ticket' && parsedExisting.ticketType !== ticketType) return receipt('rejected', '复用目标票据类型不符。', { relativePath, execution: 'conflict', verification: 'not_required', reason: 'ticket_type_mismatch' });
+      const constraintsMatch = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+      if (kind === 'ticket' && (
+        (Object.hasOwn(args, 'status') && args.status !== parsedExisting.status)
+        || (Object.hasOwn(args, 'assignee') && args.assignee !== parsedExisting.assignee)
+        || (Object.hasOwn(args, 'labels') && !constraintsMatch(labelsForStatus(checkedLabels(args.labels), status), parsedExisting.labels))
+      )) return receipt('rejected', '复用目标不满足显式票据字段约束。', { relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_constraints_mismatch' });
       const lines = existing.text.split(/(?<=\n)/);
       replaceHeaderField(lines, UPDATED_FIELD_PATTERN, updated, existing.eol);
       const markdown = lines.join('');
@@ -632,10 +658,18 @@ async function createIssue(root, args, now = () => new Date()) {
     if (kind !== 'ticket') {
       const relativePath = relativeFeaturePath(feature, `${kind}.md`);
       if (args.reuse && args.reuse.relativePath !== relativePath) return receipt('rejected', '授权复用目标不是本次规格或地图路径。', { execution: 'conflict', verification: 'not_required', reason: 'reuse_target_mismatch' });
+      if (args.reuse) {
+        try { await readSafeBuffer(root, relativePath); }
+        catch (error) {
+          if (error.code === 'ENOENT') return receipt('rejected', '授权复用目标不存在，未退化为新建。', { relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_target_missing' });
+          throw error;
+        }
+      }
       const absolutePath = path.join(realDirectory, `${kind}.md`);
       try {
         const existing = readDocument(await readSafeBuffer(root, relativePath));
         const parsed = parseMattMarkdown({ markdown: existing.text, kind, relativePath, featureName: feature });
+        if (parsed.recognition === '格式冲突') return receipt('rejected', '已有文件存在格式冲突，未复用或覆盖。', { relativePath, findings: parsed.findings, execution: 'conflict', verification: 'not_required', reason: 'format_conflict' });
         if (await titleIsPresent(existing.text) && normalized(parsed.title) === normalized(title)) {
           if (Object.hasOwn(args, 'blockedBy')
             && normalizeBlocked(parsed.blockedBy).join('|') !== normalizeBlocked(blockedBy).join('|')) {
@@ -644,7 +678,10 @@ async function createIssue(root, args, now = () => new Date()) {
           return reuseExisting({ relativePath, absolutePath, existing, message: `${kind === 'spec' ? '规格' : '探索地图'}已存在，复用原文件。` });
         }
         return receipt('rejected', `${kind === 'spec' ? '规格' : '探索地图'}文件已存在且标题不同，未覆盖原文件。`, { relativePath });
-      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        if (args.reuse) return receipt('rejected', '授权复用目标不存在，未退化为新建。', { relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_target_missing' });
+      }
       if (kind === 'spec') {
         const failure = await dependencyGraphError(root, relativePath, feature, ownerKind, null, blockedBy);
         if (failure) return receipt('rejected', failure.message, failure.data);
@@ -684,19 +721,31 @@ async function createIssue(root, args, now = () => new Date()) {
       return receipt('rejected', '授权复用目标不存在，未退化为新建。', { relativePath: args.reuse.relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_target_missing' });
     }
     const info = ticketNumberInfo(entries);
+    const matches = [];
     for (const { entry, number } of info.numbered) {
       const relativePath = relativeFeaturePath(feature, `issues/${entry.name}`);
       try {
         const existing = readDocument(await readSafeBuffer(root, relativePath));
         const parsed = await parseRecord(root, { feature, kind: 'ticket', relativePath, markdown: existing.text, number, entries });
-        if (parsed.ticketType === ticketType && normalized(parsed.title) === normalized(title)) {
-          return reuseExisting({
-            relativePath, absolutePath: path.join(realDirectory, entry.name), existing,
-            message: '相同类型和标题的票据已存在，复用原文件。', number, entries,
-          });
+        if (parsed.recognition === '格式冲突') {
+          if (args.reuse?.relativePath === relativePath) return receipt('rejected', '授权目标存在格式冲突。', { relativePath, findings: parsed.findings, execution: 'conflict', verification: 'not_required', reason: 'format_conflict' });
+          continue;
         }
+        if (normalized(parsed.title) === normalized(title)) matches.push({ entry, number, relativePath, absolutePath: path.join(realDirectory, entry.name), existing, parsed });
       } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     }
+    if (matches.length > 1) return receipt('rejected', '发现多个同名候选，需维护者消歧。', {
+      relativePaths: matches.map((match) => match.relativePath), execution: 'conflict', verification: 'not_required', reason: 'multiple_candidates',
+    });
+    if (args.reuse) {
+      const target = matches.find((match) => match.relativePath === args.reuse.relativePath);
+      if (!target) return receipt('rejected', '授权目标标题或票据类型不符，未复用或新建。', { relativePath: args.reuse.relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_target_mismatch' });
+      if (target.parsed.ticketType !== ticketType) return receipt('rejected', '授权目标票据类型不符。', { relativePath: target.relativePath, execution: 'conflict', verification: 'not_required', reason: 'ticket_type_mismatch' });
+      return reuseExisting({ ...target, message: '相同类型和标题的票据已存在，复用原文件。', entries });
+    }
+    if (matches.length) return receipt('rejected', matches.length > 1 ? '发现多个同名候选，需明确指定具体目标。' : '发现同名目标；复用必须针对具体目标授权。', {
+      relativePaths: matches.map((match) => match.relativePath), execution: 'conflict', verification: 'not_required', reason: matches.length > 1 ? 'multiple_candidates' : 'reuse_not_authorized',
+    });
     const occupied = new Set(info.counts.keys());
     let allocated = 1;
     while (occupied.has(String(allocated).padStart(2, '0'))) allocated += 1;
@@ -1142,6 +1191,14 @@ const schemas = {
       labels: { type: 'array', items: { type: 'string' } }, assignee: { type: 'string' },
       blockedBy: BLOCKED_BY_SCHEMA,
       body: { type: 'string' }, requestId: { type: 'string' },
+      reuse: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          relativePath: { type: 'string', minLength: 1 },
+          expectedDigest: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+        },
+        required: ['relativePath', 'expectedDigest'],
+      },
     }, required: ['feature', 'kind', 'title'],
     allOf: [{ if: { properties: { kind: { const: 'ticket' } }, required: ['kind'] }, then: { required: ['ticketType'] } }],
   },

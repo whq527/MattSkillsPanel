@@ -94,13 +94,40 @@ test('create writes spec, map, task, and exploration tickets with minimal number
 test('create requires explicit reuse authorization for a same-title ticket', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
-  const original = validTask('Same title').replace('Updated:', 'Updated:');
+  const original = validTask('Same title');
   const file = await put(root, 'demo', 'issues/01-same-title.md', original);
   const rejected = await call(tools, 'create', {
     feature: 'demo', kind: 'ticket', ticketType: 'task', title: 'Same title', body: 'Different constraints',
   }, root);
   assert.equal(rejected.status, 'rejected');
   assert.equal(rejected.data.execution, 'conflict');
+  assert.equal(await readFile(file, 'utf8'), original);
+});
+
+test('create rejects same-title tickets of another type, ambiguous candidates, stale reuse, and missing authorized targets', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const one = validTask('Collision');
+  const onePath = await put(root, 'collision', 'issues/01-collision.md', one);
+  const mismatch = await call(tools, 'create', { feature: 'collision', kind: 'ticket', ticketType: 'research', title: 'Collision' }, root);
+  assert.equal(mismatch.status, 'rejected');
+  assert.equal((await fileNames(path.join(root, '.scratch', 'collision', 'issues'))).length, 1);
+  const before = await readFile(onePath, 'utf8');
+  const stale = await call(tools, 'create', { feature: 'collision', kind: 'ticket', ticketType: 'task', title: 'Collision', reuse: { relativePath: '.scratch/collision/issues/01-collision.md', expectedDigest: '0'.repeat(64) } }, root);
+  assert.equal(stale.data.reason, 'digest_changed');
+  assert.equal(await readFile(onePath, 'utf8'), before);
+  const missing = await call(tools, 'create', { feature: 'collision', kind: 'ticket', ticketType: 'task', title: 'New title', reuse: { relativePath: '.scratch/collision/issues/99-missing.md', expectedDigest: '0'.repeat(64) } }, root);
+  assert.equal(missing.data.reason, 'reuse_target_missing');
+  assert.equal((await fileNames(path.join(root, '.scratch', 'collision', 'issues'))).length, 1);
+});
+
+test('create rejects an authorized reuse when explicit creation constraints differ', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const file = await put(root, 'constraints', 'spec.md', '# Existing\n\nStatus: open\n\nBody.\n');
+  const original = await readFile(file, 'utf8');
+  const result = await call(tools, 'create', { feature: 'constraints', kind: 'spec', title: 'Existing', status: 'closed', body: 'Other body', reuse: { relativePath: '.scratch/constraints/spec.md', expectedDigest: hash(original) } }, root);
+  assert.equal(result.status, 'rejected');
   assert.equal(await readFile(file, 'utf8'), original);
 });
 
@@ -272,10 +299,13 @@ test('issue_create reuse stamps a missing Updated row and refreshes an expired o
   for (const [isoTime, localText, ticketTitle] of stages) {
     clock.value = new Date(isoTime);
     const expectedAt = Date.parse(isoTime);
-    const reusedSpec = await call(tools, 'create', { feature: 'reuse-stamp', kind: 'spec', title: 'Reuse spec' }, root);
-    const reusedMap = await call(tools, 'create', { feature: 'reuse-stamp', kind: 'map', title: 'Reuse map' }, root);
+    const specDoc = await call(tools, 'get', { feature: 'reuse-stamp', kind: 'spec' }, root);
+    const mapDoc = await call(tools, 'get', { feature: 'reuse-stamp', kind: 'map' }, root);
+    const ticketDoc = await call(tools, 'get', { feature: 'reuse-stamp', kind: 'ticket', number: 1 }, root);
+    const reusedSpec = await call(tools, 'create', { feature: 'reuse-stamp', kind: 'spec', title: 'Reuse spec', reuse: { relativePath: specDoc.data.relativePath, expectedDigest: specDoc.data.digest } }, root);
+    const reusedMap = await call(tools, 'create', { feature: 'reuse-stamp', kind: 'map', title: 'Reuse map', reuse: { relativePath: mapDoc.data.relativePath, expectedDigest: mapDoc.data.digest } }, root);
     const reusedTicket = await call(tools, 'create', {
-      feature: 'reuse-stamp', kind: 'ticket', ticketType: 'task', title: ticketTitle,
+      feature: 'reuse-stamp', kind: 'ticket', ticketType: 'task', title: ticketTitle, reuse: { relativePath: ticketDoc.data.relativePath, expectedDigest: ticketDoc.data.digest },
     }, root);
 
     for (const [result, filePath] of [[reusedSpec, specPath], [reusedMap, mapPath], [reusedTicket, ticketPath]]) {
@@ -293,7 +323,8 @@ test('issue_create reuse stamps a missing Updated row and refreshes an expired o
 test('issue_create reuse reports a partial receipt instead of saved when the refreshed Updated cannot be read back', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools({ now: () => new Date('2026-11-29T04:05:00.000Z') });
-  await put(root, 'reuse-mismatch', 'spec.md', '# Mismatch spec\r\n\r\nStatus: open\r\n\r\nSpec body.\r\n');
+  const mismatch = '# Mismatch spec\r\n\r\nStatus: open\r\n\r\nSpec body.\r\n';
+  await put(root, 'reuse-mismatch', 'spec.md', mismatch);
   await put(
     root,
     'reuse-mismatch',
@@ -301,8 +332,10 @@ test('issue_create reuse reports a partial receipt instead of saved when the ref
     '# 01: Duplicate Updated\r\n\r\nType: task\r\nStatus: needs-triage\r\nUpdated: 2026-11-20 08:00:00\r\nUpdated: 2026-11-21 09:00:00\r\n\r\nTask body.\r\n',
   );
 
+  const mismatchDoc = await call(tools, 'get', { feature: 'reuse-mismatch', kind: 'ticket', number: 1 }, root);
   const result = await call(tools, 'create', {
     feature: 'reuse-mismatch', kind: 'ticket', ticketType: 'task', title: 'Duplicate Updated',
+    reuse: { relativePath: mismatchDoc.data.relativePath, expectedDigest: mismatchDoc.data.digest },
   }, root);
   assert.notEqual(result.status, 'saved', JSON.stringify(result));
   assert.equal(result.status, 'partial');
@@ -328,7 +361,8 @@ test('issue_create reuse preserves every other byte, BOM state, and line-ending 
     let previousBytes = await readFile(filePath);
     for (const [isoTime, localText] of stages) {
       clock.value = new Date(isoTime);
-      const result = await call(tools, 'create', { feature, kind: 'spec', title }, root);
+      const currentDoc = await call(tools, 'get', { feature, kind: 'spec' }, root);
+      const result = await call(tools, 'create', { feature, kind: 'spec', title, reuse: { relativePath: currentDoc.data.relativePath, expectedDigest: currentDoc.data.digest } }, root);
       assert.equal(result.status, 'saved', `${feature}: ${JSON.stringify(result)}`);
       assert.equal(result.data.reused, true);
       assert.equal(result.data.updatedAt, Date.parse(isoTime));
@@ -802,7 +836,8 @@ test('create is idempotent by ticket type and normalized title; list returns sum
   await put(root, 'repeat', 'spec.md', '# Spec\n\nSpec body.\n');
   const first = await call(tools, 'create', { feature: 'repeat', kind: 'ticket', ticketType: 'task', title: 'Same Title', body: 'First description.' }, root);
   const filesBefore = await fileNames(path.join(root, '.scratch', 'repeat', 'issues'));
-  const second = await call(tools, 'create', { feature: 'repeat', kind: 'ticket', ticketType: 'task', title: ' same   title ', body: 'Different body.' }, root);
+  const firstDoc = await call(tools, 'get', { feature: 'repeat', kind: 'ticket', number: first.data.number }, root);
+  const second = await call(tools, 'create', { feature: 'repeat', kind: 'ticket', ticketType: 'task', title: ' same   title ', reuse: { relativePath: firstDoc.data.relativePath, expectedDigest: firstDoc.data.digest } }, root);
   assert.equal(first.status, 'saved');
   assert.equal(second.status, 'saved');
   assert.equal(second.data.reused, true);
