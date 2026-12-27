@@ -154,7 +154,7 @@ function containerValues(item, kind, root) {
     const parts = String(item.relativePath || '').split('/');
     values.n = parts.at(-2) || '未记录';
     values.title = item.title || '未命名探索地图';
-    values.subIssue = '同目录 `issues/NN-slug.md` 正文写 `Type: research` / `Type: prototype` / `Type: grilling` / `Type: task`，面板据此把它挂到 map.md 下';
+    values.subIssue = '同目录 `issues/NN-slug.md` 中，`Type: research`、`Type: prototype`、`Type: grilling` 归 `map.md`。`Type: task` 归唯一父级，`map.md` 与 `spec.md` 并存时仅带 `wayfinder:task` 的任务票归地图，其余归规格。';
   }
   return values;
 }

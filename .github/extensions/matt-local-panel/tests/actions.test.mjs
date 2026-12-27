@@ -928,6 +928,9 @@ test('an empty map gets the inspect action instead of a raw placeholder error', 
   assert.equal(result.actionKind, 'mapInspect');
   assert.ok(result.text.includes('.scratch/demo/map.md'));
   assert.ok(result.text.includes('demo'), 'the container number comes from the feature directory');
+  assert.match(result.text, /Type: task.*map\.md.*spec\.md.*wayfinder:task/);
+  assert.match(result.text, /读回票据.*归属.*数量.*状态.*Blocked by/);
+  assert.doesNotMatch(result.text, /面板计数|确认面板|详情页|不再为 0\/0/);
   assertFullyExpanded(result.text);
 });
 

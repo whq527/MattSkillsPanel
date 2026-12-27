@@ -168,6 +168,17 @@ test('the default map-to-spec prompt covers the safe handoff contract', () => {
   assert.match(text, /\{\{shared:sharedTools\}\}/);
 });
 
+test('map inspection and checkup use ticket ownership without requiring a map inventory', () => {
+  const templates = new Map(listPromptTemplates().map(({ id, text }) => [id, text]));
+  const inspect = templates.get('mapInspect');
+  assert.match(inspect, /暂不拆票.*保留现状/);
+  assert.match(inspect, /issue_list.*含已关闭项/);
+  const checkup = templates.get('checkup');
+  assert.match(checkup, /地图正文无需列出开放票/);
+  assert.match(checkup, /Type: task.*唯一父级.*wayfinder:task.*归地图.*归规格/);
+  assert.doesNotMatch(checkup, /map\.md 的清单|没有被任何 map\.md/);
+});
+
 test('issue prompts use the local Matt MCP tool names and supported operations', () => {
   const templates = new Map(listPromptTemplates().map(({ id, text }) => [id, text]));
   const allText = [...templates.values()].join('\n');
