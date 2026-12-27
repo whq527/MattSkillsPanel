@@ -1662,13 +1662,17 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   color: var(--ink);
-  background: var(--surface);
+  background: var(--card);
   text-align: left;
   font-weight: 400;
 }
 .object-card:hover, .object-card:hover:not(:disabled) { color: var(--hover-ink); border-color: var(--accent); background: var(--hover-bg); transform: none; box-shadow: none; }
-.object-card:active { transform: scale(.99); }
+.object-card:active:not(:disabled) { transform: scale(.99); }
+.object-card:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: -4px; }
 .object-card[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.object-card[aria-pressed="true"]:hover:not(:disabled) { color: var(--ink); border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.object-card[aria-pressed="true"] .card-title, .object-card[aria-pressed="true"] .card-path { color: var(--ink); }
+.object-card:disabled, .object-card[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
 .object-entry { position: relative; }
 .card-tools {
   position: absolute;
@@ -2439,6 +2443,10 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
    以及靠纯色填充表达的命中刻度。这里只修这两处，其余交给系统。
    mark 的显式规则放在文末，是为了压过 .markdown-body a 的 LinkText。 */
 @media (forced-colors: active) {
+  .object-card[aria-pressed="true"] { color: ButtonText; background: ButtonFace; outline: 2px solid Highlight; outline-offset: -2px; }
+  .object-card[aria-pressed="true"] .card-title, .object-card[aria-pressed="true"] .card-path { color: ButtonText; }
+  .object-card--hit { border-left: 4px solid Highlight; }
+  .object-card:focus-visible { outline: 3px dashed Highlight; outline-offset: -4px; }
   .markdown-body mark.search-hit {
     color: HighlightText;
     background: Highlight;
