@@ -766,7 +766,11 @@ button:is(.toolbar-button,.directory-actions-toggle,.secondary-button,.card-acti
 #new-bug { color: var(--bug-button-ink); background: var(--bug-button-bg); border-color: currentColor; }
 #new-bug:hover:not(:disabled) { background: var(--bug-button-hover); }
 #new-bug:active:not(:disabled) { background: var(--bug-button-pressed); }
-button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
+button:disabled { cursor: not-allowed; opacity: 1; box-shadow: none; border-style: dashed; color: #70675a; background: #eae5da; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) button:disabled { color: #bcb3a2; background: #393631; }
+}
+:root[data-theme="dark"] button:disabled { color: #bcb3a2; background: #393631; }
 button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .secondary-button {
   flex: none;
@@ -1194,6 +1198,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 }
 .card-search-mode:hover:not(:disabled) { color: var(--hover-ink); background: var(--hover-bg); transform: none; box-shadow: none; }
 .card-search-mode[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.card-search-mode[aria-pressed="true"]:is(:hover,:active):not(:disabled) { color: var(--on-accent); background: var(--accent-hover); border-color: var(--accent); }
 .card-search-mode:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .card-search-clear {
   display: inline-grid;
@@ -1261,6 +1266,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   color: var(--accent);
   background: var(--accent-soft);
 }
+.filter-chip[aria-pressed="true"]:is(:hover,:active):not(:disabled) { color: var(--on-accent); background: var(--accent-hover); border-color: var(--accent); }
 .filter-chip:active:not(:disabled) { transform: translateY(1px); box-shadow: none; }
 .filter-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .card-filter-extra, .card-sort-controls {
@@ -1506,18 +1512,15 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   padding: 2px 10px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  color: var(--ink);
-  background: var(--surface);
+  color: var(--button-ink);
+  background: var(--button-paper);
   font-size: .76rem;
 }
-.skill-detail-open:not(:hover):not(:active):not(:disabled), .skill-load:not(:hover):not(:active):not(:disabled) { color: var(--button-ink); background: var(--button-paper); }
 .skill-detail-open:hover:not(:disabled), .skill-load:hover:not(:disabled) { color: var(--button-hover-ink); background: var(--button-hover); border-color: var(--line-strong); }
-.skill-detail-open:active:not(:disabled) { color: var(--button-press-ink); background: var(--button-press); }
-.skill-detail-open:disabled { color: var(--muted); background: var(--surface-muted); border-color: var(--line); }
+.skill-detail-open:active:not(:disabled), .skill-load:active:not(:disabled) { color: var(--button-press-ink); background: var(--button-press); }
+.skill-detail-open:disabled, .skill-load:disabled { color: var(--muted); background: var(--surface-muted); border-color: var(--line); }
 .skill-detail-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
-.skill-load:active:not(:disabled) { color: var(--button-press-ink); background: var(--button-press); }
-.skill-load:disabled { color: var(--muted); background: var(--surface-muted); border-color: var(--line); }
 .skill-load:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 #close-skill-view { margin-block-start: 6px; margin-inline-end: 5px; }
 .skill-detail {
@@ -1859,6 +1862,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   white-space: nowrap;
 }
 .card-action-button:hover:not(:disabled) { color: var(--on-accent); background: var(--accent-hover); }
+#confirm-root:active:not(:disabled), #prompt-template-save:active:not(:disabled), .card-action-button:not(.card-action-button--secondary):active:not(:disabled) { color: var(--on-accent); background: var(--accent-hover); border-color: var(--frame); }
 .card-action-button:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 1px 0 var(--frame); }
 .card-action-button:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
 /* 规格卡片的第二个动作：与主按钮并列但用纸面底色区分，caption 说明它做什么、命令仍可见。 */
@@ -2375,7 +2379,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   /* 深色纸面上浅灰悬停几乎看不出变化：换成偏青蓝的饱和底配亮青绿文字，对比度 8.5:1。 */
   --hover-bg: #4A5358;
   --hover-ink: #E1E9E8;
-  --focus-ring: var(--color-ring-primary, #B9D5B2);
+  --focus-ring: #F2CB85;
   --scrollbar-track: #34322E;
   --scrollbar-rail-edge: #625E56;
   --scrollbar-thumb: #817B70;
@@ -2448,7 +2452,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
     /* 深色纸面上浅灰悬停几乎看不出变化：换成偏青蓝的饱和底配亮青绿文字，对比度 8.5:1。 */
     --hover-bg: #4A5358;
     --hover-ink: #E1E9E8;
-    --focus-ring: var(--color-ring-primary, #B9D5B2);
+    --focus-ring: #F2CB85;
     --scrollbar-track: #34322E;
     --scrollbar-rail-edge: #625E56;
     --scrollbar-thumb: #817B70;
@@ -2485,6 +2489,8 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
    以及靠纯色填充表达的命中刻度。这里只修这两处，其余交给系统。
    mark 的显式规则放在文末，是为了压过 .markdown-body a 的 LinkText。 */
 @media (forced-colors: active) {
+  :is(.filter-chip,.card-search-mode)[aria-pressed="true"] { color: ButtonText; background: ButtonFace; border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
+  :is(.filter-chip,.card-search-mode)[aria-pressed="true"]:focus-visible { outline: 3px double Highlight; outline-offset: 1px; }
   .object-card[aria-pressed="true"] { color: ButtonText; background: ButtonFace; outline: 2px solid Highlight; outline-offset: -2px; }
   .object-card[aria-pressed="true"] .card-title, .object-card[aria-pressed="true"] .card-path { color: ButtonText; }
   .object-card--hit { border-left: 4px solid Highlight; }
