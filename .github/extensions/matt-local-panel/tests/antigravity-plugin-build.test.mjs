@@ -380,7 +380,7 @@ test('built plugin starts standalone outside the repository and passes MCP initi
   const appTools = allTools.filter((tool) => tool._meta?.ui?.visibility?.includes('app'));
   assert.deepEqual(
     modelTools.map((tool) => tool.name),
-    ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel'],
+    ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many', 'open_panel'],
   );
   assert.ok(modelTools.find(({ name }) => name === 'issue_list').inputSchema.properties.compact);
   assert.equal(modelTools.find(({ name }) => name === 'issue_get_many').annotations.readOnlyHint, true);

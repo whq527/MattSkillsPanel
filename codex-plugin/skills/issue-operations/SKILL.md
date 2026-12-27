@@ -7,7 +7,7 @@ description: Use when listing, reading, creating, or updating local Markdown spe
 
 In Codex, use `$matt-panel:issue-operations` to invoke this skill explicitly. Use the tool names exposed by the host.
 
-Call `issue_create`, `issue_create_many`, `issue_get`, `issue_get_many`, `issue_list` and `issue_patch` under `mcp__matt` (flat form `mcp__matt__issue_*`).
+Call `issue_create`, `issue_create_many`, `issue_get`, `issue_get_many`, `issue_list`, `issue_patch` and `issue_patch_many` under `mcp__matt` (flat form `mcp__matt__issue_*`).
 
 Pass the user's confirmed absolute workspace `root` every time. Ask if the root is unclear. Verify it independently of the server cwd, MCP roots, and panel history. Make all ticket writes through the tools. They maintain `Updated`.
 
@@ -16,6 +16,7 @@ Pass the user's confirmed absolute workspace `root` every time. Ask if the root 
 - `issue_create_many` takes `root` and dependency-ordered `items`. Give each a unique `requestId`. In `blockedBy`, use `{"requestId":"base"}` for an earlier ticket in the same feature. Verify actual numbers and dependencies by batch read before referencing them across batches.
 - `issue_create` with `{"root":"C:/work/project","feature":"example","kind":"ticket","ticketType":"task","title":"Example","body":"Acceptance criteria"}`.
 - `issue_get` with `{"root":"C:/work/project","feature":"example","kind":"ticket","number":1,"includeBody":false}` returns one `markdown` value and omits the duplicate `body` field. Omit `includeBody` (or use `true`) when both are useful.
+- `issue_patch_many` takes `root` and independent `items`. Use the single-patch fields and digests with a unique `requestId` per item. Combine edits to each target. Verify results individually before synchronizing sources in a separate batch.
 - `issue_patch` with `{"root":"C:/work/project","feature":"example","kind":"ticket","number":1,"expectedDigest":"<latest digest>","bodyDigest":"<latest digest>","body":"New acceptance criteria"}`.
 
 For a read-only inventory, allow only `issue_list`, `issue_get_many` and `issue_get`. Check the host's tool schemas. With `compact: true`, follow `nextCursor` using `cursor` and check `scanComplete` and `errors` even on the last page. Batch only the identities. Follow `nextIndex` for remaining items and each item's `nextCursor` for more Markdown. Discard fragments on a digest change. Relist and read only changed, new or missing items. If batch reading is unavailable, use `issue_get` per item. If compact listing is unavailable, use the legacy list and disclose gaps in scan and change verification.

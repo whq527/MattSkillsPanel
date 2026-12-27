@@ -7,7 +7,7 @@
 ## 功能
 
 - 本地面板：浏览项目的规格、任务票和项目文档，支持搜索和过滤。
-- MCP 工具：`issue_create`、`issue_create_many`、`issue_get`、`issue_get_many`、`issue_list`、`issue_patch`、`open_panel`。
+- MCP 工具：`issue_create`、`issue_create_many`、`issue_get`、`issue_get_many`、`issue_list`、`issue_patch`、`issue_patch_many`、`open_panel`。
 - 票据保存在工作区的 `.scratch/<feature>/` 下，用 Markdown 保存，通过内容指纹 `digest` 做乐观并发校验。
 - 可打包为 Antigravity 或 Codex 插件，并同步到本机的插件目录。
 
@@ -39,7 +39,7 @@ npm run sync:plugin     # 同步插件到本机（Windows 下也可运行 sync-a
 
 运行 `sync-codex-plugin.bat` 构建、校验并同步到 `%USERPROFILE%` 下的个人市场。脚本使用 Codex 桌面端附带的 CLI 或 PATH 中的 Codex CLI 自动安装 **Matt Panel**，并核对启用状态和安装缓存。已有生效的全局 `mcp_servers.matt` 时，先在 Codex 配置中停用它，再重试。也可分别运行 `npm run build:codex-plugin`、`npm run verify:codex-plugin` 和 `npm run sync:codex-plugin`。
 
-个人源只有在分发内容改变时才升版。安装或升级后，打开 Codex。如果 Codex 正在运行，请完全退出再重开。同步输出分别报告个人源、安装状态与待核实的桌面加载状态。用已安装的 `issue_list` 在确认的工作区查询 `data.pluginVersion`，并核对 MCP 初始化版本与操作指引、`$matt-panel:issue-operations`，以及安装缓存中的清单和 Skill。CLI 可直接使用五个票据工具。卸载遇到文件占用时，先退出相关 Codex 会话并等 Matt MCP 服务退出，再用宿主的卸载入口重试。
+个人源只有在分发内容改变时才升版。安装或升级后，打开 Codex。如果 Codex 正在运行，请完全退出再重开。同步输出分别报告个人源、安装状态与待核实的桌面加载状态。用已安装的 `issue_list` 在确认的工作区查询 `data.pluginVersion`，并核对 MCP 初始化版本与操作指引、`$matt-panel:issue-operations`，以及安装缓存中的清单和 Skill。CLI 可直接使用七个票据工具。卸载遇到文件占用时，先退出相关 Codex 会话并等 Matt MCP 服务退出，再用宿主的卸载入口重试。
 
 ## 核对只读盘点能力
 

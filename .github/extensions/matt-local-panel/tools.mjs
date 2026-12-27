@@ -387,9 +387,9 @@ function safeComment(comment) {
   if (typeof comment.text !== 'string' || !comment.text.trim()) throw new Error('comment.text 必须是非空文本。');
   return { author, text: comment.text };
 }
-async function dependencyGraphError(root, relativePath, feature, kind, ticketNumber, references) {
+async function dependencyGraphError(root, relativePath, feature, kind, ticketNumber, references, graph) {
   if (!references.length) return null;
-  const { result } = await scanWorkspace(root);
+  const result = graph ?? (await scanWorkspace(root)).result;
   const records = [...result.parents, ...result.tickets];
   const recordsByPath = new Map(records.map((record) => [record.relativePath.toLowerCase(), record]));
   const ticketsByFeature = new Map();
@@ -941,7 +941,7 @@ async function listIssues(root, args) {
   });
 }
 
-async function patchIssue(root, args, now = () => new Date()) {
+function checkedPatch(args) {
   assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'requestId', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'edits', 'bodyDigest', 'comment']);
   if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim())) throw new Error('requestId 必须是非空文本。');
   const feature = featureValue(args.feature);
@@ -960,6 +960,13 @@ async function patchIssue(root, args, now = () => new Date()) {
       }
     }
   }
+  return { feature, kind, changedFields };
+}
+
+async function patchIssue(root, args, now = () => new Date()) {
+  const checked = checkedPatch(args);
+  if (checked.status === 'rejected') return checked;
+  const { feature, kind, changedFields } = checked;
   if ((Object.hasOwn(args, 'body') || Object.hasOwn(args, 'edits')) && args.bodyDigest !== args.expectedDigest) {
     return receipt('rejected', '替换正文必须提供与 expectedDigest 完全相同的 bodyDigest。', { expectedDigest: args.expectedDigest ?? null, bodyDigest: args.bodyDigest ?? null });
   }
@@ -982,7 +989,7 @@ async function patchIssue(root, args, now = () => new Date()) {
     const before = readDocument(await readSafeBuffer(root, relativePath));
     const actualDigest = digest(before.text);
     if (!args.expectedDigest || args.expectedDigest !== actualDigest) {
-      return receipt('rejected', '文件指纹缺失或已变化，未写入任何内容。', { expectedDigest: args.expectedDigest ?? null, actualDigest });
+      return receipt('rejected', '文件指纹缺失或已变化，未写入任何内容。', { relativePath, expectedDigest: args.expectedDigest ?? null, actualDigest, digestAfter: actualDigest });
     }
     const parsed = await parseRecord(root, { feature, kind, relativePath, markdown: before.text, number, entries });
     if (parsed.recognition === '格式冲突') return receipt('rejected', '文件存在格式冲突，未执行写入。', { findings: parsed.findings });
@@ -1264,7 +1271,7 @@ async function writeBatch(args, operation, preflight, write) {
     assertKeys(args, ['root', 'items']);
     if (!isAbsoluteWorkspaceRoot(root)) throw new Error('批量写入必须指定已确认的绝对工作区根。');
     workspace = await validateWorkspaceRoot(root);
-    await preflight(workspace, items);
+    await preflight(workspace, items, results);
   } catch (error) {
     const reason = errorMessage(error);
     return receipt('rejected', reason, { items: results.map(item => ({ ...item, reason, blockedBy: 'preflight' })) });
@@ -1298,18 +1305,21 @@ async function writeBatch(args, operation, preflight, write) {
     }
     try {
       const { status, message, data } = await write({ ...request, root: workspace });
+      if (!data?.execution || !data.verification) throw new Error('单项回执不完整，需独立读回。');
       for (const key of ['number', 'relativePath', 'digestBefore', 'digestAfter', 'changedCount', 'execution',
-        'verification', 'reason', 'blockedBy', 'reused', 'findings', 'warnings', 'editIndex', 'mismatches']) {
+        'verification', 'reason', 'blockedBy', 'reused', 'findings', 'warning', 'warnings', 'editIndex', 'mismatches']) {
         if (data[key] != null) result[key] = data[key];
       }
       if (status !== 'saved') result.reason ??= message;
+      if (status === 'partial' && data.digest) result.digestAfter = data.digest;
+      if (data.execution === 'failed' && data.verification === 'pending' && data.changedCount == null) result.changedCount = null;
       if (data.reason === 'workspace_unavailable' || data.reason === 'root_required') stop = data.reason;
     } catch (error) {
-      Object.assign(result, { execution: 'unknown', verification: 'pending', reason: errorMessage(error) });
+      Object.assign(result, { execution: 'failed', verification: 'pending', changedCount: null, reason: errorMessage(error), blockedBy: 'missing_receipt' });
     }
     completed.set(item.requestId, result);
   }
-  const success = results.every(item => item.execution === 'success');
+  const success = results.every(item => item.execution === 'success' || item.reason === 'no_change');
   return receipt(success ? 'saved' : 'partial', '请按原请求逐项核对并独立读回。', { items: results });
 }
 
@@ -1337,6 +1347,58 @@ async function preflightCreates(root, items) {
     const failure = await dependencyGraphError(root, target, feature, ownerKind, null, [...blockedBy, ...reusedRefs]);
     if (failure) throw new Error(id + ' ' + failure.message);
     seen.set(id, item);
+  }
+}
+
+async function preflightPatches(root, items, results) {
+  const ids = new Set();
+  const targets = new Set();
+  const changes = [];
+  for (const [index, item] of items.entries()) {
+    const id = requiredText(item.requestId, 'requestId');
+    if (id !== item.requestId || ids.has(id)) throw new Error('requestId 必须唯一且无首尾空白。');
+    ids.add(id);
+    const parsed = checkedPatch(item);
+    if (parsed.status === 'rejected') throw new Error(id + ' ' + parsed.message);
+    const { feature, kind } = parsed;
+    if (!item.expectedDigest) throw new Error(id + ' 缺少 expectedDigest。');
+    if (kind !== 'ticket' && Object.hasOwn(item, 'number')) throw new Error('只有票据可指定 number。');
+    const key = [feature.toLowerCase(), kind, item.number].join('/');
+    if (targets.has(key)) throw new Error('同一目标只能修改一次：' + key);
+    targets.add(key);
+    if ('type' in item) checkedTicketType(item.type, kind);
+    if ('title' in item) checkedFieldString(item.title, 'title');
+    if ('assignee' in item) checkedFieldString(item.assignee, 'assignee');
+    if ('labels' in item) checkedLabels(item.labels);
+    if ('status' in item) requiredText(item.status, 'status');
+    if ('comment' in item) {
+      safeComment(item.comment);
+      assertKeys(item.comment, ['author', 'text']);
+    }
+    if (('body' in item || 'edits' in item || 'bodyDigest' in item) && typeof item.bodyDigest !== 'string') throw new Error('bodyDigest 必须为文本。');
+    let relativePath;
+    if (kind === 'ticket') {
+      const number = String(item.number).padStart(2, '0');
+      const matches = (await issueEntries(root, feature)).filter(entry => parseTicketNumber(entry.name) === number);
+      if (matches.length === 1) relativePath = relativeFeaturePath(feature, 'issues/' + matches[0].name);
+    } else relativePath = relativeFeaturePath(feature, kind + '.md');
+    results[index].relativePath = relativePath ?? null;
+    if ('blockedBy' in item) {
+      if (!relativePath) throw new Error(id + ' 无法确定依赖变更目标。');
+      changes.push({ item, relativePath, refs: checkedBlockedBy(item.blockedBy, kind, item.type) });
+    }
+  }
+  if (!changes.length) return;
+  const { result } = await scanWorkspace(root);
+  const records = new Map([...result.parents, ...result.tickets].map(record => [record.relativePath.toLowerCase(), record]));
+  for (const { relativePath, refs } of changes) {
+    const record = records.get(relativePath.toLowerCase());
+    if (!record) throw new Error('无法核实依赖目标 ' + relativePath);
+    record.blockedBy = refs;
+  }
+  for (const { item, relativePath, refs } of changes) {
+    const failure = await dependencyGraphError(root, relativePath, item.feature, item.kind, item.number, refs, result);
+    if (failure) throw new Error(item.requestId + ' ' + failure.message);
   }
 }
 
@@ -1471,6 +1533,7 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false, 
     }
   };
   const create = wrap(createIssue, 'create');
+  const patch = wrap(patchIssue, 'patch');
   return [
     { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: create },
     { name: 'issue_create_many', title: '按依赖顺序批量创建事项', description: '每项 requestId 唯一，blockedBy 可用 {requestId} 引用本批前序同目录票据。逐项核实真实票号。',
@@ -1484,6 +1547,8 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false, 
       if (pluginVersion && result.status === 'saved') result.data.pluginVersion = pluginVersion;
       return result;
     }) },
-    { name: 'issue_patch', title: '更新本地 Markdown 事项', description: '根据内容指纹安全更新已有字段、正文或追加评论；写入后把 Updated 刷新为工具时钟的当前时间。', parameters: schema(schemas.patch), handler: wrap((root, args, clock) => patchIssue(root, args, clock), 'patch') },
+    { name: 'issue_patch', title: '更新本地 Markdown 事项', description: '根据内容指纹安全更新已有字段、正文或追加评论；写入后把 Updated 刷新为工具时钟的当前时间。', parameters: schema(schemas.patch), handler: patch },
+    { name: 'issue_patch_many', title: '批量修改独立事项', description: '每项使用唯一 requestId 和最新指纹，同一目标仅提交一项。核实后另批同步来源。',
+      parameters: batchSchema(schemas.patch), handler: args => writeBatch(args, 'patch', preflightPatches, patch) },
   ];
 }

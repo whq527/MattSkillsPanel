@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -291,12 +292,12 @@ test('create rejects an authorized reuse when explicit creation constraints diff
 
 test('schemas expose non-destructive tools and require root for batches', () => {
   const tools = makeTools();
-  assert.deepEqual(tools.map((tool) => tool.name), ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch']);
+  assert.deepEqual(tools.map((tool) => tool.name), ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many']);
   for (const tool of tools) {
     assert.equal(tool.parameters.type, 'object');
     assert.equal(Object.hasOwn(tool.parameters.properties, 'root'), true);
     assert.equal(tool.parameters.properties.root.type, 'string');
-    assert.equal(tool.parameters.required?.includes('root') ?? false, tool.name === 'issue_create_many');
+    assert.equal(tool.parameters.required?.includes('root') ?? false, ['issue_create_many', 'issue_patch_many'].includes(tool.name));
     for (const forbidden of ['parent', 'progress']) assert.equal(Object.hasOwn(tool.parameters.properties, forbidden), false);
   }
   for (const name of ['issue_create', 'issue_patch']) {
@@ -1749,7 +1750,7 @@ test('MCP tools/list exposes exactly the Markdown tools and their schemas', asyn
   const tools = makeTools();
   const response = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, tools);
   assert.deepEqual(response.result.tools.map((tool) => tool.name), [
-    'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch',
+    'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many',
   ]);
   assert.ok(response.result.tools.every((tool) => tool.inputSchema?.type === 'object'));
 });
@@ -1935,6 +1936,101 @@ test('issue_create defaults wayfinder decision tickets to open but keeps plain t
     statuses.push((await call(tools, 'get', { feature: 'wf', kind: 'ticket', number }, root)).data.status);
   }
   assert.deepEqual(statuses, ['open', 'open', 'open', 'open', 'needs-triage']);
+});
+
+test('patch batch keeps prior success and stops only when the workspace becomes unavailable', async (t) => {
+  for (const loseWorkspace of [false, true]) {
+    const root = await createWorkspace(t);
+    const original = '# Parent\n\nStatus: open\n\nParent description.\n';
+    const items = [];
+    const files = [];
+    for (const feature of ['first', 'second', 'third']) {
+      files.push(await put(root, feature, 'spec.md', original));
+      items.push({ feature, kind: 'spec', requestId: feature, expectedDigest: hash(original), status: 'closed' });
+    }
+    const moved = loseWorkspace ? root : files[1];
+    let calls = 0;
+    const tools = makeTools({ now: () => {
+      if (++calls === 2) renameSync(moved, moved + '-moved');
+      return new Date('2026-11-22T04:00:00.000Z');
+    } });
+    let result;
+    try {
+      result = await call(tools, 'patch_many', { items }, root);
+    } finally {
+      if (existsSync(moved + '-moved')) renameSync(moved + '-moved', moved);
+    }
+    assert.equal(result.status, 'partial', JSON.stringify(result));
+    const [first, failed, last] = result.data.items;
+    assert.equal(first.execution, 'success');
+    assert.equal(failed.execution, 'failed');
+    assert.equal(failed.verification, 'pending');
+    assert.equal(last.execution, loseWorkspace ? 'not_executed' : 'success');
+    if (loseWorkspace) assert.equal(last.blockedBy, 'workspace');
+    assert.match(await readFile(files[0], 'utf8'), /Status: closed/);
+    assert.equal(await readFile(files[1], 'utf8'), original);
+    assert.equal((await readFile(files[2], 'utf8')) === original, loseWorkspace);
+  }
+});
+
+test('patch batch preflights duplicate targets, malformed requests and combined cycles before writing', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const feature = 'patch-set';
+  await put(root, feature, 'spec.md', '# Parent\n\nStatus: open\n\nParent description.\n');
+  const originals = [1, 2, 3].map(n => validTask('0' + n + ': Task ' + n));
+  const files = await Promise.all(originals.map((text, i) => put(root, feature, 'issues/0' + (i + 1) + '-task.md', text)));
+  const items = originals.map((text, i) => ({
+    feature, kind: 'ticket', number: i + 1, requestId: 'p' + i, expectedDigest: hash(text), status: 'in-progress',
+  }));
+  for (const batch of [
+    [items[0], { ...items[0], requestId: 'duplicate' }],
+    [items[0], { ...items[1], edits: [] }],
+    [items[0], { ...items[1], blockedBy: [42] }],
+    items.map((item, i) => ({ ...item, blockedBy: [(i + 1) % 3 + 1] })),
+  ]) {
+    const result = await call(tools, 'patch_many', { items: batch }, root);
+    assert.equal(result.status, 'rejected', JSON.stringify(result));
+    assert.ok(result.data.items.every(item => item.execution === 'not_executed'));
+    assert.deepEqual(await Promise.all(files.map(file => readFile(file, 'utf8'))), originals);
+  }
+});
+
+test('independent batch patches preserve successful writes around stale and unlocatable items', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const feature = 'mixed';
+  await put(root, feature, 'spec.md', '# Parent\n\nStatus: open\n\nParent description.\n');
+  const items = [];
+  const before = [];
+  for (let number = 1; number <= 5; number++) {
+    const target = { feature, kind: 'ticket', number };
+    await put(root, feature, 'issues/0' + number + '-task.md', validTask('0' + number + ': Task ' + number));
+    const { data } = await call(tools, 'get', target, root);
+    before.push(data);
+    items.push({ ...target, requestId: 'r' + number, expectedDigest: data.digest });
+  }
+  Object.assign(items[0], { status: 'in-progress', bodyDigest: before[0].digest, edits: [{ oldText: 'complete', newText: 'revised' }] });
+  Object.assign(items[1], { expectedDigest: '0'.repeat(64), status: 'done' });
+  Object.assign(items[2], { bodyDigest: before[2].digest, edits: [{ oldText: 'missing', newText: 'unsafe' }] });
+  Object.assign(items[3], { bodyDigest: before[3].digest, body: 'Replaced body.' });
+  items[4].comment = { author: 'Reviewer', text: 'Checked once.' };
+  const result = await call(tools, 'patch_many', { items }, root);
+  assert.equal(result.status, 'partial', JSON.stringify(result));
+  assert.deepEqual(result.data.items.map(item => item.execution), ['success', 'conflict', 'conflict', 'success', 'success']);
+  for (const [i, item] of result.data.items.entries()) {
+    assert.equal(item.requestId, items[i].requestId);
+    assert.equal(item.relativePath, before[i].relativePath);
+    assert.equal(Object.hasOwn(item, 'fields'), false);
+    const after = await readFile(path.join(root, item.relativePath), 'utf8');
+    const read = await call(tools, 'get', { feature, kind: 'ticket', number: i + 1 }, root);
+    assert.equal(read.data.markdown, after);
+    if (i === 1 || i === 2) assert.equal(after, before[i].markdown);
+    else assert.equal(item.digestAfter, read.data.digest);
+    if (!i) assert.equal(after.replace(/^Updated: .*\n/m, ''), before[i].markdown.replace('needs-triage', 'in-progress').replace('complete', 'revised'));
+    if (i === 3) assert.equal(read.data.body.trim(), 'Replaced body.');
+    if (i === 4) assert.equal(after.split('Checked once.').length, 2);
+  }
 });
 
 test('issue_create_many resolves earlier requestId dependencies in order', async (t) => {
