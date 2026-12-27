@@ -1,0 +1,80 @@
+<!doctype html>
+<!-- PROTOTYPE 04 v1 · 在同一个 Git 视图中比较 A 就地复制、B 统一菜单、C 预览确认。 -->
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Git 提示词 · 原型 04 / v1</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#e7ebe9;color:#203732;font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;height:100dvh;display:flex;flex-direction:column}
+header,footer,nav,label{display:flex;align-items:center;gap:7px}
+header{background:#fafcfb;padding:10px 16px;flex-wrap:wrap;border-bottom:1px solid #c5d0cd;gap:8px 16px}
+strong{font-size:15px} small{font:600 11px monospace;color:#147458;letter-spacing:1px}
+button,select{font:inherit;cursor:pointer;color:inherit;background:#fff;border:1px solid #bdc9c5;padding:5px 8px;border-radius:6px}
+button:hover,select:hover{border-color:#188269}
+main{min-height:0;flex:1;overflow:auto;padding:10px 0;background-image:radial-gradient(#bfcac7 0.7px,transparent 1px);background-size:12px 12px}
+iframe{display:block;height:100%;margin:auto;border:0;box-shadow:0 1px 7px #21383133;background:white}
+footer{min-height:64px;justify-content:center;padding:6px}
+nav{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);padding:5px;background:#143832;color:white;border-radius:28px;box-shadow:0 4px 14px #12292440;white-space:nowrap}
+nav button{border-radius:24px;color:white;background:transparent;border:none;font-weight:600;padding:7px 12px}
+nav button:hover{background:#325950}
+nav button[aria-pressed=true]{background:#c6f5d8;color:#143832}
+#hint{color:#46665b;font-size:12px;margin-left:auto}
+@media(max-width:700px){header{padding:5px;gap:5px;font-size:12px}#hint{display:none}nav button{padding:6px 7px}nav{gap:2px}select{padding:3px}}
+</style></head>
+<body>
+<header>
+<strong>Git 提示词　<small>04 / V1</small></strong>
+<label>宽度<select id="width"><option value="fit">随窗口</option><option>1100</option><option>801</option><option>800</option><option>480</option><option>360</option></select></label>
+<label>场景<select id="scenario">
+<option value="mixed">双状态文件</option><option value="history">指定提交</option>
+<option value="linked">关联工作树</option><option value="unstaged">无暂存</option>
+<option value="conflict">合并冲突</option><option value="clean">无改动</option>
+<option value="unborn">首次提交前</option><option value="missing">子目录缺失</option>
+<option value="git-unavailable">Git 不可用</option><option value="truncated">展示截断</option>
+<option value="stale">外部取消暂存</option><option value="vanish">刷新后选择消失</option>
+<option value="fallback">工作树失效</option></select></label>
+<label>模拟宿主<select id="host"><option value="browser">浏览器</option><option value="vscode">VS Code</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option></select></label>
+<label>剪贴板<select id="clip"><option value="mock">模拟成功</option><option value="fail">模拟失败</option><option value="real">浏览器实拷</option></select></label>
+<button id="restart">重置演示</button>
+<span id="hint"></span>
+</header>
+<main><iframe title="Git 面板原型" allow="clipboard-write"></iframe></main>
+<footer><nav aria-label="变体切换">
+<button data-dir="-1" aria-label="上一版">←</button>
+<button data-v="A">A 就地</button><button data-v="B">B 菜单</button><button data-v="C">C 预览</button>
+<button data-dir="1" aria-label="下一版">→</button>
+</nav></footer>
+<script>
+const frame = document.querySelector('iframe'), params = new URLSearchParams(location.hash.slice(1)||location.search);
+const controls = [...document.querySelectorAll('select')];
+for(const el of controls) {
+  if([...el.options].some(o=>o.value===params.get(el.id))) el.value=params.get(el.id);
+  el.onchange=()=>update(el.id==='scenario');
+}
+let variant = ['A','B','C'].includes(params.get('variant')) ? params.get('variant') : 'A';
+function update(reload=false){
+  for(const el of controls) params.set(el.id,el.value);
+  params.set('variant',variant);
+  const width=params.get('width');
+  frame.style.width=width==='fit'?'100%':width+'px';
+  document.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===variant));
+  document.querySelector('#hint').textContent=({A:'在目标旁直接复制',B:'打开 Git 提示词，按范围选择',C:'先核对全文，再复制'})[variant]+' · 切场景重置草稿和配置';
+  try { history.replaceState(null,'','?'+params); } catch { location.hash=params.toString(); }
+  if(reload) frame.src='frame.html?'+params;
+  else frame.contentWindow.postMessage({type:'options',variant,clip:params.get('clip'),host:params.get('host')},'*');
+}
+function cycle(d){ variant='ABC'[('ABC'.indexOf(variant)+d+3)%3]; update(); }
+document.querySelector('nav').onclick=e=>{
+  if(e.target.dataset.dir) cycle(Number(e.target.dataset.dir));
+  if(e.target.dataset.v){ variant=e.target.dataset.v; update(); }
+};
+document.querySelector('#restart').onclick=()=>update(true);
+addEventListener('keydown',e=>{
+  if(e.target.closest('textarea,input,select,[contenteditable]')||e.altKey||e.ctrlKey||e.metaKey) return;
+  if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();cycle(e.key==='ArrowLeft'?-1:1)}
+});
+addEventListener('message',e=>{
+  if(e.source===frame.contentWindow && e.data?.type==='cycle')cycle(e.data.dir);
+});
+update(true);
+</script></body></html>

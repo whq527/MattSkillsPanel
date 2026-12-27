@@ -1,0 +1,59 @@
+/* PROTOTYPE 04 v1 · 沿用 Git 视图的样式变量 */
+.gp-bar,.gp-group,.gp-file,.gp-result,.gp-dialog header {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px;
+}
+.gp-bar,.gp-preview {
+  flex:none; padding:8px 10px; border:1px solid var(--line-strong);
+  border-radius:var(--radius-sm); background:var(--surface); font-size:.8rem;
+}
+.gp-bar { position:relative; justify-content:space-between; }
+.gp-target { display:grid; gap:3px; flex:1 1 270px; overflow-wrap:anywhere; }
+.gp-target span,.gp-note,.gp-menu span,.gp-bar small { color:var(--muted); font-size:.76rem; }
+.gp-note { flex-basis:100%; overflow-wrap:anywhere; }
+.gp-btn { min-height:29px; white-space:normal; overflow-wrap:anywhere; text-align:center; }
+.gp-green { background:var(--accent); color:var(--on-accent); border-color:var(--accent); }
+.gp-btn:focus-visible,.gp-bar select:focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
+.gp-file { padding:7px 10px; background:var(--accent-soft); border-bottom:1px solid var(--line); }
+.gp-file span { flex:1 1 100%; font-size:.76rem; overflow-wrap:anywhere; }
+.gp-result { flex-basis:100%; background:var(--accent-soft); padding:5px 8px; border-left:3px solid var(--accent); }
+.gp-result span { flex:1 1 160px; overflow-wrap:anywhere }
+.gp-failed { background:var(--danger-bg); border-color:var(--danger); }
+.gp-menu {
+  position:absolute; z-index:8; right:0; top:calc(100% + 4px); width:min(100%,405px);
+  background:var(--surface); border:2px solid var(--frame); box-shadow:3px 3px var(--shadow);
+  border-radius:var(--radius-sm); max-height:50vh; overflow:auto;
+}
+.gp-menu .gp-group,.gp-dialog header { justify-content:space-between; padding:8px 12px; background:var(--surface-muted); }
+.gp-menu .gp-item { display:grid; width:100%; gap:3px; padding:9px 12px; text-align:left; border:0; border-radius:0; border-top:1px solid var(--line); }
+.gp-menu span { font-weight:400; }
+.gp-bar label { display:flex; align-items:center; flex-wrap:wrap; gap:4px; font-weight:700; }
+.gp-bar select { max-width:100%; width:15em; padding:5px; font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--line-strong); border-radius:4px; }
+.gp-preview { border-left:4px solid var(--accent); }
+.gp-preview b { flex:1 1 180px; overflow-wrap:anywhere; }
+.gp-preview pre,.gp-dialog pre,.gp-dialog textarea {
+  display:block; width:100%; white-space:pre-wrap; overflow-wrap:anywhere; padding:8px;
+  font:13px/1.6 ui-monospace,Consolas,monospace; border:1px solid var(--line); border-radius:5px;
+  background:var(--surface-muted); color:var(--ink); margin:8px 0 0;
+}
+.gp-preview pre { max-height:19vh; overflow:auto; }
+.gp-dialog { background:var(--surface); color:var(--ink); width:min(630px,94vw); padding:14px;
+  border:2px solid var(--frame); border-radius:8px; font-size:.87rem; overflow-wrap:anywhere; max-height:90dvh; }
+.gp-dialog header { margin:-14px -14px 14px; }
+.gp-dialog header strong { flex:1; min-width:0; }
+.gp-dialog::backdrop { background:#15171166; }
+.gp-dialog textarea { resize:vertical; margin-bottom:12px; background:var(--surface); }
+.gp-dialog pre[hidden] { display:none; }
+.gp-dialog p { margin:10px 0; }
+@media(max-width:800px){
+  .gp-bar { padding:7px; }
+  .gp-menu { position:static; flex-basis:100%; max-height:none; }
+  .gp-preview pre { max-height:36vh; }
+  .gp-group { gap:5px; }
+  .gp-btn { padding:4px 7px; }
+  .gp-file { padding:6px 8px; }
+  .gp-dialog textarea { font-size:14px; }
+}
+@media(min-width:801px) and (max-height:680px) {
+  body { overflow:auto; }
+  .shell.gx-shell { min-height:710px; }
+}

@@ -1,0 +1,86 @@
+<!doctype html>
+<!-- PROTOTYPE 02 · v1 可丢弃。提交和票据之间怎样看、选和返回？同一面板用 ?variant=A|B|C 对照。 -->
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>02 · Git 与任务之间 | 可丢弃原型 v1</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;display:flex;flex-direction:column;height:100dvh;background:#dadbd7;color:#252929;font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+header,footer,nav,label{display:flex;align-items:center;gap:9px}
+header{background:#202828;color:#fff;padding:10px 16px;gap:14px;flex-wrap:wrap}
+strong{font-size:12px;letter-spacing:.12em;color:#b1e8bf}
+label{font-size:13px;color:#d4dbd6;gap:5px}
+button,select{color:inherit;background:#323d3d;border:1px solid #687472;border-radius:5px;padding:5px 9px;font:inherit;cursor:pointer}
+button:hover,select:hover{background:#475252}
+main{min-height:0;flex:1;overflow:auto;padding:14px 0}
+iframe{display:block;margin:auto;height:100%;min-height:540px;border:0;background:#fff;box-shadow:0 2px 12px #20282826}
+footer{height:60px;padding:0 14px;justify-content:space-between;background:#f2f3ef;border-top:1px solid #c1c7bd}
+nav{position:fixed;bottom:9px;left:50%;transform:translateX(-50%);color:#fff;background:#202828;border-radius:50px;box-shadow:0 3px 9px #13181944;padding:4px;white-space:nowrap}
+nav button{border:0;border-radius:50%;width:34px;height:34px;font-size:17px;padding:0}
+#name{min-width:158px;text-align:center}
+#inspect{color:#202828;background:#fff;border-color:#b9c2ba}
+pre{position:fixed;right:10px;bottom:54px;max-height:66vh;overflow:auto;max-width:94%;margin:0;background:#202828;color:#d1f1dd;border-radius:8px;padding:16px;box-shadow:0 8px 24px #0003;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:900px){footer span{display:none}footer{justify-content:flex-end}header{gap:6px;padding:6px}nav{left:8px;transform:none}}
+</style>
+<header>
+<strong>02 / PROTOTYPE · v1</strong>
+<label>起点<select id="from"><option value="git">提交详情</option><option value="task">票据预览</option></select></label>
+<label>场景<select id="scenario">
+<option value="multi">多个目标 + 歧义</option><option value="one">唯一目标</option>
+<option value="hidden">被筛选或折叠</option><option value="ambiguous">只有歧义引用</option>
+<option value="missing">打开时失效</option><option value="outside">跨仓 / 无法解析</option>
+<option value="partial">受限 · 保留命中</option><option value="failed">失败 · 零命中</option>
+<option value="empty">查完 · 无关联</option><option value="slow">慢查找 · 切换工作树</option>
+</select></label>
+<label>栏宽<select id="width"><option>1100</option><option>801</option><option>800</option><option>480</option><option>360</option></select></label>
+<button id="reset">重置场景</button><button id="fallback">模拟工作树失效</button>
+</header>
+<main><iframe id="panel" title="模拟 Matt 面板"></iframe></main>
+<footer><span id="hint"></span><button id="inspect" aria-expanded="false">查看状态</button></footer>
+<pre id="state" hidden></pre>
+<nav aria-label="切换原型方案"><button id="prev" aria-label="上一版">←</button><b id="name"></b><button id="next" aria-label="下一版">→</button></nav>
+<script>
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const keys = ['A','B','C'];
+const labels = ['跨视图临时定位','就地抽屉预览','独立关联浏览页'];
+let v = Math.max(0, keys.indexOf(params.get('variant')));
+const panel = $('panel');
+for (const id of ['from','scenario','width']) {
+  if ([...$(id).options].some(opt => opt.value === params.get(id))) $(id).value = params.get(id);
+  $(id).onchange = () => show(id !== 'width');
+}
+function show(reset = true) {
+  const q = new URLSearchParams({variant:keys[v],width:$('width').value,from:$('from').value,scenario:$('scenario').value});
+  $('name').textContent = keys[v] + '  ·  ' + labels[v];
+  panel.width = $('width').value;
+  if (reset) panel.src = 'frame.html?' + q;
+  try { history.replaceState(null, '', '?' + q); }
+  catch { if (location.search !== '?' + q) location.search = q; }
+}
+function cycle(step) { v = (v + step + 3) % 3; show(); }
+$('prev').onclick = () => cycle(-1);
+$('next').onclick = () => cycle(1);
+$('reset').onclick = () => show();
+$('fallback').onclick = () => panel.contentWindow.postMessage('fallback','*');
+$('inspect').onclick = () => {
+  $('state').hidden = !$('state').hidden;
+  $('inspect').setAttribute('aria-expanded', String(!$('state').hidden));
+  $('inspect').textContent = $('state').hidden ? '查看状态' : '收起状态';
+};
+onkeydown = e => {
+  if (e.target.closest('input,textarea,select,[contenteditable]')) return;
+  if (['ArrowLeft','ArrowRight'].includes(e.key)) { e.preventDefault(); cycle(e.key === 'ArrowLeft' ? -1 : 1); }
+};
+onmessage = e => {
+  if (e.source !== panel.contentWindow) return;
+  if (e.data.step) cycle(e.data.step);
+  if (e.data.state) {
+    $('state').textContent = JSON.stringify(e.data.state,null,2);
+    $('hint').textContent = e.data.hint;
+  }
+};
+show();
+</script>
+</html>
