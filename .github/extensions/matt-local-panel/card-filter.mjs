@@ -103,10 +103,8 @@ export function extraCompletedCardIds(view, { expandedCompleted = new Set(), isC
   for (const group of view?.groups || []) {
     const key = group.key ?? group.id ?? group.parent?.id;
     if (key && isCollapsed(key)) continue;
-    for (const section of group.completedSections || []) {
-      if (!expandedCompleted.has(section.parentId)) continue;
-      for (const child of section.children) ids.push(child.id);
-    }
+    if (!expandedCompleted.has(key)) continue;
+    for (const child of group.completedChildren || []) ids.push(child.id);
   }
   return ids;
 }
@@ -119,12 +117,10 @@ export function filterCandidateIds(view) {
   const ids = viewVisibleIds(view);
   const seen = new Set(ids);
   for (const group of view?.groups || []) {
-    for (const section of group.completedSections || []) {
-      for (const child of section.children) {
-        if (seen.has(child.id)) continue;
-        seen.add(child.id);
-        ids.push(child.id);
-      }
+    for (const child of group.completedChildren || []) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      ids.push(child.id);
     }
   }
   return ids;
@@ -139,9 +135,7 @@ export function anyParentExpanded(view, { isCollapsed = () => false, expandedCom
     const key = group.key ?? group.id ?? group.parent?.id;
     if (key && isCollapsed(key)) continue;
     if ((group.children || []).length > 0) return true;
-    for (const section of group.completedSections || []) {
-      if (expandedCompleted.has(section.parentId) && section.children.length > 0) return true;
-    }
+    if (expandedCompleted.has(key) && group.completedChildren?.length) return true;
   }
   return false;
 }
@@ -272,9 +266,15 @@ export function deriveCardFilterView(snapshot, filters = {}) {
     const visibleChildren = allChildren.filter((ticket) => visibleIds.has(ticket.id));
     const { tiers: childTiers, children } = partitionChildrenByTier(visibleChildren, sort.child);
 
+    // 先按目录判定未完成范围，再对所有已结束子票统一筛选和排序。
+    const activeFolder = status === 'unfinished'
+      && (orderedParents.some(parent => !isEndedCard(parent)) || allChildren.some(child => !isEndedCard(child)));
+    const completed = activeFolder ? allChildren.filter(child => isEndedCard(child) && matchesFacets(child)) : [];
+    const { tiers: completedChildTiers, children: completedChildren } = partitionChildrenByTier(completed, sort.child);
+
     // 仅子票命中时，只保留该命中子票实际所属的父卡（parentId）作为上下文，不强制带出同目录未命中的另一张父卡。
     const contextParentIds = new Set();
-    for (const child of children) {
+    for (const child of [...children, ...completedChildren]) {
       if (child.parentId) {
         contextParentIds.add(child.parentId);
       } else {
@@ -283,53 +283,6 @@ export function deriveCardFilterView(snapshot, filters = {}) {
         }
       }
     }
-    // 先把未完成状态自身会展示的父票范围定下来（不看 Type、Label、检索词）：
-    // 未结束父票，以及命中未完成子票的上下文父票。只有这些父票的已完成子票
-    // 才先并入候选，之后再和普通卡片一起接受 Type、Label、文本筛选。
-    const statusScopeParentIds = new Set();
-    if (status === 'unfinished') {
-      for (const parent of orderedParents) {
-        if (!isEndedCard(parent)) statusScopeParentIds.add(parent.id);
-      }
-      for (const child of allChildren) {
-        if (isEndedCard(child)) continue;
-        if (child.parentId) {
-          statusScopeParentIds.add(child.parentId);
-        } else {
-          for (const parent of orderedParents) {
-            if ((parent.childIds || []).includes(child.id)) statusScopeParentIds.add(parent.id);
-          }
-        }
-      }
-    }
-
-    const completedSections = [];
-    if (status === 'unfinished') {
-      const claimedCompletedIds = new Set();
-      for (const parent of orderedParents) {
-        if (!statusScopeParentIds.has(parent.id)) continue;
-        const completed = [];
-        for (const childId of parent.childIds || []) {
-          if (claimedCompletedIds.has(childId)) continue;
-          const ticket = ticketsById.get(childId);
-          if (!ticket || !isEndedCard(ticket)) continue;
-          if (ticket.parentId && ticket.parentId !== parent.id) continue;
-          if (!matchesFacets(ticket)) continue;
-          claimedCompletedIds.add(childId);
-          completed.push(ticket);
-        }
-        if (!completed.length) continue;
-        const { tiers: completedTiers, children: completedChildren } = partitionChildrenByTier(completed, sort.child);
-        completedSections.push({
-          parentId: parent.id,
-          count: completedChildren.length,
-          children: completedChildren,
-          childTiers: completedTiers,
-        });
-      }
-    }
-
-    for (const section of completedSections) contextParentIds.add(section.parentId);
 
     const shownParents = orderedParents
       .filter((parent) => visibleIds.has(parent.id) || contextParentIds.has(parent.id))
@@ -350,7 +303,8 @@ export function deriveCardFilterView(snapshot, filters = {}) {
       parents: shownParents,
       children,
       childTiers,
-      completedSections,
+      completedChildren,
+      completedChildTiers,
       totalChildCount: allChildren.length,
     });
   }

@@ -241,11 +241,11 @@ let previewedDraft = null;
 let promptPreviewRequest = 0;
 let promptEditorBusy = false;
 const collapsedParents = new Set();
-// 未完成模式下每张父票自己的「已完成 N」展开状态；折叠分组不丢，切全局状态或换工作区才清。
-const expandedCompletedParents = new Set();
+// 未完成模式下每个目录的「已完成 N」展开状态；折叠分组不丢，切全局状态或换工作区才清。
+const expandedCompletedGroups = new Set();
 function resetListExpansion() {
   collapsedParents.clear();
-  expandedCompletedParents.clear();
+  expandedCompletedGroups.clear();
 }
 // 全局状态切换时由 renderListAtAnchor 临时带入的阅读锚点；undefined 表示普通重画仍按 scrollTop 原样保留。
 let pendingListScrollAnchor;
@@ -2494,9 +2494,9 @@ function renderBodySearchResult(view) {
     ? bodySearchSummary(bodySearch, {
       mode: cardSearch.mode,
       stale: snapshotStale.hidden === false,
-      // 父票开关决定已完成子票是否计入，分组折叠只隐藏卡片。
+      // 目录开关决定已完成子票是否计入，分组折叠只隐藏卡片。
       visibleIds: viewVisibleIds(view).concat(extraCompletedCardIds(view, {
-        expandedCompleted: expandedCompletedParents,
+        expandedCompleted: expandedCompletedGroups,
       })),
       status: cardFilters.status,
     })
@@ -2614,12 +2614,12 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, is
   for (const [groupIndex, folderGroup] of groups.entries()) {
     const {
       key, featureName, virtual, parents: groupParents, children, childTiers,
-      completedSections = [], totalChildCount,
+      completedChildren = [], completedChildTiers = [], totalChildCount,
     } = folderGroup;
     const collapsed = isCollapsed(key);
-    const expandedSections = completedSections.filter((section) => isCompletedExpanded(section.parentId));
-    const hasChildRows = children.length > 0 || expandedSections.length > 0;
-    const completedSectionId = (parentId) => `completed-${key}-${parentId}`.replace(/\s+/g, '-');
+    const showCompleted = completedChildren.length > 0 && isCompletedExpanded(key);
+    const hasChildRows = children.length > 0 || showCompleted;
+    const completedListId = `completed-${encodeURIComponent(key)}`;
     const groupLabel = virtual
       ? (featureName ? `${featureName} · 未知父级` : '未知父级')
       : (featureName || groupParents[0]?.parent?.title || '未命名目录');
@@ -2635,8 +2635,8 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, is
     heading.appendChild(makeElement('p', '', countLabel));
     if (collapsed && hitCounts) {
       const childIds = new Set(children.map((child) => child.id));
-      for (const section of expandedSections) {
-        for (const child of section.children) childIds.add(child.id);
+      if (showCompleted) {
+        for (const child of completedChildren) childIds.add(child.id);
       }
       let hiddenHits = 0;
       for (const id of childIds) {
@@ -2645,24 +2645,21 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, is
       if (hiddenHits > 0) heading.appendChild(makeElement('span', 'group-hit-count', `${hiddenHits} 处命中`));
     }
     const headingActions = makeElement('div', 'object-group-heading-actions');
-    // 「已完成 N」开关放在分组标题行、收起子票按钮左侧，不再占用父票卡片的一整行。
-    for (const { parent } of groupParents) {
-      const section = completedSections.find((candidate) => candidate.parentId === parent.id);
-      if (!section) continue;
-      // 整个目录的子票都被分组折叠时，父票开关呈收起态；它自己的展开设置仍留在状态里，
-      // 分组重新展开后按原样恢复。
-      const expanded = isCompletedExpanded(parent.id) && !collapsed;
-      const actionLabel = `${expanded ? '收起' : '展开'}「${parent.title || '未命名父级'}」的 ${section.count} 张已完成子票`;
+    const count = completedChildren.length;
+    const collapseLabel = `收起「${groupLabel}」的 ${count} 张已完成子票`;
+    if (count) {
+      const expanded = showCompleted && !collapsed;
+      const actionLabel = expanded ? collapseLabel : `展开「${groupLabel}」的 ${count} 张已完成子票`;
       const toggle = makeElement('button', 'completed-children-toggle');
       toggle.type = 'button';
-      toggle.dataset.completedParent = parent.id;
+      toggle.dataset.completedGroup = key;
       toggle.setAttribute('aria-expanded', String(expanded));
       // 收起时子票区不在 DOM 里，不留下指向不存在 id 的 aria-controls。
-      if (expanded) toggle.setAttribute('aria-controls', completedSectionId(parent.id));
+      if (expanded) toggle.setAttribute('aria-controls', completedListId);
       toggle.title = actionLabel;
       toggle.setAttribute('aria-label', actionLabel);
       toggle.appendChild(makeIcon(expanded ? 'chevronDown' : 'chevronRight'));
-      toggle.appendChild(makeElement('span', 'completed-children-toggle-label', `已完成 ${section.count}`));
+      toggle.appendChild(makeElement('span', 'completed-children-toggle-label', `已完成 ${count}`));
       headingActions.appendChild(toggle);
     }
     if (hasChildRows) {
@@ -2703,25 +2700,23 @@ function appendObjectGroups(container, groups, createMarkedCard, isCollapsed, is
         }
         for (const child of tier.children) childList.appendChild(createMarkedCard(child, true));
       }
-      // 已完成子票接在未完成区下方；同一目录里每个展开的父票各带自己的分隔栏与子票，
-      // 子票归属已经在视图里按父票分好，这里只负责按父票原顺序画出。
-      for (const section of expandedSections) {
-        const completedListId = completedSectionId(section.parentId);
+      if (showCompleted) {
         const divider = makeElement('button', 'completed-section-toggle');
         divider.type = 'button';
-        divider.dataset.completedParent = section.parentId;
+        divider.dataset.completedGroup = key;
         divider.setAttribute('aria-expanded', 'true');
         divider.setAttribute('aria-controls', completedListId);
-        divider.title = '收起已完成子票';
-        divider.appendChild(makeElement('span', 'completed-section-label', `已完成 (${section.count})`));
+        divider.title = collapseLabel;
+        divider.setAttribute('aria-label', collapseLabel);
+        divider.appendChild(makeElement('span', 'completed-section-label', `已完成 (${count})`));
         divider.appendChild(makeIcon('chevronDown'));
         childList.appendChild(divider);
 
         const completedList = makeElement('div', 'completed-child-list');
         completedList.id = completedListId;
-        completedList.setAttribute('aria-label', `已完成 (${section.count}) 子票`);
-        const showCompletedTierHeadings = section.childTiers.length > 1;
-        for (const tier of section.childTiers) {
+        completedList.setAttribute('aria-label', `已完成 (${count}) 子票`);
+        const showCompletedTierHeadings = completedChildTiers.length > 1;
+        for (const tier of completedChildTiers) {
           if (showCompletedTierHeadings) {
             const tierHeading = makeElement('div', 'child-tier-heading');
             tierHeading.dataset.childTier = tier.key;
@@ -2750,12 +2745,9 @@ function syncChildrenMasterToggle(view) {
   }
   const expanded = anyParentExpanded(view, {
     isCollapsed: (key) => collapsedParents.has(key),
-    expandedCompleted: expandedCompletedParents,
+    expandedCompleted: expandedCompletedGroups,
   });
-  const expandable = view.groups.some((group) =>
-    group.children.length > 0
-    || group.completedSections.some((section) =>
-      expandedCompletedParents.has(section.parentId) && section.children.length > 0));
+  const expandable = anyParentExpanded(view, { expandedCompleted: expandedCompletedGroups });
   childrenMasterToggle.disabled = !expandable;
   childrenMasterToggle.dataset.childrenToggle = expanded ? 'collapse' : 'expand';
   const label = expanded ? '折叠所有子票' : '展开所有子票';
@@ -2850,7 +2842,7 @@ function renderList() {
     view.groups,
     createMarkedCard,
     (key) => collapsedParents.has(key),
-    (parentId) => expandedCompletedParents.has(parentId),
+    (key) => expandedCompletedGroups.has(key),
     settledHits,
   );
 
@@ -2879,7 +2871,7 @@ function renderList() {
   }
 
   const extraCompletedCount = extraCompletedCardIds(view, {
-    expandedCompleted: expandedCompletedParents,
+    expandedCompleted: expandedCompletedGroups,
     isCollapsed: (key) => collapsedParents.has(key),
   }).length;
   listSummary.textContent = `显示 ${view.visibleCount} / 共 ${view.totalCount} 张卡片`
@@ -7281,23 +7273,18 @@ objectList.addEventListener('click', (event) => {
     return;
   }
 
-  const completedButton = event.target.closest('[data-completed-parent]');
+  const completedButton = event.target.closest('[data-completed-group]');
   if (completedButton && objectList.contains(completedButton)) {
-    const parentId = completedButton.dataset.completedParent;
-    const groupKey = completedButton.closest('section.object-group')?.dataset.groupKey;
-    if (groupKey && collapsedParents.has(groupKey)) {
-      // 分组折叠时点开某个父票的已完成开关，直接展开该目录并显示这个父票的已完成子票。
-      collapsedParents.delete(groupKey);
-      expandedCompletedParents.add(parentId);
-    } else if (expandedCompletedParents.has(parentId)) {
-      expandedCompletedParents.delete(parentId);
+    const groupKey = completedButton.dataset.completedGroup;
+    if (collapsedParents.delete(groupKey) || !expandedCompletedGroups.has(groupKey)) {
+      expandedCompletedGroups.add(groupKey);
     } else {
-      expandedCompletedParents.add(parentId);
+      expandedCompletedGroups.delete(groupKey);
     }
     const scrollTop = listScrollTop();
     renderList();
-    const focusedButton = [...objectList.querySelectorAll('[data-completed-parent]')]
-      .find((button) => button.dataset.completedParent === parentId);
+    const focusedButton = [...objectList.querySelectorAll('[data-completed-group]')]
+      .find((button) => button.dataset.completedGroup === groupKey);
     focusedButton?.focus({ preventScroll: true });
     setListScrollTop(scrollTop);
     return;
@@ -7327,11 +7314,10 @@ childrenMasterToggle.addEventListener('click', () => {
   const view = listView();
   if (anyParentExpanded(view, {
     isCollapsed: (key) => collapsedParents.has(key),
-    expandedCompleted: expandedCompletedParents,
+    expandedCompleted: expandedCompletedGroups,
   })) {
     for (const group of view.groups) {
-      const hasCompletedShown = group.completedSections.some((section) =>
-        expandedCompletedParents.has(section.parentId) && section.children.length > 0);
+      const hasCompletedShown = expandedCompletedGroups.has(group.key) && group.completedChildren.length > 0;
       if (group.children.length > 0 || hasCompletedShown) collapsedParents.add(group.key);
     }
   } else {
