@@ -146,7 +146,7 @@ test('long body status and incremental edits expose compact requests and receipt
 
 test('incremental body edit preserves interleaved metadata, dependency list, and later body list bytes', async (t) => {
   const root = await createWorkspace(t); const tools = makeTools();
-  const original = '# 01: Ticket\n\nType: task\n**状态：** ready-for-agent\n<!-- DSH-STATUS: ready-for-agent -->\n**Blocked by:**\nUpdated: 2026-11-29 12:05:00\n- `dep-a/spec.md`\n- `dep-b/spec.md`\nUpdated: 2026-11-30 00:00:00\n\n- Body list item that must not be annexed\n- Second body item\n';
+  const original = '# 01: Ticket\n\nType: task\n**Status：** ready-for-agent\n<!-- DSH-STATUS: ready-for-agent -->\n**Blocked by:**\nUpdated: 2026-11-29 12:05:00\n<!-- keep -->\n- `dep-a/spec.md`\n- `dep-b/spec.md`\nAssignees: Alice\n\n- Body list item that must not be annexed\n- Second body item\n';
   const file = await put(root, 'sliced', 'issues/01-ticket.md', original);
   const got = await call(tools, 'get', { feature: 'sliced', kind: 'ticket', number: 1 }, root);
   const result = await call(tools, 'patch', { feature: 'sliced', kind: 'ticket', number: 1, expectedDigest: got.data.digest, bodyDigest: got.data.digest, edits: [{ oldText: '- Second body item', newText: '- Revised body item' }] }, root);
