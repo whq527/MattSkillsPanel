@@ -122,6 +122,7 @@ test('no-op incremental edits do not write; request diagnostics show small patch
 
 test('long body status and incremental edits expose compact requests and receipts', async (t) => {
   const root = await createWorkspace(t); const tools = makeTools();
+  await put(root, 'long', 'spec.md', '# Parent\n\nStatus: open\n\nParent.\n');
   const original = `# 1: Long\n\nType: task\nStatus: needs-triage\nUpdated: 2020-01-01 00:00:00\n\nAlpha one\n${'x'.repeat(4096)}\n`;
   const file = await put(root, 'long', 'issues/01-long.md', original);
   let calls = 0;
@@ -135,12 +136,26 @@ test('long body status and incremental edits expose compact requests and receipt
   const editReadback = await call(tools, 'get', { feature: 'long', kind: 'ticket', number: 1 }, root); calls += 1;
   const statusBytes = Buffer.byteLength(JSON.stringify(statusArgs));
   const editBytes = Buffer.byteLength(JSON.stringify(editArgs));
-  t.diagnostic(`status: ${statusBytes} request bytes, receipt ${Buffer.byteLength(JSON.stringify(statusReceipt))} bytes; edits: ${editBytes} request bytes, receipt ${Buffer.byteLength(JSON.stringify(editReceipt))} bytes; ${calls} tool calls`);
+  t.diagnostic(`status: ${statusBytes} request bytes, receipt ${Buffer.byteLength(JSON.stringify(statusReceipt))} bytes, readback ${Buffer.byteLength(JSON.stringify(statusReadback))} bytes; edits: ${editBytes} request bytes, receipt ${Buffer.byteLength(JSON.stringify(editReceipt))} bytes, readback ${Buffer.byteLength(JSON.stringify(editReadback))} bytes; ${calls} tool calls`);
   assert.equal(statusReceipt.status, 'saved'); assert.equal(editReceipt.status, 'saved');
   assert.equal(statusReadback.data.status, 'in-progress');
   assert.equal(editReadback.data.markdown.includes('Alpha two'), true);
   assert.equal(Object.hasOwn(editArgs, 'body'), false);
   assert.equal(Object.hasOwn(editReceipt.data, 'markdown'), false);
+});
+
+test('incremental body edit preserves interleaved metadata, dependency list, and later body list bytes', async (t) => {
+  const root = await createWorkspace(t); const tools = makeTools();
+  const original = '# 01: Ticket\n\nType: task\n**状态：** ready-for-agent\n<!-- DSH-STATUS: ready-for-agent -->\n**Blocked by:**\nUpdated: 2026-11-29 12:05:00\n- `dep-a/spec.md`\n- `dep-b/spec.md`\nUpdated: 2026-11-30 00:00:00\n\n- Body list item that must not be annexed\n- Second body item\n';
+  const file = await put(root, 'sliced', 'issues/01-ticket.md', original);
+  const got = await call(tools, 'get', { feature: 'sliced', kind: 'ticket', number: 1 }, root);
+  const result = await call(tools, 'patch', { feature: 'sliced', kind: 'ticket', number: 1, expectedDigest: got.data.digest, bodyDigest: got.data.digest, edits: [{ oldText: '- Second body item', newText: '- Revised body item' }] }, root);
+  assert.equal(result.status, 'saved');
+  const after = await readFile(file, 'utf8');
+  const expected = original.replace('Updated: 2026-11-29 12:05:00', 'Updated: 2026-11-22 12:00:00').replace('- Second body item', '- Revised body item');
+  assert.equal(after, expected);
+  const reread = await call(tools, 'get', { feature: 'sliced', kind: 'ticket', number: 1 }, root);
+  assert.equal(reread.data.markdown, after);
 });
 
 test('incremental edits match LF anchors in CRLF text and preserve fenced examples', async (t) => {
