@@ -1,7 +1,7 @@
 # Matt MCP 安全批量写入与局部修改能力
 
-Status: ready-for-agent
-Updated: 2026-12-27 11:04:55
+Status: closed
+Updated: 2026-12-27 15:48:25
 
 [来源地图](./map.md)
 
@@ -126,3 +126,26 @@ Updated: 2026-12-27 11:04:55
 | [#12 独立事项批量修改与部分失败隔离](./issues/12-独立事项批量修改与部分失败隔离.md) | #10 |
 | [#13 精简列表批量认领与单主代理派发](./issues/13-精简列表批量认领与单主代理派发.md) | #12 |
 | [#14 写前基线核实、中断续办与来源同步](./issues/14-写前基线核实-中断续办与来源同步.md) | #11、#12 |
+
+## 实施期间需求变更
+
+仅调整验收证据。原「Testing Decisions」要求“分工和派发顺序以会话调用记录核对”。本次收口会话中，维护者明确接受 #13、#14 的脚本调度与真实 MCP 进程调用记录。脚本负责派发和续办判断，服务端处理真实文件写入、读回及断开重连。未验证真实模型自主决策或桌面宿主掉线后的行为。功能范围、授权和并发边界仍按 #07 与 ADR 0019 执行。
+
+## Comments
+
+### Codex — 2026-12-27T07:48:25.268Z
+
+正常完成收口。来源地图 map.md 已关闭，#01–#07 均为 resolved，#08–#14 均为 done，无未完子票。验收证据调整见正文「实施期间需求变更」，依据为维护者在本次收口会话中确认接受脚本模拟派发和续办决策。未扩展功能范围。
+
+实施基线由提交历史重建为 4828e317d8ca6cf5d87972c9826f24bdddecd774，已核实为本地 main 的祖先。核对至 44d5586，并纳入工作区的 tools.mjs、tests/markdown-tools.test.mjs 和新增 tests/write-sessions.test.mjs。主要实现位于 .github/extensions/matt-local-panel/ 下的 tools.mjs、document.mjs、mcp-server.mjs、prompt-templates.defaults.json 及宿主指引。#08 88a56e8 单项复核与回执，#09 08df301 复用授权，#10 6b91e0f、44d5586 局部替换与混合换行保真，#11 bcb6389 按前序实际票号批建，#12 11da8f6 隔离批改失败，#13 39fca72 精简认领，#14 6cc9ec6、45122d9 核实续办与来源授权。
+
+Standards 复审无强制违规，提出两项异味。测试独立判断续办符合公开接口验证边界，保留独立实现。回执状态字符串散见多处，后续变更回执协议时一并核对。Spec 复审提出一项预检回执疑问，确认缺陷 0 项。tools.mjs 的 writeBatch 在任何写入前预检，拒绝时全批未执行。进入执行阶段后，结果不明的项标为失败待核实，跳过依赖后继并继续独立项，符合 #11。
+
+#11 收口复审发现批建预检遗漏新票与复用票间的循环。修复前以 node --test --test-name-pattern "batch creation rejects cycles" .github/extensions/matt-local-panel/tests/markdown-tools.test.mjs 复现 partial，已有两项成功写入。修复后用临时节点把批内引用和已有依赖放入同一张图，直接环和经既有票的间接环均整批拒绝，文件列表和原票字节不变，合法复用仍能按真实票号建立依赖。
+
+npm run test:panel 共 779 项，777 通过、0 失败、2 跳过（符号链接创建和 Windows 目录权限场景），37.45 秒。git diff --check 4828e31 无报错。tests/markdown-tools.test.mjs 的单项读写对照共 8 次调用，状态流程 3538 字节、整段正文流程 7619 字节，读请求合计 256 字节。五票认领使用精简列表、批改、复列三次调用，共 9868 字节。长票状态修改与局部编辑各含请求、回执、读回，共六次调用，分别为 228/663/8805 和 341/641/8805 字节。
+
+node --test .github/extensions/matt-local-panel/tests/write-sessions.test.mjs 四项全部通过。修复后再次按名称筛选 #11、#13、#14，七项全部通过。#13 三票先认领并复列，三个 MCP 进程各写本票，主调度串行修改并读回两项依赖。竞争认领、状态漂移、丢回执时未误派。#14 丢弃回执并重连两次，读回十票真实依赖，保留已同步的两项，只补未发送的第三项。旧同文、缺基线或新增多条匹配时未重复追加。实际模型与桌面宿主断连未实测。
+
+来源地图保持原状。跨进程互斥、自动恢复等沿用 Further Notes 的重评条件，无新增独立建议。拟统一提交 .scratch/mcp-safe-writing/spec.md 与 .github/extensions/matt-local-panel/ 下的 tools.mjs、tests/markdown-tools.test.mjs、tests/write-sessions.test.mjs。
+

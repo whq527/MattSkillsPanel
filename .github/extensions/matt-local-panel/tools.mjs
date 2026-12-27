@@ -423,7 +423,7 @@ async function dependencyGraphError(root, relativePath, feature, kind, ticketNum
     return { number: null, path: targetPath, records: target ? [target] : [] };
   };
   const display = (record) => record.kind === 'ticket' && record.featureName.toLowerCase() === feature.toLowerCase()
-    ? record.ticketNumber
+    ? record.ticketNumber ?? record.relativePath
     : record.relativePath;
   const resolutionFailure = (reference, resolution) => {
     if (resolution.number) {
@@ -1337,7 +1337,7 @@ async function preflightCreates(root, items) {
     const existing = refs?.filter(ref => {
       if (!ref || typeof ref !== 'object') return true;
       assertKeys(ref, ['requestId']);
-      const source = seen.get(ref.requestId);
+      const source = seen.get(ref.requestId)?.item;
       if (!source || source.kind !== 'ticket' || item.kind !== 'ticket' || source.feature !== item.feature) {
         throw new Error(id + ' 只能引用同目录中前序票据的 requestId。');
       }
@@ -1345,12 +1345,29 @@ async function preflightCreates(root, items) {
       return false;
     });
     const { feature, kind, ownerKind, blockedBy } = checkedCreate(refs ? { ...item, blockedBy: existing } : item);
-    const target = item.reuse?.relativePath ?? relativeFeaturePath(feature, kind === 'ticket' ? 'issues/@' + id : kind + '.md');
-    const reusedRefs = refs?.filter(ref => typeof ref === 'object')
-      .map(ref => seen.get(ref.requestId).reuse?.relativePath).filter(Boolean) ?? [];
-    const failure = await dependencyGraphError(root, target, feature, ownerKind, null, [...blockedBy, ...reusedRefs]);
+    // Graph-only identities have no ticket number or .md suffix. Request IDs are case-sensitive.
+    const target = item.reuse?.relativePath ?? relativeFeaturePath(feature, kind === 'ticket' ? 'issues/@' + seen.size : kind + '.md');
+    for (const ref of refs ?? []) {
+      if (typeof ref === 'object') blockedBy.push(seen.get(ref.requestId).target);
+    }
+    seen.set(id, { item, target, feature, ownerKind, blockedBy });
+  }
+  if (![...seen.values()].some(entry => entry.blockedBy.length)) return;
+  const { result } = await scanWorkspace(root);
+  const records = new Map([...result.parents, ...result.tickets].map(record => [record.relativePath.toLowerCase(), record]));
+  for (const { item, target, feature, blockedBy } of seen.values()) {
+    if (item.reuse) {
+      // Reuse only checks constraints. Preserve existing edges when checking the requested graph.
+      const record = records.get(target.toLowerCase());
+      if (record && blockedBy.length) record.blockedBy = [...(record.blockedBy ?? []), ...blockedBy];
+    } else if (item.kind === 'ticket') {
+      result.tickets.push({ relativePath: target, featureName: feature, kind: 'ticket',
+        ticketType: item.ticketType, recognition: '已识别', blockedBy });
+    }
+  }
+  for (const [id, { target, feature, ownerKind, blockedBy }] of seen) {
+    const failure = await dependencyGraphError(root, target, feature, ownerKind, null, blockedBy, result);
     if (failure) throw new Error(id + ' ' + failure.message);
-    seen.set(id, item);
   }
 }
 

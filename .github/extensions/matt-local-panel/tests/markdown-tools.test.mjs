@@ -2132,6 +2132,43 @@ test('issue_create_many resolves earlier requestId dependencies in order', async
   assert.deepEqual(child.data.blockedBy, ['01']);
 });
 
+test('batch creation rejects cycles through new and reused tickets before any write', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const feature = 'mixed-cycle';
+  await put(root, feature, 'spec.md', '# Parent\n\nStatus: open\n\nParent.\n');
+  const task = (requestId, blockedBy = []) => ({
+    feature, kind: 'ticket', ticketType: 'task', title: 'Task ' + requestId, requestId, blockedBy,
+  });
+  for (const item of [task('base'), task('child', [1])]) {
+    const result = await call(tools, 'create', { ...item, body: 'Implementation details.' }, root);
+    assert.equal(result.status, 'saved', JSON.stringify(result));
+  }
+  const read = async number => (await call(tools, 'get', { feature, kind: 'ticket', number }, root)).data;
+  const base = await read(1);
+  const child = await read(2);
+  const reuse = { relativePath: base.relativePath, expectedDigest: base.digest };
+  const directory = path.join(root, '.scratch', feature, 'issues');
+  const files = await fileNames(directory);
+  for (const chain of [
+    [task('new', [1])],
+    [task('first', [child.relativePath]), task('new', [{ requestId: 'first' }])],
+  ]) {
+    const items = [task('unrelated'), ...chain, { ...task('base', [{ requestId: 'new' }]), reuse }];
+    const result = await call(tools, 'create_many', { items }, root);
+    assert.equal(result.status, 'rejected', JSON.stringify(result));
+    assert.match(result.message, /依赖环/);
+    assert.ok(result.data.items.every(item => item.execution === 'not_executed'));
+    assert.deepEqual(await fileNames(directory), files);
+    for (const row of [base, child]) assert.equal(await readFile(path.join(root, row.relativePath), 'utf8'), row.markdown);
+  }
+  const valid = await call(tools, 'create_many', { items: [
+    { ...task('base'), reuse }, task('new', [{ requestId: 'base' }]),
+  ] }, root);
+  assert.equal(valid.status, 'saved', JSON.stringify(valid));
+  assert.deepEqual((await read(3)).blockedBy, ['01']);
+});
+
 test('batch creation verifies ten actual mappings and isolates blocked descendants', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
