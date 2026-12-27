@@ -19,11 +19,7 @@ const BLOCKED_BY_SCHEMA = {
 // ponytail: dependency mutations serialize per workspace; use graph-component locks if contention matters.
 const directoryLocks = new Map();
 
-function receipt(status, message, data = {}) {
-  const execution = data.execution ?? (status === 'saved' ? 'success' : status === 'rejected' ? 'conflict' : status === 'partial' ? 'failed' : 'not_executed');
-  const verification = data.verification ?? (status === 'saved' ? 'pending' : status === 'rejected' ? 'not_required' : status === 'partial' ? 'pending' : 'not_required');
-  return { status, message, data: { execution, verification, ...data } };
-}
+function receipt(status, message, data = {}) { return { status, message, data }; }
 function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
 function digest(markdown) { return createHash('sha256').update(markdown, 'utf8').digest('hex'); }
 function withDirectoryLock(directory, operation) {

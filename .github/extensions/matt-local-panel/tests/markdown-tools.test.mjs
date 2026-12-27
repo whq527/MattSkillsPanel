@@ -182,6 +182,8 @@ test('issue_get can omit duplicate body and issue_patch returns a compact receip
   assert.equal(read.status, 'saved');
   assert.equal(Object.hasOwn(read.data, 'markdown'), true);
   assert.equal(Object.hasOwn(read.data, 'body'), false);
+  assert.equal(Object.hasOwn(read.data, 'execution'), false);
+  assert.equal(Object.hasOwn(read.data, 'verification'), false);
   const result = await call(tools, 'patch', { feature: 'compact-receipt', kind: 'spec', expectedDigest: read.data.digest, status: 'closed', requestId: 'req-1' }, root);
   assert.equal(result.status, 'saved');
   assert.equal(result.data.requestId, 'req-1');
