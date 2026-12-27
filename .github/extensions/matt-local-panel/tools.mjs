@@ -10,7 +10,7 @@ const KINDS = new Set(['spec', 'map', 'ticket']);
 const TICKET_TYPES = new Set(['research', 'prototype', 'grilling', 'task']);
 const TRIAGE = ['needs-triage', 'needs-info', 'ready-for-agent', 'ready-for-human', 'wontfix'];
 const FEATURE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const WRITE_FIELDS = ['type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'comment'];
+const WRITE_FIELDS = ['type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'edits', 'comment'];
 const BLOCKED_BY_SCHEMA = {
   type: 'array',
   description: '票据可用同目录正整数票号；规格和实施票可用指向 .scratch 内 spec.md 或具体任务票的相对路径。',
@@ -947,7 +947,7 @@ async function patchIssue(root, args, now = () => new Date()) {
   if (Object.hasOwn(args, 'body') && typeof args.body !== 'string') throw new Error('body 必须是文本。');
   if (Object.hasOwn(args, 'edits') && Object.hasOwn(args, 'body')) throw new Error('edits 与整段 body 替换互斥。');
   if (Object.hasOwn(args, 'edits') && (!Array.isArray(args.edits) || !args.edits.length)) throw new Error('edits 必须是非空数组。');
-  if (Object.hasOwn(args, 'edits') && args.edits.some((edit) => !edit || typeof edit !== 'object' || Array.isArray(edit) || Object.keys(edit).some((key) => !['oldText', 'newText'].includes(key)) || typeof edit.oldText !== 'string' || !edit.oldText.trim() || typeof edit.newText !== 'string')) throw new Error('每个 edit 必须包含非空 oldText 与文本 newText。');
+  if (Object.hasOwn(args, 'edits')) for (const [editIndex, edit] of args.edits.entries()) if (!edit || typeof edit !== 'object' || Array.isArray(edit) || Object.keys(edit).some((key) => !['oldText', 'newText'].includes(key)) || typeof edit.oldText !== 'string' || edit.oldText === '' || typeof edit.newText !== 'string') throw Object.assign(new Error('每个 edit 必须包含非空 oldText 与文本 newText。'), { editIndex });
   if ((Object.hasOwn(args, 'body') || Object.hasOwn(args, 'edits')) && args.bodyDigest !== args.expectedDigest) {
     return receipt('rejected', '替换正文必须提供与 expectedDigest 完全相同的 bodyDigest。', { expectedDigest: args.expectedDigest ?? null, bodyDigest: args.bodyDigest ?? null });
   }
@@ -1109,6 +1109,7 @@ async function patchIssue(root, args, now = () => new Date()) {
         result = result.slice(0, start) + edit.newText.replace(/\r\n|\r|\n/g, before.eol) + result.slice(end);
       }
       expectedBody = result;
+      if (splitHeaderAndBody(updated).bodyText !== bodyText) return receipt('rejected', '编辑前正文解析不稳定，未写入。', { field: 'edits', reason: 'body_parse_changed' });
       updated = `${headerText}${result}`;
     }
     if (Object.hasOwn(expected, 'body')) {
