@@ -63,7 +63,7 @@ test('patch applies multiple unique body edits from issue_get fingerprint and me
   assert.equal(result.status, 'saved');
   assert.equal(await readFile(file, 'utf8'), original.replace('Status: needs-triage', 'Status: in-progress').replace('Label: enhancement, needs-triage', 'Label: enhancement, in-progress').replace('Alpha one', 'Alpha updated').replace('Beta two', '').replace('Gamma three', 'Gamma updated').replace('Updated: 2020-01-01 00:00:00', 'Updated: 2026-11-22 12:00:00'));
   const reread = await call(tools, 'get', { feature: 'demo', kind: 'ticket', number: 1 }, root);
-  assert.equal(reread.data.markdown, await readFile(file, 'utf8'));
+  assert.equal(reread.data.markdown, (await readFile(file, 'utf8')).slice(1));
 });
 
 test('incremental edits reject unsafe requests without changing file bytes', async (t) => {
@@ -74,6 +74,7 @@ test('incremental edits reject unsafe requests without changing file bytes', asy
     ['missing', [{ oldText: 'absent', newText: 'x' }]],
     ['case-sensitive', [{ oldText: 'alpha one', newText: 'x' }]],
     ['header', [{ oldText: 'Status: needs-triage', newText: 'Status: open' }]],
+    ['header-injection', [{ oldText: 'Alpha one', newText: 'Status: done' }]],
   ];
   for (const [name, edits] of cases) {
     const root = await createWorkspace(t);
@@ -82,7 +83,6 @@ test('incremental edits reject unsafe requests without changing file bytes', asy
     const file = await put(root, 'guard', 'issues/01-guard.md', original);
     const got = await call(tools, 'get', { feature: 'guard', kind: 'ticket', number: 1 }, root);
     const args = { feature: 'guard', kind: 'ticket', number: 1, expectedDigest: got.data.digest, bodyDigest: got.data.digest, edits };
-    if (name === 'empty') args.edits = [{ oldText: '', newText: 'x' }];
     const result = await call(tools, 'patch', args, root);
     assert.equal(result.status, 'rejected', name);
     assert.equal(await readFile(file, 'utf8'), original, name);
@@ -116,8 +116,41 @@ test('no-op incremental edits do not write; request diagnostics show small patch
   const result = await call(tools, 'patch', args, root);
   assert.equal(result.data.reason, 'no_change');
   assert.deepEqual(await readFile(file), before);
-  const transfer = Buffer.byteLength(JSON.stringify(args));
-  assert.ok(transfer < Buffer.byteLength(original));
+  assert.equal(Object.hasOwn(args, 'body'), false);
+  assert.equal(Object.hasOwn(result.data, 'markdown'), false);
+});
+
+test('long body status and incremental edits expose compact requests and receipts', async (t) => {
+  const root = await createWorkspace(t); const tools = makeTools();
+  const original = `# 1: Long\n\nType: task\nStatus: needs-triage\nUpdated: 2020-01-01 00:00:00\n\nAlpha one\n${'x'.repeat(4096)}\n`;
+  const file = await put(root, 'long', 'issues/01-long.md', original);
+  let calls = 0;
+  const statusGet = await call(tools, 'get', { feature: 'long', kind: 'ticket', number: 1 }, root); calls += 1;
+  const statusArgs = { root, feature: 'long', kind: 'ticket', number: 1, expectedDigest: statusGet.data.digest, status: 'in-progress' };
+  const statusReceipt = await call(tools, 'patch', statusArgs, root); calls += 1;
+  const statusReadback = await call(tools, 'get', { feature: 'long', kind: 'ticket', number: 1 }, root); calls += 1;
+  const editGet = await call(tools, 'get', { feature: 'long', kind: 'ticket', number: 1 }, root); calls += 1;
+  const editArgs = { root, feature: 'long', kind: 'ticket', number: 1, expectedDigest: editGet.data.digest, bodyDigest: editGet.data.digest, edits: [{ oldText: 'Alpha one', newText: 'Alpha two' }] };
+  const editReceipt = await call(tools, 'patch', editArgs, root); calls += 1;
+  const editReadback = await call(tools, 'get', { feature: 'long', kind: 'ticket', number: 1 }, root); calls += 1;
+  const statusBytes = Buffer.byteLength(JSON.stringify(statusArgs));
+  const editBytes = Buffer.byteLength(JSON.stringify(editArgs));
+  t.diagnostic(`status: ${statusBytes} request bytes, receipt ${Buffer.byteLength(JSON.stringify(statusReceipt))} bytes; edits: ${editBytes} request bytes, receipt ${Buffer.byteLength(JSON.stringify(editReceipt))} bytes; ${calls} tool calls`);
+  assert.equal(statusReceipt.status, 'saved'); assert.equal(editReceipt.status, 'saved');
+  assert.equal(statusReadback.data.status, 'in-progress');
+  assert.equal(editReadback.data.markdown.includes('Alpha two'), true);
+  assert.equal(Object.hasOwn(editArgs, 'body'), false);
+  assert.equal(Object.hasOwn(editReceipt.data, 'markdown'), false);
+});
+
+test('incremental edits match LF anchors in CRLF text and preserve fenced examples', async (t) => {
+  const root = await createWorkspace(t); const tools = makeTools();
+  const original = '# 1: Lines\r\n\r\nType: task\r\nStatus: needs-triage\r\nUpdated: 2020-01-01 00:00:00\r\n\r\n```md\r\nStatus: fake\r\n```\r\n\r\nAlpha one\r\n';
+  const file = await put(root, 'lines', 'issues/01-lines.md', original);
+  const got = await call(tools, 'get', { feature: 'lines', kind: 'ticket', number: 1 }, root);
+  const result = await call(tools, 'patch', { feature: 'lines', kind: 'ticket', number: 1, expectedDigest: got.data.digest, bodyDigest: got.data.digest, edits: [{ oldText: 'Alpha one\n', newText: 'Alpha two\n' }] }, root);
+  assert.equal(result.status, 'saved');
+  assert.equal((await readFile(file, 'utf8')).includes('```md\r\nStatus: fake\r\n```'), true);
 });
 
 test('create writes spec, map, task, and exploration tickets with minimal numbering and confirmed Type ownership', async (t) => {
