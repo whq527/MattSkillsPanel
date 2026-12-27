@@ -13,6 +13,20 @@
   --shadow: #403A30;
   --on-accent: #FFFDF6;
   --accent: #15803D;
+  --button-paper: #f1ecdf;
+  --button-ink: #3b352d;
+  --button-hover: #e2d8c6;
+  --button-hover-ink: #30291e;
+  --button-press: #d5c8b2;
+  --button-press-ink: #281f16;
+  --new-button-bg: var(--surface);
+  --new-button-ink: #244a7a;
+  --new-button-hover: #e0ebf7;
+  --new-button-press: #cddff2;
+  --bug-button-bg: var(--surface);
+  --bug-button-ink: #951a30;
+  --bug-button-hover: #ffe1e3;
+  --bug-button-pressed: #f7cccc;
   --accent-hover: #116B32;
   --accent-soft: #DDEBD6;
   --accent-line: #7FAE8C;
@@ -737,12 +751,23 @@ button:where(:not(.project-tab-name):not(.project-tab-remove):not(.strip-arrow))
   font-weight: 700;
   letter-spacing: .01em;
 }
+/* Paired palette applies to secondary and utility controls; primary green actions stay distinct. */
 button:where(:not(.project-tab-name):not(.project-tab-remove):not(.strip-arrow)):hover:not(:disabled) { background: var(--accent-hover); transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--shadow); }
 button:where(:not(.project-tab-name):not(.project-tab-remove):not(.strip-arrow)):active:not(:disabled) {
   transform: translateY(3px);
   box-shadow: inset 0 2px 0 rgba(0, 0, 0, .2), 0 1px 0 var(--frame);
 }
+button:is(.toolbar-button,.directory-actions-toggle,.secondary-button,.card-action-button--secondary,.popover-close,.card-tool-button,.filter-chip,.card-search-mode):not([aria-pressed="true"]):not(:disabled) { color: var(--button-ink); background: var(--button-paper); border-color: var(--line-strong); }
+button:is(.toolbar-button,.directory-actions-toggle,.secondary-button,.card-action-button--secondary,.popover-close,.card-tool-button,.filter-chip,.card-search-mode):not([aria-pressed="true"]):hover:not(:disabled) { color: var(--button-hover-ink); background: var(--button-hover); border-color: var(--line-strong); }
+button:is(.toolbar-button,.directory-actions-toggle,.secondary-button,.card-action-button--secondary,.popover-close,.card-tool-button,.filter-chip,.card-search-mode):not([aria-pressed="true"]):active:not(:disabled) { color: var(--button-press-ink); background: var(--button-press); }
+#new-requirement { color: var(--new-button-ink); background: var(--new-button-bg); border-color: currentColor; }
+#new-requirement:hover:not(:disabled) { background: var(--new-button-hover); }
+#new-requirement:active:not(:disabled) { background: var(--new-button-press); }
+#new-bug { color: var(--bug-button-ink); background: var(--bug-button-bg); border-color: currentColor; }
+#new-bug:hover:not(:disabled) { background: var(--bug-button-hover); }
+#new-bug:active:not(:disabled) { background: var(--bug-button-pressed); }
 button:disabled { cursor: not-allowed; opacity: .5; box-shadow: none; }
+button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .secondary-button {
   flex: none;
   display: inline-flex;
@@ -2312,9 +2337,14 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   --line: #6C6457;
   --line-strong: #A59A88;
   --shadow: #160F0A42;
-  --on-accent: #20231F;
-  --accent: #A7C6A1;
-  --accent-hover: #B9D5B2;
+  --button-paper: #47433A; --button-ink: #F2E6CE;
+  --button-hover: #605343; --button-hover-ink: #F6E6CB;
+  --button-press: #403A33; --button-press-ink: #F2E6CE;
+  --new-button-bg: #363e45; --new-button-ink: #C7DCEC; --new-button-hover: #424E58; --new-button-press: #343F48;
+  --bug-button-bg: #463334; --bug-button-ink: #FFB3B0; --bug-button-hover: #553330; --bug-button-pressed: #462827;
+  --on-accent: #221F19;
+  --accent: #BBCCA0;
+  --accent-hover: #CDDBB6;
   --accent-soft: #485448;
   --accent-line: #82977C;
   --info: #AFC4E8;
@@ -2356,7 +2386,6 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 :root[data-theme="dark"] .requirement-button:hover { color: var(--on-accent); background: var(--info); }
 :root[data-theme="dark"] .menu-action { color: var(--ink); background: transparent; }
 :root[data-theme="dark"] .menu-action:hover { color: var(--hover-ink); background: var(--hover-bg); }
-:root[data-theme="dark"] .secondary-button { color: var(--accent); background: var(--surface); }
 :root[data-theme="dark"] .prompt-template-choice { color: var(--ink); background: transparent; }
 :root[data-theme="dark"] .prompt-template-choice:hover, :root[data-theme="dark"] .prompt-template-choice[aria-selected="true"] {
   border-color: var(--accent-line);
@@ -2381,9 +2410,14 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
     --line: #6C6457;
     --line-strong: #A59A88;
     --shadow: #160F0A42;
-    --on-accent: #20231F;
-    --accent: #A7C6A1;
-    --accent-hover: #B9D5B2;
+    --button-paper: #47433A; --button-ink: #F2E6CE;
+    --button-hover: #605343; --button-hover-ink: #F6E6CB;
+    --button-press: #403A33; --button-press-ink: #F2E6CE;
+    --new-button-bg: #363e45; --new-button-ink: #C7DCEC; --new-button-hover: #424E58; --new-button-press: #343F48;
+    --bug-button-bg: #463334; --bug-button-ink: #FFB3B0; --bug-button-hover: #553330; --bug-button-pressed: #462827;
+    --on-accent: #221F19;
+    --accent: #BBCCA0;
+    --accent-hover: #CDDBB6;
     --accent-soft: #485448;
     --accent-line: #82977C;
     --info: #AFC4E8;
@@ -2425,7 +2459,6 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   :root:not([data-theme="light"]) .requirement-button:hover { color: var(--on-accent); background: var(--info); }
   :root:not([data-theme="light"]) .menu-action { color: var(--ink); background: transparent; }
   :root:not([data-theme="light"]) .menu-action:hover { color: var(--hover-ink); background: var(--hover-bg); }
-  :root:not([data-theme="light"]) .secondary-button { color: var(--accent); background: var(--surface); }
   :root:not([data-theme="light"]) .prompt-template-choice { color: var(--ink); background: transparent; }
   :root:not([data-theme="light"]) .prompt-template-choice:hover, :root:not([data-theme="light"]) .prompt-template-choice[aria-selected="true"] {
     border-color: var(--accent-line);
