@@ -1127,6 +1127,15 @@ async function patchIssue(root, args, now = () => new Date()) {
       commentInfo = appendComment(updatedLines, { ...expected.comment, now });
       updated = updatedLines.join('');
     }
+    const editedBody = Object.hasOwn(expected, 'edits') ? expectedBody : null;
+    const headerOnlyCandidate = splitHeaderAndBody(updated).bodyText;
+    if (Object.hasOwn(expected, 'edits') && headerOnlyCandidate !== editedBody) return receipt('rejected', '编辑结果会改变文件头解析，未写入。', { field: 'edits', reason: 'header_parse_changed' });
+    const noContentChange = updated === before.text;
+    if (noContentChange) return receipt('saved', '请求无需写入。', {
+      requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
+      operation: 'patch', digestBefore: actualDigest, digestAfter: actualDigest, changedCount: 0,
+      execution: 'not_executed', verification: 'not_required', reason: 'no_change', digest: actualDigest,
+    });
     // 兜底：字段替换与评论追加都可能带走那一行（例如清空 Label 行时整行消失），结尾再确认一次。
     const hasStamp = () => locateLine(updated.split(/(?<=\n)/), (line) => valueOfFieldLine(line, UPDATED_FIELD_PATTERN) !== null);
     if (!hasStamp()) {
@@ -1177,6 +1186,8 @@ async function patchIssue(root, args, now = () => new Date()) {
     if (Object.hasOwn(expected, 'labels') && reparsed.labels.map(normalized).sort().join('|') !== expected.labels.map(normalized).sort().join('|')) mismatches.push('labels');
     if (Object.hasOwn(expected, 'blockedBy') && normalizeBlocked(reparsed.blockedBy).join('|') !== normalizeBlocked(expected.blockedBy).join('|')) mismatches.push('blockedBy');
     if (Object.hasOwn(expected, 'body') && splitHeaderAndBody(after.text).bodyText !== expectedBody) mismatches.push('body');
+    if (Object.hasOwn(expected, 'edits') && splitHeaderAndBody(after.text).bodyText !== editedBody) mismatches.push('edits');
+    if (Object.hasOwn(expected, 'edits') && splitHeaderAndBody(after.text).headerText !== splitHeaderAndBody(updated).headerText) mismatches.push('header');
     // 写回的时间必须能被解析层按票面读到，且与写入值一致；否则排序会被悄悄回退到文件时间。
     if (parseUpdatedValue(stamp) !== reparsed.fieldUpdatedAt) mismatches.push('updated');
     if (mismatches.length) return receipt('partial', '文件已写入但读回核对不符。', { relativePath, digest: afterDigest, mismatches, findings: reparsed.findings });
