@@ -61,7 +61,7 @@ test('patch applies multiple unique body edits from issue_get fingerprint and me
   const result = await call(tools, 'patch', { feature: 'demo', kind: 'ticket', number: 1, expectedDigest: fetched.data.digest, bodyDigest: fetched.data.digest, status: 'in-progress',
     edits: [{ oldText: 'Alpha one', newText: 'Alpha updated' }, { oldText: 'Beta two', newText: '' }, { oldText: 'Gamma three', newText: 'Gamma updated' }] }, root);
   assert.equal(result.status, 'saved');
-  assert.equal(await readFile(file, 'utf8'), original.replace('Status: needs-triage', 'Status: in-progress').replace('Label: enhancement, needs-triage', 'Label: enhancement, in-progress').replace('Alpha one', 'Alpha updated').replace('Beta two', '').replace('Gamma three', 'Gamma updated').replace('Updated: 2020-01-01 00:00:00', 'Updated: 2026-11-22 12:00:00'));
+  assert.equal(await readFile(file, 'utf8'), original.replace('Status: needs-triage', 'Status: in-progress').replace('Label: enhancement, needs-triage', 'Label: enhancement').replace('Alpha one', 'Alpha updated').replace('Beta two', '').replace('Gamma three', 'Gamma updated').replace('Updated: 2020-01-01 00:00:00', 'Updated: 2026-11-22 12:00:00'));
   const reread = await call(tools, 'get', { feature: 'demo', kind: 'ticket', number: 1 }, root);
   assert.equal(reread.data.markdown, (await readFile(file, 'utf8')).slice(1));
 });
@@ -482,26 +482,28 @@ test('issue_create reuse stamps a missing Updated row and refreshes an expired o
   }
 });
 
-test('issue_create reuse reports a partial receipt instead of saved when the refreshed Updated cannot be read back', async (t) => {
+test('issue_create rejects duplicate Updated fields before reuse and preserves every byte', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools({ now: () => new Date('2026-11-29T04:05:00.000Z') });
   const mismatch = '# Mismatch spec\r\n\r\nStatus: open\r\n\r\nSpec body.\r\n';
   await put(root, 'reuse-mismatch', 'spec.md', mismatch);
-  await put(
+  const file = await put(
     root,
     'reuse-mismatch',
     'issues/01-dup-updated.md',
     '# 01: Duplicate Updated\r\n\r\nType: task\r\nStatus: needs-triage\r\nUpdated: 2026-11-20 08:00:00\r\nUpdated: 2026-11-21 09:00:00\r\n\r\nTask body.\r\n',
   );
 
+  const before = await readFile(file);
   const mismatchDoc = await call(tools, 'get', { feature: 'reuse-mismatch', kind: 'ticket', number: 1 }, root);
   const result = await call(tools, 'create', {
     feature: 'reuse-mismatch', kind: 'ticket', ticketType: 'task', title: 'Duplicate Updated',
     reuse: { relativePath: mismatchDoc.data.relativePath, expectedDigest: mismatchDoc.data.digest },
   }, root);
-  assert.notEqual(result.status, 'saved', JSON.stringify(result));
-  assert.equal(result.status, 'partial');
-  assert.ok(result.data.mismatches.includes('updated'));
+  assert.equal(result.status, 'rejected', JSON.stringify(result));
+  assert.equal(result.data.reason, 'format_conflict');
+  assert.ok(result.data.findings.some((finding) => finding.includes('Updated')));
+  assert.deepEqual(await readFile(file), before);
 });
 
 test('issue_create reuse preserves every other byte, BOM state, and line-ending style', async (t) => {

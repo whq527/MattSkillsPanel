@@ -5,7 +5,7 @@ Status: in-progress
 Label: enhancement
 Blocked by: 08
 Assignees: Codex-10
-Updated: 2026-12-27 14:35:04
+Updated: 2026-12-27 14:44:54
 
 ## 交付目标
 
@@ -25,3 +25,5 @@ Updated: 2026-12-27 14:35:04
 已合入本地集成分支 `codex/mcp-safe-writing`（`6b91e0f`）。新增 edits，按同版正文定位并映射回原始换行区间，检查双指纹、重叠和字段边界，支持与显式字段合并写入。补充公开工具的字节比对、拒绝无写、无变化及传输量诊断用例。
 
 `git diff --check` 通过。待维护者运行 markdown-tools、workspace-reading、prompt-templates 单测；尚未取得传输量诊断值，未验证真实宿主会话、全部格式组合或编译。
+
+维护者回报联合测试 114 项，112 通过、2 失败（#09、#10 各一项）。已按分诊规则修正组合用例，进入 in-progress 时移除 needs-triage，保留 enhancement。所附 159 项统计为工作区读取数据，未据此推断增量写入传输量。待复测。
