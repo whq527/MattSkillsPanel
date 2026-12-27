@@ -55,15 +55,69 @@ test('patch applies multiple unique body edits from issue_get fingerprint and me
   const root = await createWorkspace(t);
   const tools = makeTools();
   await put(root, 'demo', 'spec.md', '# Parent\n\nStatus: open\n\nParent body.\n');
-  const original = '# 1: Edit\r\n\r\nType: task\r\nStatus: needs-triage\r\nBlocked by: —\r\n\r\nAlpha one\r\n\r\nBeta two\n\nGamma three';
+  const original = '\uFEFF# 1: Edit\r\n\r\nType: task\r\nStatus: needs-triage\r\nLabel: enhancement, needs-triage\r\nBlocked by: —\r\nUpdated: 2020-01-01 00:00:00\r\n\r\nAlpha one\r\n\r\nBeta two\n\nGamma three';
   const file = await put(root, 'demo', 'issues/01-edit.md', original);
   const fetched = await call(tools, 'get', { feature: 'demo', kind: 'ticket', number: 1 }, root);
-  const result = await call(tools, 'patch', { feature: 'demo', kind: 'ticket', number: 1, expectedDigest: fetched.data.digest, bodyDigest: fetched.data.digest, status: 'open',
+  const result = await call(tools, 'patch', { feature: 'demo', kind: 'ticket', number: 1, expectedDigest: fetched.data.digest, bodyDigest: fetched.data.digest, status: 'in-progress',
     edits: [{ oldText: 'Alpha one', newText: 'Alpha updated' }, { oldText: 'Beta two', newText: '' }, { oldText: 'Gamma three', newText: 'Gamma updated' }] }, root);
   assert.equal(result.status, 'saved');
-  assert.equal(await readFile(file, 'utf8'), original.replace('Status: needs-triage', 'Status: open').replace('Alpha one', 'Alpha updated').replace('Beta two', '').replace('Gamma three', 'Gamma updated').replace(/Updated: [^\r\n]+/, 'Updated: 2026-11-22 04:00:00'));
+  assert.equal(await readFile(file, 'utf8'), original.replace('Status: needs-triage', 'Status: in-progress').replace('Label: enhancement, needs-triage', 'Label: enhancement, in-progress').replace('Alpha one', 'Alpha updated').replace('Beta two', '').replace('Gamma three', 'Gamma updated').replace('Updated: 2020-01-01 00:00:00', 'Updated: 2026-11-22 12:00:00'));
   const reread = await call(tools, 'get', { feature: 'demo', kind: 'ticket', number: 1 }, root);
   assert.equal(reread.data.markdown, await readFile(file, 'utf8'));
+});
+
+test('incremental edits reject unsafe requests without changing file bytes', async (t) => {
+  const cases = [
+    ['ambiguous', [{ oldText: 'repeat', newText: 'x' }]],
+    ['overlap', [{ oldText: 'Alpha one', newText: 'x' }, { oldText: 'one', newText: 'y' }]],
+    ['empty', [{ oldText: '', newText: 'x' }]],
+    ['missing', [{ oldText: 'absent', newText: 'x' }]],
+    ['case-sensitive', [{ oldText: 'alpha one', newText: 'x' }]],
+    ['header', [{ oldText: 'Status: needs-triage', newText: 'Status: open' }]],
+  ];
+  for (const [name, edits] of cases) {
+    const root = await createWorkspace(t);
+    const tools = makeTools();
+    const original = '# 1: Guard\n\nType: task\nStatus: needs-triage\nUpdated: 2020-01-01 00:00:00\n\nAlpha one\nrepeat\nrepeat\n';
+    const file = await put(root, 'guard', 'issues/01-guard.md', original);
+    const got = await call(tools, 'get', { feature: 'guard', kind: 'ticket', number: 1 }, root);
+    const args = { feature: 'guard', kind: 'ticket', number: 1, expectedDigest: got.data.digest, bodyDigest: got.data.digest, edits };
+    if (name === 'empty') args.edits = [{ oldText: '', newText: 'x' }];
+    const result = await call(tools, 'patch', args, root);
+    assert.equal(result.status, 'rejected', name);
+    assert.equal(await readFile(file, 'utf8'), original, name);
+  }
+});
+
+test('incremental edits reject stale and mismatched fingerprints and body conflicts without writes', async (t) => {
+  for (const mode of ['stale', 'mismatch', 'body-conflict']) {
+    const root = await createWorkspace(t); const tools = makeTools();
+    const original = '# 1: Guard\n\nType: task\nStatus: needs-triage\nUpdated: 2020-01-01 00:00:00\n\nAlpha one\n';
+    const file = await put(root, 'guard', 'issues/01-guard.md', original);
+    const got = await call(tools, 'get', { feature: 'guard', kind: 'ticket', number: 1 }, root);
+    const args = { feature: 'guard', kind: 'ticket', number: 1, expectedDigest: got.data.digest, bodyDigest: got.data.digest, edits: [{ oldText: 'Alpha one', newText: 'Alpha two' }] };
+    if (mode === 'stale') { await writeFile(file, original + 'changed\n'); }
+    if (mode === 'mismatch') args.bodyDigest = '0'.repeat(64);
+    if (mode === 'body-conflict') args.body = 'Replacement';
+    const before = await readFile(file, 'utf8');
+    const result = await call(tools, 'patch', args, root);
+    assert.equal(result.status, 'rejected', mode);
+    assert.equal(await readFile(file, 'utf8'), before, mode);
+  }
+});
+
+test('no-op incremental edits do not write; request diagnostics show small patch payload', async (t) => {
+  const root = await createWorkspace(t); const tools = makeTools();
+  const original = '# 1: Guard\n\nType: task\nStatus: needs-triage\nUpdated: 2020-01-01 00:00:00\n\nAlpha one\n';
+  const file = await put(root, 'guard', 'issues/01-guard.md', original);
+  const got = await call(tools, 'get', { feature: 'guard', kind: 'ticket', number: 1 }, root);
+  const args = { root, feature: 'guard', kind: 'ticket', number: 1, expectedDigest: got.data.digest, bodyDigest: got.data.digest, edits: [{ oldText: 'Alpha one', newText: 'Alpha one' }] };
+  const before = await readFile(file);
+  const result = await call(tools, 'patch', args, root);
+  assert.equal(result.data.reason, 'no_change');
+  assert.deepEqual(await readFile(file), before);
+  const transfer = Buffer.byteLength(JSON.stringify(args));
+  assert.ok(transfer < Buffer.byteLength(original));
 });
 
 test('create writes spec, map, task, and exploration tickets with minimal numbering and confirmed Type ownership', async (t) => {
