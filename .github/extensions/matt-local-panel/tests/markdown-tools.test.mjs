@@ -104,6 +104,45 @@ test('create requires explicit reuse authorization for a same-title ticket', asy
   assert.equal(await readFile(file, 'utf8'), original);
 });
 
+test('create rejects multiple same-title candidates and explicit reuse only reads the selected target', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const first = validTask('Ambiguous');
+  const second = validTask('Ambiguous');
+  const firstPath = await put(root, 'ambiguous', 'issues/01-first.md', first);
+  const secondPath = await put(root, 'ambiguous', 'issues/02-second.md', second);
+  const ambiguous = await call(tools, 'create', {
+    feature: 'ambiguous', kind: 'ticket', ticketType: 'task', title: 'Ambiguous',
+  }, root);
+  assert.equal(ambiguous.data.reason, 'multiple_candidates');
+  assert.deepEqual(ambiguous.data.relativePaths, [
+    '.scratch/ambiguous/issues/01-first.md', '.scratch/ambiguous/issues/02-second.md',
+  ]);
+  assert.equal(await readFile(firstPath, 'utf8'), first);
+  assert.equal(await readFile(secondPath, 'utf8'), second);
+  const selected = await call(tools, 'get', { feature: 'ambiguous', kind: 'ticket', number: 2 }, root);
+  const reused = await call(tools, 'create', {
+    feature: 'ambiguous', kind: 'ticket', ticketType: 'task', title: 'Ambiguous',
+    reuse: { relativePath: selected.data.relativePath, expectedDigest: selected.data.digest },
+  }, root);
+  assert.equal(reused.status, 'saved');
+  assert.equal(reused.data.relativePath, '.scratch/ambiguous/issues/02-second.md');
+  assert.equal(reused.data.reused, true);
+  assert.match(await readFile(firstPath, 'utf8'), /Updated: 2026-/);
+  assert.match(await readFile(secondPath, 'utf8'), /Updated: 2026-/);
+});
+
+test('a verified satisfied candidate can be skipped without refreshing its timestamp', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const original = validTask('Already satisfied');
+  const file = await put(root, 'skip', 'issues/01-satisfied.md', original);
+  const verified = await call(tools, 'get', { feature: 'skip', kind: 'ticket', number: 1 }, root);
+  assert.equal(verified.data.title, 'Already satisfied');
+  assert.equal(verified.data.digest, hash(original));
+  assert.equal(await readFile(file, 'utf8'), original);
+});
+
 test('create rejects same-title tickets of another type, ambiguous candidates, stale reuse, and missing authorized targets', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
@@ -145,6 +184,10 @@ test('schemas expose only five non-destructive tools with an optional root', () 
     const itemTypes = tools.find((tool) => tool.name === name).parameters.properties.blockedBy.items.anyOf.map((item) => item.type);
     assert.deepEqual(itemTypes, ['integer', 'string']);
   }
+  const reuse = tools.find((tool) => tool.name === 'issue_create').parameters.properties.reuse;
+  assert.deepEqual(reuse.required, ['relativePath', 'expectedDigest']);
+  assert.equal(reuse.properties.expectedDigest.pattern, '^[a-f0-9]{64}$');
+  assert.equal(reuse.additionalProperties, false);
 });
 
 test('patch updates only existing visible or DSH syntax and synchronizes dual title representations', async (t) => {

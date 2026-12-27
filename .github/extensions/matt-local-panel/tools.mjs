@@ -658,13 +658,6 @@ async function createIssue(root, args, now = () => new Date()) {
     if (kind !== 'ticket') {
       const relativePath = relativeFeaturePath(feature, `${kind}.md`);
       if (args.reuse && args.reuse.relativePath !== relativePath) return receipt('rejected', '授权复用目标不是本次规格或地图路径。', { execution: 'conflict', verification: 'not_required', reason: 'reuse_target_mismatch' });
-      if (args.reuse) {
-        try { await readSafeBuffer(root, relativePath); }
-        catch (error) {
-          if (error.code === 'ENOENT') return receipt('rejected', '授权复用目标不存在，未退化为新建。', { relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_target_missing' });
-          throw error;
-        }
-      }
       const absolutePath = path.join(realDirectory, `${kind}.md`);
       try {
         const existing = readDocument(await readSafeBuffer(root, relativePath));
@@ -727,10 +720,7 @@ async function createIssue(root, args, now = () => new Date()) {
       try {
         const existing = readDocument(await readSafeBuffer(root, relativePath));
         const parsed = await parseRecord(root, { feature, kind: 'ticket', relativePath, markdown: existing.text, number, entries });
-        if (parsed.recognition === '格式冲突') {
-          if (args.reuse?.relativePath === relativePath) return receipt('rejected', '授权目标存在格式冲突。', { relativePath, findings: parsed.findings, execution: 'conflict', verification: 'not_required', reason: 'format_conflict' });
-          continue;
-        }
+        if (parsed.recognition === '格式冲突') return receipt('rejected', '已有同名候选存在格式冲突，未复用或创建。', { relativePath, findings: parsed.findings, execution: 'conflict', verification: 'not_required', reason: 'format_conflict' });
         if (normalized(parsed.title) === normalized(title)) matches.push({ entry, number, relativePath, absolutePath: path.join(realDirectory, entry.name), existing, parsed });
       } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     }
@@ -743,8 +733,8 @@ async function createIssue(root, args, now = () => new Date()) {
       if (target.parsed.ticketType !== ticketType) return receipt('rejected', '授权目标票据类型不符。', { relativePath: target.relativePath, execution: 'conflict', verification: 'not_required', reason: 'ticket_type_mismatch' });
       return reuseExisting({ ...target, message: '相同类型和标题的票据已存在，复用原文件。', entries });
     }
-    if (matches.length) return receipt('rejected', matches.length > 1 ? '发现多个同名候选，需明确指定具体目标。' : '发现同名目标；复用必须针对具体目标授权。', {
-      relativePaths: matches.map((match) => match.relativePath), execution: 'conflict', verification: 'not_required', reason: matches.length > 1 ? 'multiple_candidates' : 'reuse_not_authorized',
+    if (matches.length) return receipt('rejected', '发现同名目标；复用必须针对具体目标授权。', {
+      relativePaths: matches.map((match) => match.relativePath), execution: 'conflict', verification: 'not_required', reason: 'reuse_not_authorized',
     });
     const occupied = new Set(info.counts.keys());
     let allocated = 1;
