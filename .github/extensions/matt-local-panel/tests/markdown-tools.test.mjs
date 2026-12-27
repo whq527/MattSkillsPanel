@@ -2148,3 +2148,77 @@ test('batch creation verifies ten actual mappings and isolates blocked descendan
   assert.equal(partial.data.items[3].reused, true);
   assert.equal(partial.data.items[3].number, 2);
 });
+
+test('lost create receipt is reconciled by public reads without replaying ten dependent creates', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const feature = 'lost-receipt';
+  await put(root, feature, 'spec.md', '# Parent\n\nStatus: open\n\nParent.\n');
+  const items = Array.from({ length: 10 }, (_, index) => ({
+    requestId: 'req-' + index, feature, kind: 'ticket', ticketType: 'task', title: 'Task ' + index,
+    body: 'Description for task ' + index,
+    ...(index ? { blockedBy: [{ requestId: 'req-' + (index - 1) }] } : {}),
+  }));
+  // Discard the write receipt and recover actual numbers from the complete listing.
+  await call(tools, 'create_many', { items }, root);
+  const listed = await call(tools, 'list', { feature, kind: 'ticket', compact: true }, root);
+  assert.ok(listed.data.scanComplete && !listed.data.nextCursor && !listed.data.errors.length);
+  assert.equal(listed.data.items.length, items.length);
+  const targets = items.map(item => {
+    const candidates = listed.data.items.filter(row => row.title === item.title && row.ticketType === item.ticketType);
+    assert.equal(candidates.length, 1);
+    return { feature, kind: 'ticket', number: candidates[0].number };
+  });
+  const recovered = await call(tools, 'get_many', { items: targets }, root);
+  assert.equal(recovered.data.items.length, items.length);
+  for (const [index, row] of recovered.data.items.entries()) {
+    const expected = index ? String(targets[index - 1].number).padStart(2, '0') : '—';
+    const markdown = row.markdown.replace(/\r\n/g, '\n');
+    assert.ok(markdown.includes('\nBlocked by: ' + expected + '\n'));
+    assert.ok(markdown.endsWith('\n\n' + items[index].body + '\n'));
+    assert.equal(row.digest, hash(row.markdown));
+  }
+});
+
+test('source sync interruption preserves verified source and resumes only missing source; comment is not duplicated', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const feature = 'source-resume';
+  await put(root, feature, 'spec.md', '# Parent\n\nStatus: open\n\nParent.\n');
+  const target = await put(root, feature, 'issues/01-target.md', '# 01: Target\n\nType: task\nStatus: in-progress\nBlocked by: —\n\nTarget.\n\n## Comments\n\n### Agent — 2025-01-01T00:00:00.000Z\n\nVerified target before source sync.\n\n');
+  const sources = [];
+  for (let i = 1; i <= 3; i++) sources.push(await put(root, feature, `issues/0${i + 1}-source.md`, `# 0${i + 1}: Source ${i}\n\nType: task\nStatus: needs-triage\nBlocked by: —\n\nSource ${i}.\n`));
+  const sourceItems = [];
+  for (let i = 0; i < sources.length; i++) {
+    const got = await call(tools, 'get', { feature, kind: 'ticket', number: i + 2 }, root);
+    sourceItems.push({ requestId: 'source-' + i, feature, kind: 'ticket', number: i + 2, expectedDigest: got.data.digest,
+      bodyDigest: got.data.digest, edits: [{ oldText: `Source ${i + 1}.`, newText: `Synced to target 01.` }] });
+  }
+  const commentBefore = await call(tools, 'get', { feature, kind: 'ticket', number: 1 }, root);
+  const commentArgs = { feature, kind: 'ticket', number: 1, expectedDigest: commentBefore.data.digest,
+    comment: { author: 'Agent', text: 'Verified target before source sync.' } };
+  await call(tools, 'patch', commentArgs, root);
+  const verified = await call(tools, 'get', { feature, kind: 'ticket', number: 1 }, root);
+  const baseline = commentBefore.data.markdown.split('## Comments')[1];
+  assert.ok(baseline.includes(commentArgs.comment.text));
+  assert.equal(verified.data.markdown.split('## Comments')[1],
+    baseline + '### Agent — 2026-11-22T04:00:00.000Z\n\n' + commentArgs.comment.text + '\n\n');
+  const firstSync = await call(tools, 'patch_many', { items: sourceItems.slice(0, 2) }, root);
+  assert.equal(firstSync.status, 'saved');
+  // A second interruption occurs before the third independent source is attempted.
+  const reads = await call(tools, 'get_many', { items: [1, 2, 3].map(number => ({ feature, kind: 'ticket', number: number + 1 })) }, root);
+  assert.deepEqual(reads.data.items.map(row => row.markdown.includes('Synced to target 01.')), [true, true, false]);
+  const missing = await call(tools, 'get', { feature, kind: 'ticket', number: 4 }, root);
+  assert.equal(missing.data.digest, sourceItems[2].expectedDigest);
+  const resumed = await call(tools, 'patch_many', { items: [{ ...sourceItems[2], expectedDigest: missing.data.digest, bodyDigest: missing.data.digest }] }, root);
+  assert.equal(resumed.status, 'saved');
+  const final = await call(tools, 'get_many', { items: [1, 2, 3].map(number => ({ feature, kind: 'ticket', number: number + 1 })) }, root);
+  assert.ok(final.data.items.every(row => row.markdown.includes('Synced to target 01.')));
+  const targetAfter = await call(tools, 'get', { feature, kind: 'ticket', number: 1 }, root);
+  assert.equal(targetAfter.data.digest, verified.data.digest);
+  assert.equal(await readFile(target, 'utf8'), verified.data.markdown);
+  for (const [i, file] of sources.entries()) {
+    assert.equal(await readFile(file, 'utf8'), final.data.items[i].markdown);
+    if (i < 2) assert.equal(final.data.items[i].digest, reads.data.items[i].digest);
+  }
+});
