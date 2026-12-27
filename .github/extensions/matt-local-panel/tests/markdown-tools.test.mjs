@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -289,14 +289,14 @@ test('create rejects an authorized reuse when explicit creation constraints diff
   assert.equal(await readFile(file, 'utf8'), original);
 });
 
-test('schemas expose only five non-destructive tools with an optional root', () => {
+test('schemas expose non-destructive tools and require root for batches', () => {
   const tools = makeTools();
-  assert.deepEqual(tools.map((tool) => tool.name), ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch']);
+  assert.deepEqual(tools.map((tool) => tool.name), ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch']);
   for (const tool of tools) {
     assert.equal(tool.parameters.type, 'object');
     assert.equal(Object.hasOwn(tool.parameters.properties, 'root'), true);
     assert.equal(tool.parameters.properties.root.type, 'string');
-    assert.equal(tool.parameters.required?.includes('root') ?? false, false);
+    assert.equal(tool.parameters.required?.includes('root') ?? false, tool.name === 'issue_create_many');
     for (const forbidden of ['parent', 'progress']) assert.equal(Object.hasOwn(tool.parameters.properties, forbidden), false);
   }
   for (const name of ['issue_create', 'issue_patch']) {
@@ -1745,11 +1745,11 @@ test('MCP initialize negotiates a protocol version and falls back when omitted',
   assert.equal((await initialize('2025-03-26')).result.protocolVersion, '2025-03-26');
 });
 
-test('MCP tools/list exposes exactly the five Markdown tools and their schemas', async () => {
+test('MCP tools/list exposes exactly the Markdown tools and their schemas', async () => {
   const tools = makeTools();
   const response = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, tools);
   assert.deepEqual(response.result.tools.map((tool) => tool.name), [
-    'issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch',
+    'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch',
   ]);
   assert.ok(response.result.tools.every((tool) => tool.inputSchema?.type === 'object'));
 });
@@ -1935,4 +1935,66 @@ test('issue_create defaults wayfinder decision tickets to open but keeps plain t
     statuses.push((await call(tools, 'get', { feature: 'wf', kind: 'ticket', number }, root)).data.status);
   }
   assert.deepEqual(statuses, ['open', 'open', 'open', 'open', 'needs-triage']);
+});
+
+test('issue_create_many resolves earlier requestId dependencies in order', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'batch-demo', 'spec.md', '# Demo\n\nStatus: open\n\nDemo spec.\n');
+  const batch = tools.find((tool) => tool.name === 'issue_create_many');
+  assert.ok(batch);
+  const result = await batch.handler({ root, items: [
+    { requestId: 'base', feature: 'batch-demo', kind: 'ticket', ticketType: 'task', title: 'Base ticket' },
+    { requestId: 'child', feature: 'batch-demo', kind: 'ticket', ticketType: 'task', title: 'Child ticket', blockedBy: [{ requestId: 'base' }] },
+  ].map(item => ({ ...item, body: 'Complete task description.' })) });
+  assert.equal(result.status, 'saved', JSON.stringify(result));
+  assert.deepEqual(result.data.items.map((item) => item.number), [1, 2]);
+  const child = await call(tools, 'get', { feature: 'batch-demo', kind: 'ticket', number: 2 }, root);
+  assert.deepEqual(child.data.blockedBy, ['01']);
+});
+
+test('batch creation verifies ten actual mappings and isolates blocked descendants', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const feature = 'ordered';
+  await put(root, feature, 'spec.md', '# Ordered\n\nStatus: open\n\nParent description.\n');
+  const ticket = (requestId, parent) => ({
+    feature, kind: 'ticket', ticketType: 'task', requestId, title: 'Task ' + requestId, body: 'Full implementation details.',
+    ...(parent ? { blockedBy: [{ requestId: parent }] } : {}),
+  });
+  for (const items of [
+    [ticket('a'), ticket('a')], [ticket('a', 'b'), ticket('b', 'a')], [ticket('a'), ticket('b', 'missing')],
+    [ticket('a'), { ...ticket('b'), blockedBy: [999] }], [ticket('a'), { ...ticket('b'), title: '' }],
+  ]) {
+    const rejected = await call(tools, 'create_many', { items }, root);
+    assert.equal(rejected.status, 'rejected');
+    assert.ok(rejected.data.items.every(item => item.execution === 'not_executed'));
+    assert.deepEqual(await fileNames(path.join(root, '.scratch', feature, 'issues')), []);
+  }
+  await call(tools, 'create', ticket('existing'), root);
+  const items = Array.from({ length: 10 }, (_, i) => ticket('id' + i, i ? 'id' + (i - 1) : null));
+  const created = await call(tools, 'create_many', { items }, root);
+  assert.equal(created.status, 'saved', JSON.stringify(created));
+  const targets = created.data.items.map(({ number }) => ({ feature, kind: 'ticket', number }));
+  const read = await call(tools, 'get_many', { items: targets }, root);
+  assert.equal(read.data.items.length, 10);
+  for (const [i, actual] of read.data.items.entries()) {
+    const result = created.data.items[i];
+    assert.equal(result.requestId, items[i].requestId);
+    assert.equal(result.number, i + 2);
+    assert.equal(result.relativePath, actual.relativePath);
+    assert.equal(result.digestAfter, actual.digest);
+    if (i) assert.ok(actual.markdown.includes('Blocked by: ' + String(i + 1).padStart(2, '0')), actual.markdown);
+  }
+  const { relativePath, digest } = read.data.items[0];
+  const partial = await call(tools, 'create_many', { items: [
+    ticket('existing'), ticket('blocked', 'existing'), ticket('indirect', 'blocked'),
+    { feature, kind: 'ticket', ticketType: 'task', requestId: 'id0', title: 'Task id0', reuse: { relativePath, expectedDigest: digest } },
+    ticket('independent', 'id0'),
+  ] }, root);
+  assert.equal(partial.status, 'partial');
+  assert.deepEqual(partial.data.items.map(item => item.execution), ['conflict', 'not_executed', 'not_executed', 'success', 'success']);
+  assert.equal(partial.data.items[2].blockedBy, 'blocked');
+  assert.equal(partial.data.items[3].reused, true);
+  assert.equal(partial.data.items[3].number, 2);
 });

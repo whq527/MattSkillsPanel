@@ -7,7 +7,7 @@
 ## 功能
 
 - 本地面板：浏览项目的规格、任务票和项目文档，支持搜索和过滤。
-- MCP 工具：`issue_create`、`issue_get`、`issue_get_many`、`issue_list`、`issue_patch`、`open_panel`。
+- MCP 工具：`issue_create`、`issue_create_many`、`issue_get`、`issue_get_many`、`issue_list`、`issue_patch`、`open_panel`。
 - 票据保存在工作区的 `.scratch/<feature>/` 下，用 Markdown 保存，通过内容指纹 `digest` 做乐观并发校验。
 - 可打包为 Antigravity 或 Codex 插件，并同步到本机的插件目录。
 

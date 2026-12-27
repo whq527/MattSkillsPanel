@@ -517,7 +517,8 @@ async function titleIsPresent(markdown) {
   return !!heading || metadata;
 }
 
-async function createIssue(root, args, now = () => new Date()) {
+function checkedCreate(args) {
+  if (args.reuse && typeof args.reuse === 'object') assertKeys(args.reuse, ['relativePath', 'expectedDigest']);
   assertKeys(args, ['feature', 'kind', 'ticketType', 'title', 'slug', 'status', 'labels', 'assignee', 'blockedBy', 'body', 'requestId', 'reuse']);
   if (args.reuse !== undefined && (!args.reuse || typeof args.reuse !== 'object' || Array.isArray(args.reuse)
     || typeof args.reuse.relativePath !== 'string' || !args.reuse.relativePath
@@ -546,6 +547,11 @@ async function createIssue(root, args, now = () => new Date()) {
   if (args.body !== undefined && typeof args.body !== 'string') throw new Error('body 必须是文本。');
   if (args.body && /\0/.test(args.body)) throw new Error('body 不能包含 NUL 字符。');
   const slug = slugify(args.slug === undefined ? title : requiredText(args.slug, 'slug'));
+  return { feature, kind, title, ticketType, labels, status, blockedBy, ownerKind, assignee, slug };
+}
+
+async function createIssue(root, args, now = () => new Date()) {
+  const { feature, kind, title, ticketType, labels, status, blockedBy, ownerKind, assignee, slug } = checkedCreate(args);
   const updated = formatUpdatedValue(now());
   const { featureDirectory, issuesDirectory } = featurePaths(root, feature);
   const targetDirectory = kind === 'ticket' ? issuesDirectory : featureDirectory;
@@ -1240,6 +1246,112 @@ async function patchIssue(root, args, now = () => new Date()) {
   });
 }
 
+function batchItem(item, index, operation) {
+  return {
+    index, requestId: item?.requestId ?? null, feature: item?.feature ?? null, kind: item?.kind ?? null,
+    number: item?.number ?? null, relativePath: item?.reuse?.relativePath ?? null, operation,
+    digestBefore: item?.expectedDigest ?? item?.reuse?.expectedDigest ?? null, digestAfter: null,
+    changedCount: 0, execution: 'not_executed', verification: 'not_required',
+  };
+}
+
+async function writeBatch(args, operation, preflight, write) {
+  const { root, items } = args ?? {};
+  if (!Array.isArray(items) || !items.length) return receipt('rejected', 'items 必须是非空数组。');
+  const results = items.map((item, index) => batchItem(item, index, operation));
+  let workspace;
+  try {
+    assertKeys(args, ['root', 'items']);
+    if (!isAbsoluteWorkspaceRoot(root)) throw new Error('批量写入必须指定已确认的绝对工作区根。');
+    workspace = await validateWorkspaceRoot(root);
+    await preflight(workspace, items);
+  } catch (error) {
+    const reason = errorMessage(error);
+    return receipt('rejected', reason, { items: results.map(item => ({ ...item, reason, blockedBy: 'preflight' })) });
+  }
+  const completed = new Map();
+  let stop;
+  for (const [index, item] of items.entries()) {
+    const result = results[index];
+    if (!stop) {
+      try {
+        if (await validateWorkspaceRoot(root) !== workspace) stop = 'workspace_changed';
+      } catch { stop = 'workspace_unavailable'; }
+    }
+    if (stop) {
+      Object.assign(result, { reason: stop, blockedBy: 'workspace' });
+      continue;
+    }
+    let request = item;
+    if (operation === 'create' && item.blockedBy) {
+      const blockedBy = item.blockedBy.map(ref => {
+        if (typeof ref !== 'object') return ref;
+        const prior = completed.get(ref.requestId);
+        if (prior?.execution !== 'success' || !prior.number) result.blockedBy ??= ref.requestId;
+        return prior?.number;
+      });
+      if (result.blockedBy) {
+        result.reason = 'dependency_failed';
+        continue;
+      }
+      request = { ...item, blockedBy };
+    }
+    try {
+      const { status, message, data } = await write({ ...request, root: workspace });
+      for (const key of ['number', 'relativePath', 'digestBefore', 'digestAfter', 'changedCount', 'execution',
+        'verification', 'reason', 'blockedBy', 'reused', 'findings', 'warnings', 'editIndex', 'mismatches']) {
+        if (data[key] != null) result[key] = data[key];
+      }
+      if (status !== 'saved') result.reason ??= message;
+      if (data.reason === 'workspace_unavailable' || data.reason === 'root_required') stop = data.reason;
+    } catch (error) {
+      Object.assign(result, { execution: 'unknown', verification: 'pending', reason: errorMessage(error) });
+    }
+    completed.set(item.requestId, result);
+  }
+  const success = results.every(item => item.execution === 'success');
+  return receipt(success ? 'saved' : 'partial', '请按原请求逐项核对并独立读回。', { items: results });
+}
+
+async function preflightCreates(root, items) {
+  const seen = new Map();
+  for (const item of items) {
+    const id = requiredText(item.requestId, 'requestId');
+    if (id !== item.requestId || seen.has(id)) throw new Error('requestId 必须唯一且无首尾空白。');
+    const refs = item.blockedBy;
+    if (refs !== undefined && !Array.isArray(refs)) throw new Error('blockedBy 必须是数组。');
+    const existing = refs?.filter(ref => {
+      if (!ref || typeof ref !== 'object') return true;
+      assertKeys(ref, ['requestId']);
+      const source = seen.get(ref.requestId);
+      if (!source || source.kind !== 'ticket' || item.kind !== 'ticket' || source.feature !== item.feature) {
+        throw new Error(id + ' 只能引用同目录中前序票据的 requestId。');
+      }
+      if (item.reuse && source.reuse?.relativePath === item.reuse.relativePath) throw new Error(id + ' 不能依赖自身。');
+      return false;
+    });
+    const { feature, kind, ownerKind, blockedBy } = checkedCreate(refs ? { ...item, blockedBy: existing } : item);
+    const target = item.reuse?.relativePath ?? relativeFeaturePath(feature, kind === 'ticket' ? 'issues/@' + id : kind + '.md');
+    const reusedRefs = refs?.filter(ref => typeof ref === 'object')
+      .map(ref => seen.get(ref.requestId).reuse?.relativePath).filter(Boolean) ?? [];
+    const failure = await dependencyGraphError(root, target, feature, ownerKind, null, [...blockedBy, ...reusedRefs]);
+    if (failure) throw new Error(id + ' ' + failure.message);
+    seen.set(id, item);
+  }
+}
+
+function batchSchema(single, overrides = {}) {
+  const { root, ...properties } = single.properties;
+  return {
+    type: 'object', additionalProperties: false, required: ['root', 'items'],
+    properties: { root: { type: 'string', description: '用户确认的本地绝对工作区根路径。' },
+      items: { type: 'array', minItems: 1, items: {
+        ...single, properties: { ...properties, ...overrides }, required: [...single.required, 'requestId'],
+      } },
+    },
+  };
+}
+
 const schemas = {
   create: {
     type: 'object', additionalProperties: false,
@@ -1358,8 +1470,13 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false, 
       return receipt('rejected', `请求未执行：${errorMessage(error)}`, writeKind ? { ...writeIdentity, execution: 'not_executed', verification: 'not_required', reason: errorMessage(error), blockedBy: 'validation' } : {});
     }
   };
+  const create = wrap(createIssue, 'create');
   return [
-    { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: wrap((root, args, clock) => createIssue(root, args, clock), 'create') },
+    { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: create },
+    { name: 'issue_create_many', title: '按依赖顺序批量创建事项', description: '每项 requestId 唯一，blockedBy 可用 {requestId} 引用本批前序同目录票据。逐项核实真实票号。',
+      parameters: batchSchema(schemas.create, { blockedBy: { type: 'array', items: { anyOf: [
+        ...BLOCKED_BY_SCHEMA.items.anyOf, { type: 'object', additionalProperties: false, required: ['requestId'], properties: { requestId: { type: 'string', minLength: 1 } } },
+      ] } } }), handler: args => writeBatch(args, 'create', preflightCreates, create) },
     { name: 'issue_get', annotations: { readOnlyHint: true }, title: '读取本地 Markdown 事项', description: '读取事项字段、正文和内容指纹。', parameters: schema(schemas.get), handler: wrap((root, args) => getIssue(root, args)) },
     { name: 'issue_get_many', annotations: { readOnlyHint: true }, title: '批量读取本地 Markdown 事项', description: '只读，按下标返回原文、路径、指纹及续读游标或失败原因。', parameters: schema(schemas.getMany), handler: wrap(getManyIssues) },
     { name: 'issue_list', annotations: { readOnlyHint: true }, title: '列出本地 Markdown 事项', description: '按对象字段筛选本地事项摘要。compact 分页返回指纹、分类总数、nextCursor、scanComplete 和 errors。', parameters: schema(schemas.list), handler: wrap(async (root, args) => {

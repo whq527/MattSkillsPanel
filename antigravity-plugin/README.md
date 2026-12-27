@@ -8,7 +8,7 @@
 
 - **右侧侧边栏入口（`aux_pane`）**：可在会话开始前直接从 Antigravity 右侧辅助栏的 `+` / Plugins 菜单打开「Matt Panel」，支持右键固定标签页（Pin Tab）；在侧边栏中点击打开本地 Markdown 优先在右侧辅助栏以文件预览标签页打开。
 - **左侧全页入口（`global`）**：可在尚未发起任何会话时从左侧 Plugins 菜单直接宽屏打开「Matt Panel」，与 `aux_pane` 各自维持独立的工作区与筛选状态。
-- **模型可见工具（6 个）**：`issue_create`、`issue_get`、`issue_get_many`、`issue_list`、`issue_patch`、`open_panel`（面板内部检索、目录浏览、模板、技能目录、偏好与系统剪贴板兜底接口全部标记 `visibility: ["app"]`，对模型隐藏、零上下文 Token 占用）。
+- **模型可见工具（7 个）**：`issue_create`、`issue_create_many`、`issue_get`、`issue_get_many`、`issue_list`、`issue_patch`、`open_panel`（面板内部检索、目录浏览、模板、技能目录、偏好与系统剪贴板兜底接口全部标记 `visibility: ["app"]`，对模型隐藏、零上下文 Token 占用）。
 
 ## 构建与本机一键同步
 

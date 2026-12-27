@@ -178,6 +178,7 @@ test('issue prompts use the local Matt MCP tool names and supported operations',
     assert.ok(templates.get('shared.sharedTools').includes(name), name);
   }
   assert.match(templates.get('setupRun'), /\{\{shared:sharedTools\}\}/);
+  assert.match(templates.get('specSplit'), /依赖顺序.*issue_create_many.*requestId.*blockedBy/);
   assert.match(templates.get('specSplit'), /kind="ticket".*ticketType="task"/);
   assert.match(templates.get('complete'), /status="closed".*工具没有 `close` 参数/);
   assert.equal(templates.get('complete').startsWith('/'), false);

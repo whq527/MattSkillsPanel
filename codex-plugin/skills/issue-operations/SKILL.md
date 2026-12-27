@@ -7,12 +7,13 @@ description: Use when listing, reading, creating, or updating local Markdown spe
 
 In Codex, use `$matt-panel:issue-operations` to invoke this skill explicitly. Use the tool names exposed by the host.
 
-Call `issue_create`, `issue_get`, `issue_get_many`, `issue_list` and `issue_patch` under `mcp__matt` (flat form `mcp__matt__issue_*`).
+Call `issue_create`, `issue_create_many`, `issue_get`, `issue_get_many`, `issue_list` and `issue_patch` under `mcp__matt` (flat form `mcp__matt__issue_*`).
 
 Pass the user's confirmed absolute workspace `root` every time. Ask if the root is unclear. Verify it independently of the server cwd, MCP roots, and panel history. Make all ticket writes through the tools. They maintain `Updated`.
 
 - `issue_list` with `{"root":"C:/work/project","feature":"example"}`.
 - `issue_get_many` with `{"root":"C:/work/project","items":[{"feature":"example","kind":"ticket","number":1}]}`.
+- `issue_create_many` takes `root` and dependency-ordered `items`. Give each a unique `requestId`. In `blockedBy`, use `{"requestId":"base"}` for an earlier ticket in the same feature. Verify actual numbers and dependencies by batch read before referencing them across batches.
 - `issue_create` with `{"root":"C:/work/project","feature":"example","kind":"ticket","ticketType":"task","title":"Example","body":"Acceptance criteria"}`.
 - `issue_get` with `{"root":"C:/work/project","feature":"example","kind":"ticket","number":1,"includeBody":false}` returns one `markdown` value and omits the duplicate `body` field. Omit `includeBody` (or use `true`) when both are useful.
 - `issue_patch` with `{"root":"C:/work/project","feature":"example","kind":"ticket","number":1,"expectedDigest":"<latest digest>","bodyDigest":"<latest digest>","body":"New acceptance criteria"}`.

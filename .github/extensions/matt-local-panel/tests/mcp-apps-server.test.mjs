@@ -70,7 +70,7 @@ test('Codex plugin stdio separates entrypoint discovery from MCP App rendering',
 
   const probe = await run({ capabilities: {} });
   const probeTools = probe[1].result.tools;
-  assert.deepEqual(probeTools.map((tool) => tool.name), ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel']);
+  assert.deepEqual(probeTools.map((tool) => tool.name), ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel']);
   const openPanel = probeTools.find((tool) => tool.name === 'open_panel');
   assert.deepEqual(openPanel._meta['openai/ui'].entrypoints.map((entry) => entry.type), ['thread', 'global']);
   assert.deepEqual(openPanel._meta.ui.visibility, ['app']);
@@ -138,7 +138,7 @@ test('default mode keeps VS Code 5-tool behavior without advertising resources o
   const list = await session.dispatchMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.deepEqual(
     list.result.tools.map((tool) => tool.name),
-    ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch'],
+    ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch'],
   );
   assert.ok(list.result.tools.every((tool) => !Object.hasOwn(tool, '_meta')));
 
@@ -231,7 +231,7 @@ test('UI mode enabled via flag or MCP Apps capability exposes resources, 6 model
 
     assert.deepEqual(
       modelVisible.map((tool) => tool.name),
-      ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel'],
+      ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel'],
       mode.name,
     );
     assert.deepEqual(
@@ -299,7 +299,7 @@ test('non-matching client UI mimeTypes does not activate UI mode', async (t) => 
   const list = await session.dispatchMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.deepEqual(
     list.result.tools.map((tool) => tool.name),
-    ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch'],
+    ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch'],
   );
 });
 
@@ -1423,7 +1423,7 @@ test('MCP App session, selection and open_panel responses carry projectOrder and
     const visibility = tool._meta?.ui?.visibility;
     return !Array.isArray(visibility) || visibility.includes('model');
   }).map((tool) => tool.name);
-  assert.deepEqual(modelVisible, ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel']);
+  assert.deepEqual(modelVisible, ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel']);
 });
 
 test('panel_save_project_order is an app-only tool that validates string arrays, persists normalized order for its instance and leaves model-visible tools unchanged', async (t) => {
@@ -1515,7 +1515,7 @@ test('panel_save_project_order is an app-only tool that validates string arrays,
     const visibility = tool._meta?.ui?.visibility;
     return !Array.isArray(visibility) || visibility.includes('model');
   }).map((tool) => tool.name);
-  assert.deepEqual(modelVisible, ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel']);
+  assert.deepEqual(modelVisible, ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel']);
 });
 
 test('panel_reset_project_order is an app-only tool that recomputes the default from latest on-disk recent history for its instance and surfaces errors', async (t) => {
@@ -1596,5 +1596,5 @@ test('panel_reset_project_order is an app-only tool that recomputes the default 
     const visibility = tool._meta?.ui?.visibility;
     return !Array.isArray(visibility) || visibility.includes('model');
   }).map((tool) => tool.name);
-  assert.deepEqual(modelVisible, ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel']);
+  assert.deepEqual(modelVisible, ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'open_panel']);
 });
