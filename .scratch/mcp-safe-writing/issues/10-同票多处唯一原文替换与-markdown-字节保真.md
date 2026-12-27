@@ -1,10 +1,11 @@
 # 10: 同票多处唯一原文替换与 Markdown 字节保真
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: in-progress
+Label: enhancement
 Blocked by: 08
-Updated: 2026-12-27 11:03:54
+Assignees: Codex-10
+Updated: 2026-12-27 14:24:28
 
 ## 交付目标
 
