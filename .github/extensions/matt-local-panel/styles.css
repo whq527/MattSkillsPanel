@@ -52,6 +52,8 @@
   --hit-soft: #FDE3D0;
   --hit-line: #F3A574;
   --bug: #A3231A;
+  --category-bug: var(--bug);
+  --category-enhancement: #7034A1;
   --focus-ring: var(--color-ring-primary, #15803D);
   /* 滚动条：#09 把列表与预览两条滚动链统一到同一套轨道/滑块，暗色各自覆盖一次；
      轨道内描边留给 #10 的命中刻度当对齐参考，本票不画任何标记。 */
@@ -1837,6 +1839,13 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 }
 .card-path { display: block; min-width: 0; color: var(--muted); font-size: .7rem; overflow-wrap: anywhere; }
 .card-facts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.category-bug { color: var(--category-bug); }
+.category-enhancement { color: var(--category-enhancement); }
+.category-bug, .category-enhancement {
+  border-color: currentColor;
+  background: var(--surface);
+  font-weight: 600;
+}
 .card-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2376,6 +2385,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   --hit-soft: #59483A;
   --hit-line: #A77D5D;
   --bug: #E9A99A;
+  --category-enhancement: #DAB7FF;
   /* 深色纸面上浅灰悬停几乎看不出变化：换成偏青蓝的饱和底配亮青绿文字，对比度 8.5:1。 */
   --hover-bg: #4A5358;
   --hover-ink: #E1E9E8;
@@ -2449,6 +2459,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
     --hit-soft: #59483A;
     --hit-line: #A77D5D;
     --bug: #E9A99A;
+    --category-enhancement: #DAB7FF;
     /* 深色纸面上浅灰悬停几乎看不出变化：换成偏青蓝的饱和底配亮青绿文字，对比度 8.5:1。 */
     --hover-bg: #4A5358;
     --hover-ink: #E1E9E8;
@@ -2489,6 +2500,7 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
    以及靠纯色填充表达的命中刻度。这里只修这两处，其余交给系统。
    mark 的显式规则放在文末，是为了压过 .markdown-body a 的 LinkText。 */
 @media (forced-colors: active) {
+  .category-bug, .category-enhancement { color: ButtonText; background: ButtonFace; border-color: ButtonText; }
   :is(.filter-chip,.card-search-mode)[aria-pressed="true"] { color: ButtonText; background: ButtonFace; border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
   :is(.filter-chip,.card-search-mode)[aria-pressed="true"]:focus-visible { outline: 3px double Highlight; outline-offset: 1px; }
   .object-card[aria-pressed="true"] { color: ButtonText; background: ButtonFace; outline: 2px solid Highlight; outline-offset: -2px; }

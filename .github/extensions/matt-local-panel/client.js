@@ -2111,11 +2111,17 @@ function createCard(item, child = false, hitCount = 0) {
 
   const facts = makeElement('span', 'card-facts');
   if (hitCount > 0) addChip(facts, 'hit-chip', `${hitCount} 处命中`);
-  if (item.category) addChip(facts, 'label-chip', `Category: ${item.category}`);
+  const category = item.category?.trim().toLowerCase();
+  const knownCategory = category === 'bug' || category === 'enhancement';
+  if (item.category) {
+    addChip(facts, knownCategory ? `label-chip category-${category}` : 'label-chip', `Category: ${item.category}`);
+  }
   if (hasRecordedValue(item.assignee)) {
     addChip(facts, 'label-chip', `Assignee: ${item.assignee}`);
   }
-  for (const label of (item.labels || []).slice(0, 6)) addChip(facts, 'label-chip', `Label: ${label}`);
+  const labels = item.labels || [];
+  const otherLabels = knownCategory ? labels.filter((label) => label.trim().toLowerCase() !== category) : labels;
+  for (const label of otherLabels.slice(0, 6)) addChip(facts, 'label-chip', `Label: ${label}`);
   if (item.blockedBy?.length) addChip(facts, 'label-chip', `Blocked by: ${item.blockedBy.join(', ')}`);
   if (facts.childNodes.length) button.appendChild(facts);
   if (hitCount > 0) {

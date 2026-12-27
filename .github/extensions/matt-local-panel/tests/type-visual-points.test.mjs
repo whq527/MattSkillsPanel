@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parseMattMarkdown } from '../markdown.mjs';
 import { typeIconPath, typeVisualForValue, typeVisualOf } from '../type-visual.mjs';
 
 class FakeElement {
@@ -79,7 +80,7 @@ function sliceFrom(token, nextName) {
 const makeElementSource = slice('makeElement', 'function promptTemplateIsDirty');
 const iconSource = sliceFrom('const ICON_PATHS', 'function addChip');
 const chipGroupSource = sliceFrom('const cardChip', 'function renderCardFilterControls');
-const statusSource = slice('statusTone', 'function progressLabel');
+const chipAndStatusSource = slice('addChip', 'function progressLabel');
 const flagsSource = sliceFrom('const showsProgress', 'function createCard(');
 const cardSource = slice('createCard', 'function createCardTools(');
 
@@ -95,14 +96,12 @@ const iconApi = new Function(
 
 const { createCard } = new Function(
   'makeTypeChip',
-  'addChip',
   'createCardTools',
   'createCardAction',
-  `let selectedId = null;\n${makeElementSource}\n${statusSource}\n${flagsSource}\n${cardSource}\n`
+  `let selectedId = null;\n${makeElementSource}\n${chipAndStatusSource}\n${flagsSource}\n${cardSource}\n`
     + 'return { createCard };',
 )(
   iconApi.makeTypeChip,
-  (container, className, text) => container.appendChild(new FakeElement('span')).textContent = text,
   createStub('div'),
   createStub('div'),
 );
@@ -240,6 +239,48 @@ test('the card facts row no longer repeats the Type value', () => {
   const facts = collect(card, (node) => node.className === 'card-facts')[0];
   const repeated = collect(facts, (node) => String(node.textContent).startsWith('Type:'));
   assert.deepEqual(repeated, []);
+});
+
+function ticketFacts(fields) {
+  const item = parseMattMarkdown({
+    markdown: `# 01: 示例\n\nType: task\nStatus: open\n${fields}\n`,
+    kind: 'ticket', relativePath: '.scratch/demo/issues/01-demo.md',
+    featureName: 'demo', ticketNumber: '01', ticketNumbers: ['01', '02'], parentKind: 'spec',
+  });
+  Object.freeze(item.labels);
+  const card = createCard(Object.freeze(item));
+  const facts = collect(card, (node) => node.className === 'card-facts')[0];
+  return (facts?.children ?? []).map(({ textContent, className }) => [textContent, className]);
+}
+
+test('category deduplication precedes the six-label limit and preserves other facts', () => {
+  assert.deepEqual(ticketFacts('Category: Bug\nLabel: a, bug, b, c, d, e, f, g\nAssignee: Alex\nBlocked by: 02'), [
+    ['Category: Bug', 'label-chip category-bug'],
+    ['Assignee: Alex', 'label-chip'],
+    ...['a', 'b', 'c', 'd', 'e', 'f'].map((label) => [`Label: ${label}`, 'label-chip']),
+    ['Blocked by: 02', 'label-chip'],
+  ]);
+});
+
+test('explicit and label-derived categories use the same visual treatment', () => {
+  for (const category of ['bug', 'enhancement']) {
+    const expected = [[`Category: ${category}`, `label-chip category-${category}`]];
+    assert.deepEqual(ticketFacts(`Category: ${category}`), expected);
+    assert.deepEqual(ticketFacts(`Label: ${category}`), expected);
+  }
+});
+
+test('only the category selected by the parser gets a category chip', () => {
+  assert.deepEqual(ticketFacts('Label: docs'), [['Label: docs', 'label-chip']]);
+  assert.deepEqual(ticketFacts('Label: bug, enhancement'), [
+    ['Label: bug', 'label-chip'], ['Label: enhancement', 'label-chip'],
+  ]);
+  assert.deepEqual(ticketFacts('Category: enhancement\nLabel: bug, enhancement'), [
+    ['Category: enhancement', 'label-chip category-enhancement'], ['Label: bug', 'label-chip'],
+  ]);
+  assert.deepEqual(ticketFacts('Category: custom\nLabel: bug'), [
+    ['Category: custom', 'label-chip'], ['Label: bug', 'label-chip'],
+  ]);
 });
 
 test('synthesized objects skip the type chip but keep the recognition chip', () => {
