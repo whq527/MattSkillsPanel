@@ -1510,10 +1510,16 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   background: var(--surface);
   font-size: .76rem;
 }
-.skill-detail-open:hover { border-color: var(--info); color: var(--info); }
+.skill-detail-open:not(:hover):not(:active):not(:disabled), .skill-load:not(:hover):not(:active):not(:disabled) { color: var(--button-ink); background: var(--button-paper); }
+.skill-detail-open:hover:not(:disabled), .skill-load:hover:not(:disabled) { color: var(--button-hover-ink); background: var(--button-hover); border-color: var(--line-strong); }
+.skill-detail-open:active:not(:disabled) { color: var(--button-press-ink); background: var(--button-press); }
+.skill-detail-open:disabled { color: var(--muted); background: var(--surface-muted); border-color: var(--line); }
 .skill-detail-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.skill-load:hover { border-color: var(--accent); color: var(--accent); }
+
+.skill-load:active:not(:disabled) { color: var(--button-press-ink); background: var(--button-press); }
+.skill-load:disabled { color: var(--muted); background: var(--surface-muted); border-color: var(--line); }
 .skill-load:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+#close-skill-view { margin-block-start: 6px; margin-inline-end: 5px; }
 .skill-detail {
   display: flex;
   flex: 1;
@@ -1555,11 +1561,14 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   background: transparent;
   font-size: .76rem;
 }
-.skill-lang-button:hover { color: var(--ink); }
+.skill-lang-button:hover:not(:disabled) { color: var(--button-hover-ink); background: var(--button-hover); }
+.skill-lang-button:active:not(:disabled) { color: var(--button-press-ink); background: var(--button-press); }
+.skill-lang-button:disabled { color: var(--muted); background: var(--surface-muted); }
 .skill-lang-button[aria-pressed="true"] {
   color: var(--on-accent);
   background: var(--accent);
 }
+.skill-lang-button[aria-pressed="true"]:is(:hover,:active):not(:disabled) { color: var(--on-accent); background: var(--accent-hover); }
 .skill-lang-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .skill-detail-error { margin: 0; color: var(--danger); font-size: .82rem; }
 .skill-detail-layout {
@@ -2479,6 +2488,11 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .object-card[aria-pressed="true"] { color: ButtonText; background: ButtonFace; outline: 2px solid Highlight; outline-offset: -2px; }
   .object-card[aria-pressed="true"] .card-title, .object-card[aria-pressed="true"] .card-path { color: ButtonText; }
   .object-card--hit { border-left: 4px solid Highlight; }
+  .skill-detail-open, .skill-load, .skill-lang-button, #close-skill-view { forced-color-adjust: auto; border-color: ButtonText; }
+  .skill-detail-open:focus-visible, .skill-load:focus-visible, .skill-lang-button:focus-visible, #close-skill-view:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  .skill-lang-button[aria-pressed="true"] { color: HighlightText; background: Highlight; border-color: Highlight; }
+  .skill-lang-button[aria-pressed="true"]:is(:hover,:active):not(:disabled) { color: HighlightText; background: Highlight; }
+  .skill-detail-open:disabled, .skill-load:disabled, .skill-lang-button:disabled { color: GrayText; border-color: GrayText; }
   .object-card:focus-visible { outline: 3px dashed Highlight; outline-offset: -4px; }
   .markdown-body mark.search-hit {
     color: HighlightText;
