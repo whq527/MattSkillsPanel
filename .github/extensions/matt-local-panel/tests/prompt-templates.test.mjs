@@ -655,6 +655,9 @@ test('template bodies are bundled as JSON while code keeps stable template keys'
   assert.ok(defaults.shared.firstPrinciples);
   assert.doesNotMatch(copyMetadata, /按 \/implement 技能实施这张票/);
   assert.doesNotMatch(copyMetadata, /从第一性原理出发/);
+  assert.match(defaults.shared.sharedTools, /创建、复用、修改及来源同步分别授权/);
+  assert.match(defaults.shared.sharedTools, /reuse: \{ relativePath, expectedDigest \}/);
+  assert.match(defaults.shared.sharedTools, /目标已满足要求时可跳过创建/);
 });
 
 // 这条断言的是行为而不是注释：模板标识一旦改名，已保存的覆盖项就再也认不回来。

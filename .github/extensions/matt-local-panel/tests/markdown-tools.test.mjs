@@ -104,9 +104,10 @@ test('create requires explicit reuse authorization for a same-title ticket', asy
   assert.equal(await readFile(file, 'utf8'), original);
 });
 
-test('create rejects multiple same-title candidates and explicit reuse only reads the selected target', async (t) => {
+test('create rejects multiple same-title candidates even when one reuse target is named', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
+  await put(root, 'ambiguous', 'spec.md', '# Parent\n\nStatus: open\n\nParent spec.\n');
   const first = validTask('Ambiguous');
   const second = validTask('Ambiguous');
   const firstPath = await put(root, 'ambiguous', 'issues/01-first.md', first);
@@ -125,16 +126,16 @@ test('create rejects multiple same-title candidates and explicit reuse only read
     feature: 'ambiguous', kind: 'ticket', ticketType: 'task', title: 'Ambiguous',
     reuse: { relativePath: selected.data.relativePath, expectedDigest: selected.data.digest },
   }, root);
-  assert.equal(reused.status, 'saved');
-  assert.equal(reused.data.relativePath, '.scratch/ambiguous/issues/02-second.md');
-  assert.equal(reused.data.reused, true);
-  assert.match(await readFile(firstPath, 'utf8'), /Updated: 2026-/);
-  assert.match(await readFile(secondPath, 'utf8'), /Updated: 2026-/);
+  assert.equal(reused.status, 'rejected');
+  assert.equal(reused.data.reason, 'multiple_candidates');
+  assert.equal(await readFile(firstPath, 'utf8'), first);
+  assert.equal(await readFile(secondPath, 'utf8'), second);
 });
 
 test('a verified satisfied candidate can be skipped without refreshing its timestamp', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();
+  await put(root, 'skip', 'spec.md', '# Parent\n\nStatus: open\n\nParent spec.\n');
   const original = validTask('Already satisfied');
   const file = await put(root, 'skip', 'issues/01-satisfied.md', original);
   const verified = await call(tools, 'get', { feature: 'skip', kind: 'ticket', number: 1 }, root);

@@ -602,24 +602,18 @@ async function createIssue(root, args, now = () => new Date()) {
       const requested = [
         ['status', args.status, parsedExisting.status],
         ['assignee', args.assignee, parsedExisting.assignee],
-        ['labels', args.labels, parsedExisting.labels],
+        ['labels', args.labels === undefined ? undefined : labelsForStatus(checkedLabels(args.labels), parsedExisting.status), parsedExisting.labels],
         ['blockedBy', args.blockedBy, parsedExisting.blockedBy],
         ['body', args.body, splitHeaderAndBody(existing.text).bodyText],
       ];
       const differs = requested.some(([key, value, actual]) => Object.hasOwn(args, key) && (
-        key === 'labels' ? JSON.stringify(checkedLabels(value)) !== JSON.stringify(actual)
+        key === 'labels' ? !sameLabels(value, actual)
           : key === 'blockedBy' ? normalizeBlocked(checkedBlockedBy(value, kind, ticketType)).join('|') !== normalizeBlocked(actual).join('|')
             : key === 'body' ? normalizedNewlines(value, existing.eol) !== normalizedNewlines(actual, existing.eol)
               : String(value) !== String(actual ?? '')
       ));
       if (differs) return receipt('rejected', '复用目标不满足显式约束；请先核实后使用 issue_patch。', { relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_constraints_mismatch' });
       if (kind === 'ticket' && parsedExisting.ticketType !== ticketType) return receipt('rejected', '复用目标票据类型不符。', { relativePath, execution: 'conflict', verification: 'not_required', reason: 'ticket_type_mismatch' });
-      const constraintsMatch = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-      if (kind === 'ticket' && (
-        (Object.hasOwn(args, 'status') && args.status !== parsedExisting.status)
-        || (Object.hasOwn(args, 'assignee') && args.assignee !== parsedExisting.assignee)
-        || (Object.hasOwn(args, 'labels') && !constraintsMatch(labelsForStatus(checkedLabels(args.labels), status), parsedExisting.labels))
-      )) return receipt('rejected', '复用目标不满足显式票据字段约束。', { relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_constraints_mismatch' });
       const lines = existing.text.split(/(?<=\n)/);
       replaceHeaderField(lines, UPDATED_FIELD_PATTERN, updated, existing.eol);
       const markdown = lines.join('');
@@ -720,8 +714,9 @@ async function createIssue(root, args, now = () => new Date()) {
       try {
         const existing = readDocument(await readSafeBuffer(root, relativePath));
         const parsed = await parseRecord(root, { feature, kind: 'ticket', relativePath, markdown: existing.text, number, entries });
+        if (normalized(parsed.title) !== normalized(title)) continue;
         if (parsed.recognition === '格式冲突') return receipt('rejected', '已有同名候选存在格式冲突，未复用或创建。', { relativePath, findings: parsed.findings, execution: 'conflict', verification: 'not_required', reason: 'format_conflict' });
-        if (normalized(parsed.title) === normalized(title)) matches.push({ entry, number, relativePath, absolutePath: path.join(realDirectory, entry.name), existing, parsed });
+        matches.push({ entry, number, relativePath, absolutePath: path.join(realDirectory, entry.name), existing, parsed });
       } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     }
     if (matches.length > 1) return receipt('rejected', '发现多个同名候选，需维护者消歧。', {
