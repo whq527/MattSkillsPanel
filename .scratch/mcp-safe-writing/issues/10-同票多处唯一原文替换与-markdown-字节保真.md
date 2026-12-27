@@ -1,11 +1,11 @@
 # 10: 同票多处唯一原文替换与 Markdown 字节保真
 
 Type: task
-Status: in-progress
+Status: done
 Label: enhancement
 Blocked by: 08
 Assignees: Codex-10
-Updated: 2026-12-27 14:44:54
+Updated: 2026-12-27 14:50:26
 
 ## 交付目标
 
@@ -27,3 +27,5 @@ Updated: 2026-12-27 14:44:54
 `git diff --check` 通过。待维护者运行 markdown-tools、workspace-reading、prompt-templates 单测；尚未取得传输量诊断值，未验证真实宿主会话、全部格式组合或编译。
 
 维护者回报联合测试 114 项，112 通过、2 失败（#09、#10 各一项）。已按分诊规则修正组合用例，进入 in-progress 时移除 needs-triage，保留 enhancement。所附 159 项统计为工作区读取数据，未据此推断增量写入传输量。待复测。
+
+修正提交 `3c358f0` 后维护者联合复测 114/114 通过，0 失败、0 跳过，用时 33.51 秒。未取得单独写入传输量明细，实际宿主与全部格式组合未逐一手验。
