@@ -399,7 +399,7 @@ test('suggestion review copies a read-only workspace discussion or the edited pr
   assert.match(review.text, /枚举完整性.*读取完整性.*期间变化/);
   assert.match(review.text, /明确确认.*组合.*去向.*写回范围/);
   assert.match(review.text, /issue_get.*核实目标.*未落实.*不得写回/s);
-  assert.match(review.text, /所有来源.*状态、日期、依据和去向.*原票状态.*不重开/s);
+  assert.match(review.text, /所有获准来源.*状态、日期、依据和去向.*原票状态.*不重开/s);
   assert.match(review.text, /暂缓.*重提条件.*已转票.*已合并.*目标链接/);
   const custom = '/grill-me\n自定义盘点';
   assert.equal(buildShortcutPrompt('suggestionReview', {}, {
