@@ -91,6 +91,19 @@ test('create writes spec, map, task, and exploration tickets with minimal number
   }
 });
 
+test('create requires explicit reuse authorization for a same-title ticket', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const original = validTask('Same title').replace('Updated:', 'Updated:');
+  const file = await put(root, 'demo', 'issues/01-same-title.md', original);
+  const rejected = await call(tools, 'create', {
+    feature: 'demo', kind: 'ticket', ticketType: 'task', title: 'Same title', body: 'Different constraints',
+  }, root);
+  assert.equal(rejected.status, 'rejected');
+  assert.equal(rejected.data.execution, 'conflict');
+  assert.equal(await readFile(file, 'utf8'), original);
+});
+
 test('schemas expose only five non-destructive tools with an optional root', () => {
   const tools = makeTools();
   assert.deepEqual(tools.map((tool) => tool.name), ['issue_create', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch']);

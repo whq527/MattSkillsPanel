@@ -518,7 +518,12 @@ async function titleIsPresent(markdown) {
 }
 
 async function createIssue(root, args, now = () => new Date()) {
-  assertKeys(args, ['feature', 'kind', 'ticketType', 'title', 'slug', 'status', 'labels', 'assignee', 'blockedBy', 'body', 'requestId']);
+  assertKeys(args, ['feature', 'kind', 'ticketType', 'title', 'slug', 'status', 'labels', 'assignee', 'blockedBy', 'body', 'requestId', 'reuse']);
+  if (args.reuse !== undefined && (!args.reuse || typeof args.reuse !== 'object' || Array.isArray(args.reuse)
+    || typeof args.reuse.relativePath !== 'string' || !args.reuse.relativePath
+    || typeof args.reuse.expectedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(args.reuse.expectedDigest))) {
+    throw new Error('reuse 必须包含具体目标 relativePath 和最新 expectedDigest。');
+  }
   if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim())) throw new Error('requestId 必须是非空文本。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
@@ -579,7 +584,16 @@ async function createIssue(root, args, now = () => new Date()) {
       }
     };
     const reuseExisting = async ({ relativePath, absolutePath, existing, message, number = null, entries = [] }) => {
+      if (!args.reuse || args.reuse.relativePath !== relativePath) return receipt('rejected', '发现同名目标；复用必须针对具体目标授权。', {
+        requestId: args.requestId ?? null, feature, kind, ...(number === null ? {} : { number: Number(number) }),
+        relativePath, operation: 'create', execution: 'conflict', verification: 'not_required', reason: 'reuse_not_authorized',
+      });
       const existingDigest = digest(existing.text);
+      if (existingDigest !== args.reuse.expectedDigest) return receipt('rejected', '复用目标指纹已变化，请重新读取确认。', {
+        requestId: args.requestId ?? null, feature, kind, ...(number === null ? {} : { number: Number(number) }),
+        relativePath, operation: 'create', digestBefore: args.reuse.expectedDigest, digestAfter: existingDigest,
+        execution: 'conflict', verification: 'not_required', reason: 'digest_changed',
+      });
       const lines = existing.text.split(/(?<=\n)/);
       replaceHeaderField(lines, UPDATED_FIELD_PATTERN, updated, existing.eol);
       const markdown = lines.join('');
@@ -617,6 +631,7 @@ async function createIssue(root, args, now = () => new Date()) {
     };
     if (kind !== 'ticket') {
       const relativePath = relativeFeaturePath(feature, `${kind}.md`);
+      if (args.reuse && args.reuse.relativePath !== relativePath) return receipt('rejected', '授权复用目标不是本次规格或地图路径。', { execution: 'conflict', verification: 'not_required', reason: 'reuse_target_mismatch' });
       const absolutePath = path.join(realDirectory, `${kind}.md`);
       try {
         const existing = readDocument(await readSafeBuffer(root, relativePath));
@@ -665,6 +680,9 @@ async function createIssue(root, args, now = () => new Date()) {
     }
 
     const entries = await fs.readdir(realDirectory, { withFileTypes: true });
+    if (args.reuse && !entries.some((entry) => relativeFeaturePath(feature, `issues/${entry.name}`) === args.reuse.relativePath)) {
+      return receipt('rejected', '授权复用目标不存在，未退化为新建。', { relativePath: args.reuse.relativePath, execution: 'conflict', verification: 'not_required', reason: 'reuse_target_missing' });
+    }
     const info = ticketNumberInfo(entries);
     for (const { entry, number } of info.numbered) {
       const relativePath = relativeFeaturePath(feature, `issues/${entry.name}`);
