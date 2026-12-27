@@ -687,7 +687,7 @@ async function getIssue(root, args) {
     status: parsed.status, statusSource: parsed.statusSource, assignee: parsed.assignee, labels: parsed.labels, blockedBy: parsed.blockedBy,
     recognition: parsed.recognition, ownershipConfirmed: parsed.ownershipConfirmed, findings: parsed.findings,
     updatedAt: parsed.fieldUpdatedAt,
-    ...(args.includeMarkdown === false ? {} : { markdown: doc.text, body: splitHeaderAndBody(doc.text).bodyText }), digest: digest(doc.text),
+    markdown: doc.text, ...(args.includeMarkdown === false ? {} : { body: splitHeaderAndBody(doc.text).bodyText }), digest: digest(doc.text),
   });
 }
 
@@ -1011,7 +1011,7 @@ async function patchIssue(root, args, now = () => new Date()) {
     const data = {
       requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
       operation: 'patch', digestBefore: actualDigest, digestAfter: afterDigest, changedCount: changedFields.length,
-      execution: 'success', verification: 'verified', digest: afterDigest, updatedAt: reparsed.fieldUpdatedAt,
+      execution: 'success', verification: 'pending', digest: afterDigest, updatedAt: reparsed.fieldUpdatedAt,
       ...(statusLabelChanges ? { labelChanges: statusLabelChanges } : {}),
       ...(ownershipAfterType ? { ownership: ownershipAfterType } : {}),
       warning: '最后一次指纹检查与原子替换之间仍存在竞争窗口。',
