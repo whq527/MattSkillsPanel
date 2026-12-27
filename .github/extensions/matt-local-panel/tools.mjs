@@ -1207,8 +1207,8 @@ async function patchIssue(root, args, now = () => new Date()) {
     if (Object.hasOwn(expected, 'assignee') && normalized(reparsed.assignee) !== normalized(expected.assignee || '未记录')) mismatches.push('assignee');
     if (Object.hasOwn(expected, 'labels') && reparsed.labels.map(normalized).sort().join('|') !== expected.labels.map(normalized).sort().join('|')) mismatches.push('labels');
     if (Object.hasOwn(expected, 'blockedBy') && normalizeBlocked(reparsed.blockedBy).join('|') !== normalizeBlocked(expected.blockedBy).join('|')) mismatches.push('blockedBy');
-    if (Object.hasOwn(expected, 'body') && splitHeaderAndBody(after.text).bodyText !== expectedBody) mismatches.push('body');
-    if (Object.hasOwn(expected, 'edits') && splitHeaderAndBody(after.text).bodyText !== editedBody) mismatches.push('edits');
+    const expectedReadbackBody = splitHeaderAndBody(updated).bodyText;
+    if ((Object.hasOwn(expected, 'body') || Object.hasOwn(expected, 'edits')) && splitHeaderAndBody(after.text).bodyText !== expectedReadbackBody) mismatches.push('body');
     if (Object.hasOwn(expected, 'edits') && splitHeaderAndBody(after.text).headerText !== splitHeaderAndBody(updated).headerText) mismatches.push('header');
     // 写回的时间必须能被解析层按票面读到，且与写入值一致；否则排序会被悄悄回退到文件时间。
     if (parseUpdatedValue(stamp) !== reparsed.fieldUpdatedAt) mismatches.push('updated');
