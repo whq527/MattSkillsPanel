@@ -51,6 +51,18 @@ test('an unusable root rejects all five tools without touching the workspace', a
   assert.deepEqual(await fileNames(root), before);
 });
 
+test('patch applies multiple unique body edits against one digest while preserving surrounding bytes', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const original = '\uFEFF# 1: Edit\r\n\r\nType: task\r\nStatus: needs-triage\r\nBlocked by: —\r\n\r\nAlpha one\r\n\r\nBeta two\n\nGamma three';
+  const file = await put(root, 'demo', 'issues/01-edit.md', original);
+  const version = hash(original);
+  const result = await call(tools, 'patch', { feature: 'demo', kind: 'ticket', number: 1, expectedDigest: version, bodyDigest: version,
+    edits: [{ oldText: 'Alpha one', newText: 'Alpha updated' }, { oldText: 'Beta two', newText: '' }, { oldText: 'Gamma three', newText: 'Gamma updated' }] }, root);
+  assert.equal(result.status, 'saved');
+  assert.equal(await readFile(file, 'utf8'), original.replace('Alpha one', 'Alpha updated').replace('Beta two', '').replace('Gamma three', 'Gamma updated'));
+});
+
 test('create writes spec, map, task, and exploration tickets with minimal numbering and confirmed Type ownership', async (t) => {
   const root = await createWorkspace(t);
   const tools = makeTools();

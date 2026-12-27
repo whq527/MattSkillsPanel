@@ -936,7 +936,7 @@ async function listIssues(root, args) {
 }
 
 async function patchIssue(root, args, now = () => new Date()) {
-  assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'requestId', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'bodyDigest', 'comment']);
+  assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'requestId', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'edits', 'bodyDigest', 'comment']);
   if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim())) throw new Error('requestId 必须是非空文本。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
@@ -945,7 +945,10 @@ async function patchIssue(root, args, now = () => new Date()) {
   if (kind === 'ticket' && (!Number.isSafeInteger(args.number) || args.number < 1)) throw new Error('修改票据时必须提供正整数 number。');
   if (args.expectedDigest !== undefined && typeof args.expectedDigest !== 'string') throw new Error('expectedDigest 必须是文本。');
   if (Object.hasOwn(args, 'body') && typeof args.body !== 'string') throw new Error('body 必须是文本。');
-  if (Object.hasOwn(args, 'body') && args.bodyDigest !== args.expectedDigest) {
+  if (Object.hasOwn(args, 'edits') && Object.hasOwn(args, 'body')) throw new Error('edits 与整段 body 替换互斥。');
+  if (Object.hasOwn(args, 'edits') && (!Array.isArray(args.edits) || !args.edits.length)) throw new Error('edits 必须是非空数组。');
+  if (Object.hasOwn(args, 'edits') && args.edits.some((edit) => !edit || typeof edit !== 'object' || Array.isArray(edit) || Object.keys(edit).some((key) => !['oldText', 'newText'].includes(key)) || typeof edit.oldText !== 'string' || !edit.oldText.trim() || typeof edit.newText !== 'string')) throw new Error('每个 edit 必须包含非空 oldText 与文本 newText。');
+  if ((Object.hasOwn(args, 'body') || Object.hasOwn(args, 'edits')) && args.bodyDigest !== args.expectedDigest) {
     return receipt('rejected', '替换正文必须提供与 expectedDigest 完全相同的 bodyDigest。', { expectedDigest: args.expectedDigest ?? null, bodyDigest: args.bodyDigest ?? null });
   }
   const { featureDirectory, issuesDirectory } = featurePaths(root, feature);
@@ -986,6 +989,7 @@ async function patchIssue(root, args, now = () => new Date()) {
     if (Object.hasOwn(args, 'labels')) expected.labels = checkedLabels(args.labels);
     if (Object.hasOwn(args, 'blockedBy')) expected.blockedBy = checkedBlockedBy(args.blockedBy, kind, effectiveType);
     if (Object.hasOwn(args, 'body')) expected.body = args.body;
+    if (Object.hasOwn(args, 'edits')) expected.edits = args.edits;
     if (Object.hasOwn(args, 'comment')) expected.comment = safeComment(args.comment);
     const explicitLabels = Object.hasOwn(expected, 'labels');
     const requestedLabels = explicitLabels ? expected.labels : [];
@@ -1075,6 +1079,38 @@ async function patchIssue(root, args, now = () => new Date()) {
     }
     let updated = updatedLines.join('');
     let expectedBody = null;
+    if (Object.hasOwn(expected, 'edits')) {
+      const { headerText, bodyText } = splitHeaderAndBody(updated);
+      const normalizedBody = bodyText.replace(/\r\n/g, '\n');
+      const located = [];
+      for (let index = 0; index < expected.edits.length; index += 1) {
+        const edit = expected.edits[index];
+        const needle = edit.oldText.replace(/\r\n/g, '\n');
+        const hits = [];
+        let at = 0;
+        while ((at = normalizedBody.indexOf(needle, at)) !== -1) { hits.push(at); at += 1; }
+        if (hits.length !== 1) return receipt('rejected', `edit ${index} 的 oldText ${hits.length ? '命中多处' : '未命中'}，未写入任何内容。`, { field: 'edits', editIndex: index, reason: hits.length ? 'ambiguous' : 'missing', matches: hits.length });
+        located.push({ ...edit, index, start: hits[0], end: hits[0] + needle.length });
+      }
+      located.sort((a, b) => a.start - b.start);
+      for (let index = 1; index < located.length; index += 1) if (located[index].start < located[index - 1].end) return receipt('rejected', `edit ${located[index].index} 与 edit ${located[index - 1].index} 的原文范围重叠，未写入任何内容。`, { field: 'edits', editIndex: located[index].index, reason: 'overlap', conflictsWith: located[index - 1].index });
+      const offsets = [];
+      let normalizedOffset = 0;
+      for (let rawOffset = 0; rawOffset < bodyText.length; rawOffset += 1) {
+        offsets[normalizedOffset] = rawOffset;
+        if (bodyText[rawOffset] === '\r' && bodyText[rawOffset + 1] === '\n') rawOffset += 1;
+        normalizedOffset += 1;
+      }
+      offsets[normalizedOffset] = bodyText.length;
+      let result = bodyText;
+      for (const edit of [...located].reverse()) {
+        const start = offsets[edit.start];
+        const end = offsets[edit.end];
+        result = result.slice(0, start) + edit.newText.replace(/\r\n|\r|\n/g, before.eol) + result.slice(end);
+      }
+      expectedBody = result;
+      updated = `${headerText}${result}`;
+    }
     if (Object.hasOwn(expected, 'body')) {
       const { headerText } = splitHeaderAndBody(updated);
       expectedBody = normalizedNewlines(expected.body, before.eol);
@@ -1234,6 +1270,7 @@ const schemas = {
       labels: { type: 'array', items: { type: 'string' } },
       blockedBy: BLOCKED_BY_SCHEMA,
       body: { type: 'string' }, bodyDigest: { type: 'string' },
+      edits: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false, required: ['oldText', 'newText'], properties: { oldText: { type: 'string', minLength: 1 }, newText: { type: 'string' } } } },
       comment: { type: 'object', additionalProperties: false, properties: { author: { type: 'string', minLength: 1 }, text: { type: 'string', minLength: 1 } }, required: ['author', 'text'] },
     }, required: ['feature', 'kind', 'expectedDigest'],
   },
