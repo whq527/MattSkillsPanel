@@ -1,10 +1,11 @@
 # 06: 双向关联只读查询与 HTTP / MCP Apps 双端契约
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: in-progress
+Label: enhancement
 Blocked by: —
-Updated: 2026-12-28 16:52:43
+Assignees: lead
+Updated: 2026-12-28 16:58:58
 
 **What to build:**
 
