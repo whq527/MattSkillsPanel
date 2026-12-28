@@ -3,8 +3,9 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 const files = new Map(['index.html', 'frame.html', 'links.js', 'links.css']
   .map(name => ['/' + name, new URL(name, import.meta.url)]));
-const snapshot = '../../../git-status-view/prototype/host-styles.snapshot.css';
-files.set(new URL(snapshot, 'http://127.0.0.1/frame.html').pathname, new URL(snapshot, import.meta.url));
+// v2：直接服务真实面板样式，而不是旧的快照，frame.html 里的相对路径与 file:// 打开时一致。
+const panelCss = '../../../../.github/extensions/matt-local-panel/styles.css';
+files.set(new URL(panelCss, 'http://127.0.0.1/frame.html').pathname, new URL(panelCss, import.meta.url));
 const port = Number(process.env.PORT || 4182);
 createServer(async (req, res) => {
   const path = new URL(req.url, 'http://127.0.0.1').pathname;
