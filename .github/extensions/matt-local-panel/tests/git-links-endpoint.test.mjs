@@ -178,8 +178,8 @@ async function post(panel, endpoint, body = {}, headers = {}) {
   });
 }
 
-async function postJson(panel, endpoint, body = {}) {
-  const response = await post(panel, endpoint, body);
+async function postJson(panel, endpoint, body = {}, headers = {}) {
+  const response = await post(panel, endpoint, body, headers);
   const text = await response.text();
   let json = null;
   try { json = JSON.parse(text); } catch { /* 保留原始文本 */ }
@@ -956,4 +956,117 @@ test('ticket-links marks partial with history-timeout, history-byte-limit, and h
   );
   assert.deepEqual(failingResult.targets.map((target) => target.hash), [newest]);
   assert.deepEqual(failingResult.targets[0].sources.map((source) => [source.sourceSide, source.origin]), [['ticket', 'direct']]);
+});
+
+test('link endpoints enforce same-origin, instance validation, reject injected inputs, ignore client paths, and isolate sibling workspaces', async (t) => {
+  const repoA = await initRepo(t);
+  await putParent(repoA, 'alpha');
+  const commitA = await commitFile(repoA, 'work.txt', 'a\n', 'feat: alpha#01 in workspace A\n');
+  const ticketA = await putTicket(repoA, 'alpha', '01-a.md', { title: '1: Workspace A ticket', body: `Direct ${commitA}` });
+
+  const repoB = await initRepo(t);
+  await putParent(repoB, 'alpha');
+  const commitB = await commitFile(repoB, 'work.txt', 'b\n', 'feat: alpha#02 in workspace B\n');
+  const ticketB = await putTicket(repoB, 'alpha', '02-b.md', { title: '2: Workspace B secret ticket' });
+
+  const panel = await createPanelServer({ dataDirectory: suiteDataDirectory });
+  t.after(() => panel.close());
+  const selectA = await postJson(panel, '/api/select-root', { root: repoA }, { 'x-panel-instance': 'tab-links-a' });
+  assert.equal(selectA.status, 200, selectA.text);
+  const selectB = await postJson(panel, '/api/select-root', { root: repoB }, { 'x-panel-instance': 'tab-links-b' });
+  assert.equal(selectB.status, 200, selectB.text);
+
+  const origin = new URL(panel.url).origin;
+  for (const [endpoint, payload] of [
+    ['/api/git/ticket-links', { id: `ticket:${ticketA}` }],
+    ['/api/git/commit-links', { hash: commitA }],
+  ]) {
+    const foreign = await fetch(`${origin}${endpoint}`, {
+      method: 'POST',
+      headers: { origin: 'http://evil.example', 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(foreign.status, 403);
+    const badInstance = await post(panel, endpoint, payload, { 'x-panel-instance': 'bad id!' });
+    assert.equal(badInstance.status, 400);
+    const expired = await post(panel, endpoint, payload, { 'x-panel-instance': 'nonexistent-tab-123' });
+    assert.equal(expired.status, 409);
+    assert.equal((await expired.json()).code, 'INSTANCE_EXPIRED');
+  }
+
+  // Client-supplied root/path fields are ignored; the instance's confirmed project is used.
+  const ticketFromA = await postJson(
+    panel,
+    '/api/git/ticket-links',
+    { id: `ticket:${ticketA}`, root: repoB, path: ticketB, projectRoot: repoB },
+    { 'x-panel-instance': 'tab-links-a' },
+  );
+  assert.equal(ticketFromA.status, 200, ticketFromA.text);
+  assert.equal(ticketFromA.json.source.id, `ticket:${ticketA}`);
+  assert.deepEqual(ticketFromA.json.targets.map((target) => target.hash), [commitA]);
+
+  const commitFromA = await postJson(panel, '/api/git/commit-links', { hash: commitA, root: repoB }, { 'x-panel-instance': 'tab-links-a' });
+  assert.equal(commitFromA.status, 200, commitFromA.text);
+  assert.deepEqual(commitFromA.json.targets.map((target) => target.id), [`ticket:${ticketA}`]);
+  assert.ok(commitFromA.json.targets.every((target) => target.id !== `ticket:${ticketB}`));
+
+  // The sibling workspace identity and commit are not visible from tab A.
+  const siblingTicket = await postJson(panel, '/api/git/ticket-links', { id: `ticket:${ticketB}` }, { 'x-panel-instance': 'tab-links-a' });
+  assert.equal(siblingTicket.status, 404, siblingTicket.text);
+  assert.equal(siblingTicket.json.code, 'TICKET_NOT_FOUND');
+  const siblingCommit = await postJson(panel, '/api/git/commit-links', { hash: commitB }, { 'x-panel-instance': 'tab-links-a' });
+  assert.equal(siblingCommit.status, 404, siblingCommit.text);
+
+  // SHA/id input injection attempts are rejected or simply not found, never passed to a shell or path resolver.
+  for (const hash of ['--all', 'HEAD', 'a'.repeat(41), 'g'.repeat(40), `${commitA};rm -rf /`, 123, null, '', ' 0123456 ']) {
+    const bad = await postJson(panel, '/api/git/commit-links', { hash }, { 'x-panel-instance': 'tab-links-a' });
+    assert.equal(bad.status, 400, `hash=${JSON.stringify(hash)} -> ${bad.status} ${bad.text}`);
+  }
+  for (const id of ['', '   ', 42, null, 'not-a-ticket', 'ticket:', `ticket:${ticketA}/../../b`, 'ticket:.scratch\\alpha\\issues\\01-a.md']) {
+    const bad = await postJson(panel, '/api/git/ticket-links', { id }, { 'x-panel-instance': 'tab-links-a' });
+    assert.ok([400, 404].includes(bad.status), `id=${JSON.stringify(id)} -> ${bad.status} ${bad.text}`);
+    if (bad.status === 400) assert.ok(bad.json.error.length > 0);
+    else assert.equal(bad.json.code, 'TICKET_NOT_FOUND');
+  }
+  for (const endpoint of ['/api/git/ticket-links', '/api/git/commit-links']) {
+    const payload = endpoint.endsWith('ticket-links') ? { id: `ticket:${ticketA}` } : { hash: commitA };
+    const badWorktree = await postJson(panel, endpoint, { ...payload, worktreeId: '../escape' }, { 'x-panel-instance': 'tab-links-a' });
+    assert.equal(badWorktree.status, 400);
+    const unknownWorktree = await postJson(panel, endpoint, { ...payload, worktreeId: 'wt_0123456789abcdef' }, { 'x-panel-instance': 'tab-links-a' });
+    assert.equal(unknownWorktree.status, 409, unknownWorktree.text);
+    assert.equal(unknownWorktree.json.code, 'WORKTREE_UNAVAILABLE');
+  }
+
+  // A plain non-Git directory cannot be queried; no fallback to another repository.
+  const plainDir = await createTempDir(t, 'matt-git-links-plain-');
+  await putParent(plainDir, 'alpha');
+  const plainTicket = await putTicket(plainDir, 'alpha', '01-a.md', { title: '1: Plain dir ticket' });
+  const plainPanel = await openPanel(t, plainDir);
+  const nonRepo = await postJson(plainPanel, '/api/git/ticket-links', { id: `ticket:${plainTicket}` });
+  assert.equal(nonRepo.status, 409, nonRepo.text);
+  assert.equal(nonRepo.json.code ?? null, null);
+  assert.match(nonRepo.json.error, /Git 仓库/);
+
+  // Moving a ticket to another feature/number invalidates its old object identity instead of silently retargeting.
+  const movingTicket = await putTicket(repoA, 'alpha', '03-c.md', { title: '3: Will move' });
+  const panelA = await createPanelServer({ dataDirectory: suiteDataDirectory });
+  t.after(() => panelA.close());
+  await postJson(panelA, '/api/select-root', { root: repoA });
+  const beforeRefresh = await postJson(panelA, '/api/git/ticket-links', { id: `ticket:${movingTicket}` });
+  assert.equal(beforeRefresh.status, 200, beforeRefresh.text);
+  assert.equal(beforeRefresh.json.status, 'none');
+  const movedContent = await readFile(path.join(repoA, ...movingTicket.split('/')), 'utf8');
+  await rm(path.join(repoA, ...movingTicket.split('/')));
+  const movedPath = path.join(repoA, '.scratch', 'beta', 'issues', '05-moved.md');
+  await mkdir(path.dirname(movedPath), { recursive: true });
+  await writeFile(movedPath, movedContent, 'utf8');
+  const refreshed = await postJson(panelA, '/api/refresh', {});
+  assert.equal(refreshed.status, 200, refreshed.text);
+  const stale = await postJson(panelA, '/api/git/ticket-links', { id: `ticket:${movingTicket}` });
+  assert.equal(stale.status, 404, stale.text);
+  assert.equal(stale.json.code, 'TICKET_NOT_FOUND');
+  const current = await postJson(panelA, '/api/git/ticket-links', { id: 'ticket:.scratch/beta/issues/05-moved.md' });
+  assert.equal(current.status, 200, current.text);
+  assert.equal(current.json.source.id, 'ticket:.scratch/beta/issues/05-moved.md');
+  assert.equal(current.json.source.featureName, 'beta');
 });
