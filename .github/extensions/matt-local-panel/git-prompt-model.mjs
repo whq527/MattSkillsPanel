@@ -621,3 +621,81 @@ export function buildGitPromptPreview(templateId, configuration) {
   }
   return result.text;
 }
+
+const GIT_PROMPT_UNKNOWN_CHANNEL = Object.freeze({
+  channel: 'unknown',
+  label: '宿主未报告复制通道',
+});
+
+function normalizeFeedbackChannel(channel) {
+  if (typeof channel === 'string' && channel.trim()) {
+    return Object.freeze({ channel: channel.trim(), label: channel.trim() });
+  }
+  if (channel && typeof channel === 'object' && typeof channel.channel === 'string' && channel.channel.trim()) {
+    const id = channel.channel.trim();
+    const label = typeof channel.label === 'string' && channel.label.trim()
+      ? channel.label.trim()
+      : id;
+    return Object.freeze({ channel: id, label });
+  }
+  return GIT_PROMPT_UNKNOWN_CHANNEL;
+}
+
+function feedbackErrorMessage(error) {
+  if (error && typeof error === 'object' && typeof error.message === 'string' && error.message.trim()) {
+    return error.message.trim();
+  }
+  const text = String(error ?? '').trim();
+  return text || '未知错误';
+}
+
+// 复制结果条纯模型：成功时必须写明动作、范围与实际通道；失败时保留真实原因与原文供查看。
+export function buildGitPromptFeedback(options = {}) {
+  const action = options.action && typeof options.action === 'object' ? options.action : null;
+  if (!action) return null;
+  const status = options.status === 'failed' ? 'failed' : 'success';
+  const label = String(action.label || 'Git 提示词');
+  const scopeText = String(action.scopeText || '');
+  const text = typeof action.text === 'string' ? action.text : '';
+  const base = {
+    actionId: action.id ?? null,
+    label,
+    scopeText,
+    text,
+    canViewText: text.length > 0,
+    pendingId: options.pendingId ?? null,
+  };
+  if (status === 'failed') {
+    const reason = feedbackErrorMessage(options.error ?? action.disabledReason);
+    return {
+      ...base,
+      status: 'failed',
+      ok: false,
+      channel: null,
+      channelLabel: '',
+      reason,
+      manualCopyRequired: options.error?.code === 'MANUAL_CLIPBOARD_COPY_REQUIRED',
+      fullTextLabel: '查看原文',
+      note: `复制「${label}」失败：${reason}。未写入剪贴板。`,
+    };
+  }
+  const channel = normalizeFeedbackChannel(options.channel);
+  return {
+    ...base,
+    status: 'success',
+    ok: true,
+    channel,
+    channelLabel: channel.label,
+    reason: '',
+    manualCopyRequired: false,
+    fullTextLabel: '核对全文',
+    note: `已复制「${label}」提示词。范围：${scopeText || '见提示词全文'}。复制通道：${channel.label}。仅复制，不会发送、填入会话或触发执行。`,
+  };
+}
+
+// 待用（未成功复制）的结果条在其提示词被目标切换、工作树变化或刷新清理时作废；
+// 已成功写入剪贴板的结果不再追踪作废。
+export function isGitPromptResultInvalidated(result, clearedPromptIds = []) {
+  if (!result || !result.pendingId) return false;
+  return Array.isArray(clearedPromptIds) && clearedPromptIds.includes(result.pendingId);
+}
