@@ -675,3 +675,86 @@ test('short SHA ambiguity lists every matching real commit as candidates last, w
   assert.deepEqual(exact.targets.map((target) => target.hash), [newer.hash]);
   assert.deepEqual(exact.candidates, []);
 });
+
+test('ticket-links validates SHAs against the local repository and project directory, reporting missing, non-commit, cross-repo, and outside-directory references without guessing', async (t) => {
+  const repo = await initRepo(t);
+  const projectRoot = path.join(repo, 'project');
+  await mkdir(projectRoot, { recursive: true });
+  await putParent(projectRoot, 'alpha');
+  const base = await commitFile(repo, 'other/notes.txt', 'base\n', 'chore: base outside project\n');
+  const inside = await commitFile(repo, 'project/work.txt', 'one\n', 'feat: change inside project\n');
+  const outsideAgain = await commitFile(repo, 'other/more.txt', 'more\n', 'chore: another outside change\n');
+  const treeHash = (await git(repo, ['rev-parse', `${inside}^{tree}`])).trim();
+  assert.equal((await git(repo, ['cat-file', '-t', treeHash])).trim(), 'tree');
+
+  const ticketPath = await putTicket(projectRoot, 'alpha', '01-a.md', {
+    title: '1: Mixed SHA validity',
+    body: [
+      `Inside ${inside}`,
+      `Outside ${base}`,
+      `Outside ${outsideAgain}`,
+      `Missing ${'a'.repeat(40)}`,
+      `NonCommit ${treeHash}`,
+      `URL https://example.com/repo/commit/${inside}`,
+      `At other/repo@${inside}`,
+      `Upper ${inside.toUpperCase()}`,
+    ].join('\n'),
+    comments: [{
+      author: 'Alice',
+      timestamp: '2026-01-02T00:00:00.000Z',
+      text: `Short ${inside.slice(0, 8).toLowerCase()}`,
+    }],
+  });
+  const onlyInvalidPath = await putTicket(projectRoot, 'alpha', '02-b.md', {
+    title: '2: Only unresolved references',
+    body: `Missing ${'b'.repeat(40)} and remote https://example.com/o/r/commit/${inside}`,
+  });
+
+  const panel = await openPanel(t, projectRoot);
+  const result = await ticketLinks(panel, { id: `ticket:${ticketPath}` });
+  assert.equal(result.status, 'found');
+  assert.equal(result.complete, true);
+  assert.equal(result.scopePrefix, 'project');
+  assert.deepEqual(result.reasons, []);
+  assert.deepEqual(result.targets.map((target) => target.hash), [inside]);
+  assert.deepEqual(result.targets[0].sources.map((source) => source.reference), [
+    inside,
+    inside.toUpperCase(),
+    inside.slice(0, 8).toLowerCase(),
+  ]);
+  assert.deepEqual(result.targets[0].sources.map((source) => [source.sourceSide, source.origin, source.referenceType]), [
+    ['ticket', 'direct', 'commit-sha'],
+    ['ticket', 'direct', 'commit-sha'],
+    ['ticket', 'direct', 'commit-sha'],
+  ]);
+  assert.ok(result.targets[0].sources.every((source) => source.sourceSide === 'ticket'));
+  assert.deepEqual(result.candidates, []);
+  assert.deepEqual(result.unresolved.map((entry) => [entry.reference, entry.referenceType, entry.reason.code]), [
+    [base, 'commit-sha', 'outside-project-directory'],
+    [outsideAgain, 'commit-sha', 'outside-project-directory'],
+    ['a'.repeat(40), 'commit-sha', 'commit-not-found'],
+    [treeHash, 'commit-sha', 'commit-not-found'],
+    [inside, 'cross-repo-commit-sha', 'out-of-local-scope'],
+    [inside, 'cross-repo-commit-sha', 'out-of-local-scope'],
+  ]);
+  assert.equal(result.unresolved.length, 6);
+  assert.equal(result.scanned.ticketShaReferences, 9);
+
+  const invalidOnly = await ticketLinks(panel, { id: `ticket:${onlyInvalidPath}` });
+  assert.equal(invalidOnly.status, 'failed');
+  assert.equal(invalidOnly.complete, true);
+  assert.deepEqual(invalidOnly.targets, []);
+  assert.deepEqual(invalidOnly.candidates, []);
+  assert.deepEqual(invalidOnly.unresolved.map((entry) => entry.reason.code), ['commit-not-found', 'out-of-local-scope']);
+
+  // 从提交侧看，URL 形式指向 inside 的跨仓 SHA 不会被当作本地关联来源。
+  const fromCommit = await commitLinks(panel, { hash: inside });
+  assert.deepEqual(fromCommit.targets.map((target) => target.id), [`ticket:${ticketPath}`]);
+  assert.equal(fromCommit.targets[0].sources.length, 3);
+  assert.ok(fromCommit.targets.every((target) => target.id !== `ticket:${onlyInvalidPath}`));
+
+  // 只在项目目录外产生变更的提交不参与项目观测。
+  const rejected = await postJson(panel, '/api/git/commit-links', { hash: base });
+  assert.equal(rejected.status, 404, rejected.text);
+  assert.equal(rejected.json.code, 'COMMIT_NOT_FOUND');
+});

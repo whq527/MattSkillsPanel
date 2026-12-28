@@ -512,6 +512,13 @@ export async function getCommitLinks(confirmedRoot, {
   }
 
   const commit = await resolveCommitForSource(target, hashInput, gitOptions);
+  const resolver = createCommitReferenceResolver(target, gitOptions);
+  const scopedCommit = await resolver.resolve(commit.hash);
+  if (scopedCommit.kind !== 'commit' || scopedCommit.hash !== commit.hash) {
+    const error = new RequestError(404, '未找到指定的提交记录。');
+    error.code = 'COMMIT_NOT_FOUND';
+    throw error;
+  }
   const reasons = ticketSnapshotReasons(snapshot, bodies);
   const occurrences = scanCommitTicketReferences(commit.fullMessage);
 
@@ -578,7 +585,6 @@ export async function getCommitLinks(confirmedRoot, {
   }
 
   // 反查当前项目快照中全部票据的缓存正文与评论：找出指向本次提交的 SHA 引用。
-  const resolver = createCommitReferenceResolver(target, gitOptions);
   for (const ticket of Array.isArray(snapshot.tickets) ? snapshot.tickets : []) {
     const cached = bodies && typeof bodies.get === 'function' ? bodies.get(ticket.id) : null;
     if (!cached || typeof cached.markdown !== 'string') continue;
