@@ -1,10 +1,11 @@
 # 09: 四份 Git 提示词模板、可用性、范围、文本组装与示例预览
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: in-progress
+Label: enhancement
 Blocked by: 05
-Updated: 2026-12-28 16:52:44
+Assignees: lead
+Updated: 2026-12-28 17:32:39
 
 **What to build:**
 
