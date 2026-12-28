@@ -1,16 +1,15 @@
 // 提交与票据的双向只读关联查询。
 // 组合面板实例当前已加载的票据快照/正文缓存与既有 Git 只读执行器；不建立索引、缓存或写权限。
-import { spawn } from 'node:child_process';
 import {
   COMMIT_HASH_PATTERN,
-  GIT_FIXED_PREFIX_ARGS,
+  GIT_DIFF_COMMAND_ARGS,
+  GIT_DIFF_CONFIG_ARGS,
   GIT_HISTORY_SEARCH_TIMEOUT_MS,
   GIT_LIST_MAX_BYTES,
-  GitExecutionError,
-  buildGitEnv,
   normalizeLineEndings,
   resolveGitTarget,
   runGit,
+  streamGitOutput,
   validateCommitHash,
 } from './git-readonly.mjs';
 import { splitHeaderAndBody } from './document.mjs';
@@ -224,7 +223,14 @@ async function readCommitMetadata(target, fullHash, gitOptions, cache) {
   let result;
   try {
     result = await runGit(
-      ['show', '-s', `--format=tformat:${COMMIT_METADATA_FORMAT}`, fullHash],
+      [
+        ...GIT_DIFF_CONFIG_ARGS,
+        'show',
+        ...GIT_DIFF_COMMAND_ARGS,
+        '-s',
+        `--format=tformat:${COMMIT_METADATA_FORMAT}`,
+        fullHash,
+      ],
       { cwd: target.targetWorktree.realPath, maxBytes: gitOptions.linkMetadataMaxBytes ?? 1024 * 1024, ...gitOptions },
     );
   } catch (error) {
@@ -388,7 +394,19 @@ function createCommitReferenceResolver(target, gitOptions) {
     let result;
     try {
       result = await runGit(
-        ['show', '--first-parent', '-m', '--raw', '--format=', '-z', hash, '--', scopePrefix],
+        [
+          ...GIT_DIFF_CONFIG_ARGS,
+          'show',
+          ...GIT_DIFF_COMMAND_ARGS,
+          '--first-parent',
+          '-m',
+          '--raw',
+          '--format=',
+          '-z',
+          hash,
+          '--',
+          scopePrefix,
+        ],
         { cwd, maxBytes: 4 * 1024 * 1024, allowTruncate: true, ...gitOptions },
       );
     } catch (error) {
@@ -679,19 +697,6 @@ export async function getCommitLinks(confirmedRoot, {
 }
 
 const HISTORY_FIELD_COUNT = 9;
-const MAX_STDERR_BYTES = 64 * 1024;
-
-function killGitChild(child) {
-  try {
-    child.kill('SIGKILL');
-  } catch {
-    try {
-      child.kill();
-    } catch {
-      // 进程已退出时忽略。
-    }
-  }
-}
 
 function isUnbornHistoryStderr(stderr) {
   return /does not have any commits yet|bad default revision|your current branch .* does not have any commits/i.test(stderr || '');
@@ -732,22 +737,6 @@ function evaluateCommitForTicket(metadata, ticket, snapshot) {
   return null;
 }
 
-function collectHistoryHits(records, { ticket, snapshot, maxScan }) {
-  const hits = [];
-  let scannedCount = 0;
-  let hitCommitLimit = false;
-  for (const record of records) {
-    if (scannedCount >= maxScan) {
-      hitCommitLimit = true;
-      break;
-    }
-    scannedCount += 1;
-    const hit = evaluateCommitForTicket(record, ticket, snapshot);
-    if (hit) hits.push({ historyIndex: scannedCount - 1, metadata: record, ...hit });
-  }
-  return { hits, scannedCount, hitCommitLimit };
-}
-
 async function scanHistoryForTicket(target, { ticket, snapshot, gitOptions }) {
   const timeoutMs = gitOptions.historyTimeoutMs ?? GIT_LINK_HISTORY_TIMEOUT_MS;
   const maxBytes = gitOptions.historyMaxBytes ?? GIT_LINK_HISTORY_MAX_BYTES;
@@ -759,220 +748,101 @@ async function scanHistoryForTicket(target, { ticket, snapshot, gitOptions }) {
   const scopeArgs = target.scopePrefix ? ['--', target.scopePrefix] : [];
   const args = ['log', '-z', `--format=tformat:${COMMIT_METADATA_FORMAT}`, ...scopeArgs];
   const cwd = target.targetWorktree.realPath;
+  const hits = [];
+  let scannedCount = 0;
+  let hitCommitLimit = false;
+  let pending = Buffer.alloc(0);
+  let fields = [];
 
-  if (typeof gitOptions.gitRunner === 'function') {
-    let result;
-    try {
-      result = await runGit(args, {
-        cwd,
-        timeoutMs,
-        maxBytes,
-        allowTruncate: true,
-        env: gitOptions.env,
-        gitRunner: gitOptions.gitRunner,
-      });
-    } catch (error) {
-      if (error instanceof GitExecutionError && error.gitCode === 'TIMEOUT') {
-        return { hits: [], scannedCount: 0, bytesRead: 0, ...limits, timeout: true, byteLimit: false, commitLimit: false, error: null };
-      }
-      if (error instanceof GitExecutionError && error.gitCode === 'BYTE_LIMIT') {
-        return { hits: [], scannedCount: 0, bytesRead: maxBytes, ...limits, timeout: false, byteLimit: true, commitLimit: false, error: null };
-      }
-      return {
-        hits: [],
-        scannedCount: 0,
-        bytesRead: 0,
-        ...limits,
-        timeout: false,
-        byteLimit: false,
-        commitLimit: false,
-        error: { code: error?.gitCode === 'GIT_UNAVAILABLE' ? 'GIT_UNAVAILABLE' : 'HISTORY_READ_FAILED', message: error instanceof Error ? error.message : String(error) },
-      };
-    }
-    if (result.exitCode !== 0 && !result.truncated) {
-      if (isUnbornHistoryStderr(result.stderr)) {
-        return { hits: [], scannedCount: 0, bytesRead: 0, ...limits, timeout: false, byteLimit: false, commitLimit: false, error: null };
-      }
-      return {
-        hits: [],
-        scannedCount: 0,
-        bytesRead: 0,
-        ...limits,
-        timeout: false,
-        byteLimit: false,
-        commitLimit: false,
-        error: { code: 'HISTORY_READ_FAILED', message: result.stderr || 'Git 历史读取失败。' },
-      };
-    }
-    const records = [];
-    let fields = [];
+  const consume = (chunk) => {
+    pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
     let offset = 0;
-    while (offset < result.stdoutBuffer.length) {
-      const nulIndex = result.stdoutBuffer.indexOf(0, offset);
+    while (offset < pending.length) {
+      const nulIndex = pending.indexOf(0, offset);
       if (nulIndex < 0) break;
-      fields.push(result.stdoutBuffer.subarray(offset, nulIndex).toString('utf8'));
+      fields.push(pending.subarray(offset, nulIndex).toString('utf8'));
       offset = nulIndex + 1;
       if (fields.length === HISTORY_FIELD_COUNT) {
+        if (scannedCount >= maxScan) {
+          hitCommitLimit = true;
+          pending = Buffer.alloc(0);
+          return 'stop';
+        }
         const metadata = buildCommitMetadata(fields);
         fields = [];
-        if (metadata) records.push(metadata);
+        scannedCount += 1;
+        if (metadata) {
+          const hit = evaluateCommitForTicket(metadata, ticket, snapshot);
+          if (hit) hits.push({ historyIndex: scannedCount - 1, metadata, ...hit });
+        }
       }
     }
-    const collected = collectHistoryHits(records, { ticket, snapshot, maxScan });
-    return {
-      hits: collected.hits,
-      scannedCount: collected.scannedCount,
-      bytesRead: result.stdoutBuffer.length,
-      ...limits,
-      timeout: false,
-      byteLimit: Boolean(result.truncated),
-      commitLimit: collected.hitCommitLimit,
-      error: null,
+    pending = offset > 0 ? pending.subarray(offset) : pending;
+    return undefined;
+  };
+
+  let outcome;
+  try {
+    outcome = await streamGitOutput(args, {
+      cwd,
+      timeoutMs,
+      maxBytes,
+      env: gitOptions.env,
+      gitRunner: gitOptions.gitRunner,
+      onStdout: consume,
+    });
+  } catch (error) {
+    outcome = {
+      stdoutBytes: 0,
+      truncated: false,
+      stopped: false,
+      timedOut: false,
+      exitCode: null,
+      stderr: '',
+      error: { gitCode: 'EXEC_ERROR', message: error instanceof Error ? error.message : String(error) },
     };
   }
 
-  return new Promise((resolve) => {
-    let settled = false;
-    let timedOut = false;
-    let hitByteLimit = false;
-    let hitCommitLimit = false;
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let scannedCount = 0;
-    let pending = Buffer.alloc(0);
-    let fields = [];
-    const hits = [];
-    const stderrChunks = [];
-    let child;
-
-    const finish = (error = null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({
-        hits,
-        scannedCount,
-        bytesRead: stdoutBytes,
-        ...limits,
-        timeout: timedOut,
-        byteLimit: hitByteLimit,
-        commitLimit: hitCommitLimit,
-        error,
-      });
+  const base = { hits, scannedCount, bytesRead: outcome.stdoutBytes, ...limits };
+  if (outcome.timedOut) {
+    return { ...base, timeout: true, byteLimit: false, commitLimit: false, error: null };
+  }
+  if (outcome.truncated) {
+    return { ...base, timeout: false, byteLimit: true, commitLimit: false, error: null };
+  }
+  if (outcome.error) {
+    return {
+      hits: [],
+      scannedCount: 0,
+      bytesRead: 0,
+      ...limits,
+      timeout: false,
+      byteLimit: false,
+      commitLimit: false,
+      error: {
+        code: outcome.error.gitCode === 'GIT_UNAVAILABLE' ? 'GIT_UNAVAILABLE' : 'HISTORY_READ_FAILED',
+        message: outcome.error.message || 'Git 历史读取失败。',
+      },
     };
-
-    try {
-      child = spawn('git', [...GIT_FIXED_PREFIX_ARGS, ...args], {
-        shell: false,
-        windowsHide: true,
-        cwd,
-        env: buildGitEnv(gitOptions.env ?? process.env),
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (error) {
-      resolve({
-        hits: [],
-        scannedCount: 0,
-        bytesRead: 0,
-        ...limits,
-        timeout: false,
-        byteLimit: false,
-        commitLimit: false,
-        error: { code: error?.code === 'ENOENT' ? 'GIT_UNAVAILABLE' : 'HISTORY_READ_FAILED', message: error instanceof Error ? error.message : String(error) },
-      });
-      return;
+  }
+  if (outcome.exitCode !== 0 && !hitCommitLimit && !outcome.stopped) {
+    if (isUnbornHistoryStderr(outcome.stderr)) {
+      return {
+        hits: [], scannedCount: 0, bytesRead: 0, ...limits, timeout: false, byteLimit: false, commitLimit: false, error: null,
+      };
     }
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      timedOut = true;
-      killGitChild(child);
-      finish();
-    }, timeoutMs);
-    timer.unref?.();
-
-    child.once('error', (error) => {
-      finish({
-        code: error?.code === 'ENOENT' ? 'GIT_UNAVAILABLE' : 'HISTORY_READ_FAILED',
-        message: error instanceof Error ? error.message : String(error),
-      });
-    });
-
-    child.stdout?.on('data', (chunk) => {
-      if (settled || hitByteLimit || hitCommitLimit || timedOut) return;
-      let slice = chunk;
-      let hitBytes = false;
-      if (stdoutBytes + chunk.length > maxBytes) {
-        const remaining = Math.max(0, maxBytes - stdoutBytes);
-        slice = remaining > 0 ? chunk.subarray(0, remaining) : Buffer.alloc(0);
-        stdoutBytes = maxBytes;
-        hitBytes = true;
-      } else {
-        stdoutBytes += chunk.length;
-      }
-      if (slice.length > 0) {
-        pending = pending.length > 0 ? Buffer.concat([pending, slice]) : slice;
-        let offset = 0;
-        let stop = false;
-        while (offset < pending.length) {
-          const nulIndex = pending.indexOf(0, offset);
-          if (nulIndex < 0) break;
-          fields.push(pending.subarray(offset, nulIndex).toString('utf8'));
-          offset = nulIndex + 1;
-          if (fields.length === HISTORY_FIELD_COUNT) {
-            if (scannedCount >= maxScan) {
-              hitCommitLimit = true;
-              killGitChild(child);
-              pending = Buffer.alloc(0);
-              stop = true;
-              break;
-            }
-            const metadata = buildCommitMetadata(fields);
-            fields = [];
-            scannedCount += 1;
-            if (metadata) {
-              const hit = evaluateCommitForTicket(metadata, ticket, snapshot);
-              if (hit) hits.push({ historyIndex: scannedCount - 1, metadata, ...hit });
-            }
-          }
-        }
-        if (!stop) pending = offset > 0 ? pending.subarray(offset) : pending;
-      }
-      if (hitBytes && !hitCommitLimit) {
-        hitByteLimit = true;
-        killGitChild(child);
-      }
-    });
-
-    child.stderr?.on('data', (chunk) => {
-      if (settled || stderrBytes >= MAX_STDERR_BYTES) return;
-      const remaining = MAX_STDERR_BYTES - stderrBytes;
-      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
-      stderrBytes += slice.length;
-      stderrChunks.push(slice);
-    });
-
-    child.once('close', (code) => {
-      if (settled) return;
-      if (timedOut || hitByteLimit || hitCommitLimit) {
-        finish();
-        return;
-      }
-      if (code !== 0) {
-        const stderr = normalizeLineEndings(Buffer.concat(stderrChunks).toString('utf8')).trim();
-        if (isUnbornHistoryStderr(stderr)) {
-          finish();
-          return;
-        }
-        finish({
-          code: 'HISTORY_READ_FAILED',
-          message: stderr || `Git 历史读取失败（退出码 ${code}）。`,
-        });
-        return;
-      }
-      finish();
-    });
-  });
+    return {
+      hits: [],
+      scannedCount: 0,
+      bytesRead: 0,
+      ...limits,
+      timeout: false,
+      byteLimit: false,
+      commitLimit: false,
+      error: { code: 'HISTORY_READ_FAILED', message: outcome.stderr || `Git 历史读取失败（退出码 ${outcome.exitCode}）。` },
+    };
+  }
+  return { ...base, timeout: false, byteLimit: false, commitLimit: hitCommitLimit, error: null };
 }
 
 function addCommitSource(map, hash, metadata, source) {

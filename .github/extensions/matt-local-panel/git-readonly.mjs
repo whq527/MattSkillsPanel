@@ -302,6 +302,184 @@ export async function runGit(args, {
   });
 }
 
+// 统一只读流式执行入口：与 runGit 共用固定只读前缀、环境、超时、字节上限、stderr 上限
+// 与子进程终止逻辑；供需要按记录早停或边读边解析的只读查询复用（不经过 shell，只接受只读命令）。
+// onStdout 返回 'stop' 时立即终止子进程并把 stopped 置真，调用方保留其已消费的数据。
+export async function streamGitOutput(args, {
+  cwd,
+  timeoutMs = GIT_DEFAULT_TIMEOUT_MS,
+  maxBytes = GIT_LIST_MAX_BYTES,
+  env = process.env,
+  gitRunner,
+  onStdout,
+} = {}) {
+  const emit = typeof onStdout === 'function' ? onStdout : () => {};
+  if (typeof gitRunner === 'function') {
+    let result;
+    try {
+      result = await runGit(args, {
+        cwd,
+        timeoutMs,
+        maxBytes,
+        allowTruncate: true,
+        env,
+        gitRunner,
+      });
+    } catch (error) {
+      const gitCode = error instanceof GitExecutionError ? error.gitCode : 'EXEC_ERROR';
+      return {
+        stdoutBytes: gitCode === 'BYTE_LIMIT' ? maxBytes : 0,
+        truncated: gitCode === 'BYTE_LIMIT',
+        stopped: false,
+        timedOut: gitCode === 'TIMEOUT',
+        exitCode: null,
+        stderr: error instanceof Error ? error.message : String(error),
+        error: error instanceof GitExecutionError
+          ? error
+          : new GitExecutionError('EXEC_ERROR', error instanceof Error ? error.message : String(error), { cause: error }),
+      };
+    }
+    let stopped = false;
+    if (result.stdoutBuffer.length > 0) {
+      try {
+        stopped = emit(result.stdoutBuffer) === 'stop';
+      } catch (error) {
+        return {
+          stdoutBytes: result.stdoutBuffer.length,
+          truncated: Boolean(result.truncated),
+          stopped: false,
+          timedOut: false,
+          exitCode: result.exitCode,
+          stderr: result.stderr,
+          error: new GitExecutionError('EXEC_ERROR', error instanceof Error ? error.message : String(error), { cause: error }),
+        };
+      }
+    }
+    return {
+      stdoutBytes: result.stdoutBuffer.length,
+      truncated: Boolean(result.truncated),
+      stopped,
+      timedOut: false,
+      exitCode: result.exitCode,
+      stderr: result.stderr,
+      error: null,
+    };
+  }
+
+  const fullArgs = [...GIT_FIXED_PREFIX_ARGS, ...args];
+  const gitEnv = buildGitEnv(env);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let truncated = false;
+    let stopped = false;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const stderrChunks = [];
+
+    const finish = (exitCode, error = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        stdoutBytes,
+        truncated,
+        stopped,
+        timedOut,
+        exitCode,
+        stderr: normalizeLineEndings(Buffer.concat(stderrChunks).toString('utf8')).trim(),
+        error,
+      });
+    };
+
+    let child;
+    try {
+      child = spawn('git', fullArgs, {
+        shell: false,
+        windowsHide: true,
+        cwd,
+        env: gitEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      resolve({
+        stdoutBytes: 0,
+        truncated: false,
+        stopped: false,
+        timedOut: false,
+        exitCode: null,
+        stderr: '',
+        error: error?.code === 'ENOENT'
+          ? new GitExecutionError('GIT_UNAVAILABLE', '未检测到可用的 git 可执行文件。', { cause: error })
+          : new GitExecutionError('EXEC_ERROR', `无法启动 git：${error.message}`, { cause: error }),
+      });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killChildProcess(child);
+      finish(null);
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.once('error', (error) => {
+      finish(null, error?.code === 'ENOENT'
+        ? new GitExecutionError('GIT_UNAVAILABLE', '未检测到可用的 git 可执行文件。', { cause: error })
+        : new GitExecutionError('EXEC_ERROR', `Git 执行失败：${error.message}`, { cause: error }));
+    });
+
+    child.stdout?.on('data', (chunk) => {
+      if (settled || timedOut || truncated || stopped) return;
+      let slice = chunk;
+      let hitBytes = false;
+      if (stdoutBytes + chunk.length > maxBytes) {
+        const remaining = Math.max(0, maxBytes - stdoutBytes);
+        slice = remaining > 0 ? chunk.subarray(0, remaining) : Buffer.alloc(0);
+        stdoutBytes = maxBytes;
+        hitBytes = true;
+      } else {
+        stdoutBytes += chunk.length;
+      }
+      if (slice.length > 0) {
+        let stop = false;
+        try {
+          stop = emit(slice) === 'stop';
+        } catch (error) {
+          killChildProcess(child);
+          finish(null, new GitExecutionError('EXEC_ERROR', error instanceof Error ? error.message : String(error), { cause: error }));
+          return;
+        }
+        if (stop) {
+          stopped = true;
+          killChildProcess(child);
+          finish(0);
+          return;
+        }
+      }
+      if (hitBytes) {
+        truncated = true;
+        killChildProcess(child);
+        finish(0);
+      }
+    });
+
+    child.stderr?.on('data', (chunk) => {
+      if (settled || stderrBytes >= MAX_STDERR_BYTES) return;
+      const remaining = MAX_STDERR_BYTES - stderrBytes;
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      stderrBytes += slice.length;
+      stderrChunks.push(slice);
+    });
+
+    child.once('close', (code) => {
+      if (settled) return;
+      finish(code ?? 1);
+    });
+  });
+}
+
 function classifyGitError(stderr) {
   const text = normalizeLineEndings(stderr || '').trim();
   if (/dubious ownership/i.test(text)) {
