@@ -63,6 +63,13 @@ $env:GIT_CONFIG_KEY_1='safe.bareRepository'; $env:GIT_CONFIG_VALUE_1='all'
 | Antigravity App | 维护者先 `npm run build:plugin`，再按需运行 `npm run sync:plugin` 或 `sync-antigravity-plugin.bat` 安装到插件目录，重开/刷新 Antigravity 后打开 Matt Panel | 待填写 | 未验证 |
 | Codex 桌面端 | 维护者运行 `sync-codex-plugin.bat` 或 `npm run sync:codex-plugin` 安装，完全退出并重开 Codex，再从 Matt Panel 入口打开 | 待填写 | 未验证 |
 
+**宿主就绪预检（2026-12-28，只读检查，未执行部署）**：
+
+- 本机 Antigravity 正在运行，但 `~/.gemini/config/plugins/matt-panel/app.html` 的 SHA-256 为 `A46A576EE58CFFBD44B04EF6A50667C45D1CD1EAE9EBCA9A60249B93F7E55821`，不是本次最新构建 `ae76af1f19c80c49dcd86a1aed229582d4d3fd38b770829457e653c757b25e5d`。
+- 本机 Codex 桌面端安装路径存在（`%LOCALAPPDATA%/Programs/OpenAI/Codex`），但 `~/.codex/plugins/matt-panel/app.html` 为 814816 字节，不是本次最新构建（924.9 KiB）。
+- VS Code 已安装，但 `code --list-extensions` 未发现 Copilot Canvas 相关扩展；需要维护者确认并启用对应的 Matt Local Markdown 入口。
+- 默认 `npm run sync:plugin` / `npm run sync:codex-plugin` 未执行，未修改 `~/.gemini`、`~/.codex` 或真实用户 profile。维护者验收前须先更新 Antigravity/Codex 插件并补齐 VS Code Copilot Canvas 入口，不能把旧插件结果当作本次验收证据。
+
 实机验收约定：
 
 - 四端尽量使用同一份测试工作区与同一 Git 仓库夹具，便于对照行为；记录实际宿主版本、操作系统、窗口宽度、主题与夹具路径。
