@@ -1,5 +1,14 @@
 // 「Git」视图的纯状态与过滤函数：无 DOM、无 Node 依赖，浏览器与测试共用。
 
+import {
+  handleGitLinkWorktreeChange,
+  handleGitTicketLinkWorktreeChange,
+  setGitLinkViewportWide,
+  setGitTicketLinkViewportWide,
+  switchGitLinkProject,
+  switchGitTicketLinkProject,
+} from './git-link-view-state.mjs';
+
 export const GIT_SUBTABS = Object.freeze(['uncommitted', 'history']);
 
 export const GIT_NARROW_BREAKPOINT = 800;
@@ -811,7 +820,6 @@ export function createGitTargetContext(options = {}) {
     pendingPrompts: [],
     nextPromptId: 1,
     notice: null,
-    returnSnapshot: null,
     generations: { target: 0, snapshot: 0, association: 0, selection: 0 },
   };
   refreshGitTarget(state);
@@ -1133,17 +1141,15 @@ function invalidateGitScopedState(state) {
     file: state.selection.file ? cloneGitValue(state.selection.file) : null,
     commit: state.selection.commit ?? null,
   };
-  const clearedReturnSnapshot = state.returnSnapshot !== null && state.returnSnapshot !== undefined;
   state.pendingPrompts = [];
   state.selection = { file: null, commit: null };
-  state.returnSnapshot = null;
   resetAssociation(state);
   state.generations.selection += 1;
   return {
     clearedPromptIds,
     clearedSelection,
     clearedAssociation: true,
-    clearedReturnSnapshot,
+    clearedReturnSnapshot: false,
   };
 }
 
@@ -1383,22 +1389,20 @@ export function applyGitAssociationResult(state, generation, key, result) {
   return { applied: true, stale: false, association: state.association };
 }
 
-export function clearGitAssociation(state) {
+export function clearGitAssociation(state, key = null) {
+  if (key !== null && key !== undefined && state.association.key !== key) {
+    return {
+      cleared: false,
+      association: cloneGitValue(state.association),
+      generation: state.generations.association,
+    };
+  }
   const cleared = clearGitAssociationState(state);
   return {
     cleared,
     association: cloneGitValue(state.association),
     generation: state.generations.association,
   };
-}
-
-export function saveGitReturnSnapshot(state, snapshot) {
-  state.returnSnapshot = snapshot && typeof snapshot === 'object' ? cloneGitValue(snapshot) : null;
-  return { saved: Boolean(state.returnSnapshot), snapshot: cloneGitValue(state.returnSnapshot) };
-}
-
-export function getGitReturnSnapshot(state) {
-  return cloneGitValue(state.returnSnapshot);
 }
 
 export function clearGitTargetNotice(state) {
@@ -1497,13 +1501,11 @@ export function switchGitProject(state, nextProjectRoot) {
     file: state.selection.file ? cloneGitValue(state.selection.file) : null,
     commit: state.selection.commit ?? null,
   };
-  const clearedReturnSnapshot = state.returnSnapshot !== null && state.returnSnapshot !== undefined;
   state.projectRoot = next;
   state.requestedWorktreeId = null;
   state.snapshot = createEmptyGitSnapshot();
   state.selection = { file: null, commit: null };
   state.pendingPrompts = [];
-  state.returnSnapshot = null;
   state.notice = null;
   resetAssociation(state);
   state.generations.target += 1;
@@ -1515,8 +1517,131 @@ export function switchGitProject(state, nextProjectRoot) {
     clearedPromptIds,
     clearedSelection,
     clearedAssociation: true,
-    clearedReturnSnapshot,
+    clearedReturnSnapshot: false,
     generations: { ...state.generations },
     target: state.target,
+  };
+}
+
+// ── 共享目标生命周期：当前项目、观测工作树、宽窄栏与关联查询共用一套目标来源 ──
+// 关联浏览的 projectRoot / worktreeId 参数与目标可用性只从 targetContext.target 派生，
+// 关联结果、在途查询与提示词结果随同一目标变更一起作废。
+
+function sharedLinkedStates(shared) {
+  return {
+    targetContext: shared.targetContext,
+    gitLinkState: shared.gitLinkState,
+    ticketLinkState: shared.ticketLinkState,
+  };
+}
+
+export function getSharedGitTargetQuery(shared) {
+  const { targetContext } = sharedLinkedStates(shared);
+  const target = targetContext?.target ?? null;
+  const associations = target?.availability?.associations ?? null;
+  const available = targetContext?.target?.available === true;
+  return {
+    projectRoot: target?.projectRoot ?? targetContext?.projectRoot ?? null,
+    worktreeId: targetContext?.requestedWorktreeId ?? target?.requestedWorktreeId ?? null,
+    observedWorktreeId: target?.observedWorktreeId ?? null,
+    relativeSubdir: target?.relativeSubdir ?? '',
+    available,
+    associationsAvailable: available && associations?.available !== false,
+    associationsReason: associations?.reason || target?.message || '',
+    targetGeneration: targetContext?.generations?.target ?? 0,
+    target,
+  };
+}
+
+export function switchSharedGitProject(shared, nextProjectRoot) {
+  const { targetContext, gitLinkState, ticketLinkState } = sharedLinkedStates(shared);
+  const change = switchGitProject(targetContext, nextProjectRoot);
+  if (!change.changed) {
+    return {
+      ...change,
+      linkInvalidated: false,
+      linkClosedBrowse: false,
+      ticketLinkInvalidated: false,
+      ticketLinkClosedBrowse: false,
+    };
+  }
+  const projectRoot = targetContext.target?.projectRoot ?? null;
+  const linkChange = switchGitLinkProject(gitLinkState, projectRoot);
+  const ticketChange = switchGitTicketLinkProject(ticketLinkState, projectRoot);
+  return {
+    ...change,
+    linkInvalidated: linkChange.invalidated,
+    linkClosedBrowse: linkChange.closedBrowse,
+    ticketLinkInvalidated: ticketChange.invalidated,
+    ticketLinkClosedBrowse: ticketChange.closedBrowse,
+  };
+}
+
+export function applySharedGitWorktreeChange(shared, options = {}) {
+  const { gitLinkState, ticketLinkState } = sharedLinkedStates(shared);
+  const query = getSharedGitTargetQuery(shared);
+  const reason = options.reason === 'worktree-fallback' ? 'worktree-fallback' : 'worktree-changed';
+  const message = typeof options.message === 'string' ? options.message : '';
+  const hadTicketSource = Boolean(ticketLinkState.source || ticketLinkState.page === 'browse');
+  const linkChange = handleGitLinkWorktreeChange(gitLinkState, {
+    reason,
+    message,
+    worktreeId: query.worktreeId,
+  });
+  const ticketChange = handleGitTicketLinkWorktreeChange(ticketLinkState, {
+    reason,
+    message,
+    worktreeId: query.worktreeId,
+  });
+  return {
+    reason,
+    worktreeId: query.worktreeId,
+    target: query.target,
+    linkChange,
+    ticketChange,
+    hadTicketSource,
+  };
+}
+
+export function switchSharedGitWorktree(shared, worktreeId) {
+  const { targetContext } = sharedLinkedStates(shared);
+  const change = switchGitWorktree(targetContext, worktreeId);
+  if (!change.changed) {
+    return {
+      ...change,
+      linkChange: null,
+      ticketChange: null,
+      hadTicketSource: false,
+    };
+  }
+  return {
+    ...change,
+    ...applySharedGitWorktreeChange(shared, { reason: 'worktree-changed', message: '' }),
+  };
+}
+
+export function fallbackSharedGitWorktree(shared, fallback) {
+  const { targetContext } = sharedLinkedStates(shared);
+  const change = fallbackGitWorktree(targetContext, fallback);
+  return {
+    ...change,
+    ...applySharedGitWorktreeChange(shared, {
+      reason: 'worktree-fallback',
+      message: change.notice?.message || '',
+    }),
+  };
+}
+
+export function setSharedGitViewportWide(shared, isWide) {
+  const { gitLinkState, ticketLinkState } = sharedLinkedStates(shared);
+  const linkChange = setGitLinkViewportWide(gitLinkState, isWide);
+  const ticketChange = setGitTicketLinkViewportWide(ticketLinkState, isWide);
+  return {
+    changed: Boolean(linkChange.changed || ticketChange.changed),
+    isWide: Boolean(isWide),
+    linkInvalidated: Boolean(linkChange.invalidated),
+    linkClosedBrowse: Boolean(linkChange.closedBrowse),
+    ticketLinkInvalidated: Boolean(ticketChange.invalidated),
+    ticketLinkClosedBrowse: Boolean(ticketChange.closedBrowse),
   };
 }

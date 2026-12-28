@@ -47,6 +47,31 @@ function sameProjectRoot(left, right) {
   return windowsStyle ? na.toLowerCase() === nb.toLowerCase() : na === nb;
 }
 
+// 关联浏览的查询目标只从共享 Git 目标上下文（gitTargetContext.target）派生：
+// projectRoot / requestedWorktreeId / observedWorktreeId / relativeSubdir / availability。
+// 独立的 projectRoot/worktreeId 选项仅保留给不接共享上下文的纯状态单测，生产路径不再传入。
+function normalizeSharedLinkTarget(rawTarget) {
+  if (!rawTarget || typeof rawTarget !== 'object') return null;
+  const projectRoot = normalizeProjectRoot(rawTarget.projectRoot);
+  const worktreeId = typeof rawTarget.requestedWorktreeId === 'string' && rawTarget.requestedWorktreeId.trim()
+    ? rawTarget.requestedWorktreeId.trim()
+    : null;
+  const observedWorktreeId = typeof rawTarget.observedWorktreeId === 'string' && rawTarget.observedWorktreeId.trim()
+    ? rawTarget.observedWorktreeId.trim()
+    : null;
+  return {
+    projectRoot,
+    worktreeId,
+    observedWorktreeId,
+    relativeSubdir: typeof rawTarget.relativeSubdir === 'string' ? rawTarget.relativeSubdir : '',
+    available: rawTarget.available !== false,
+    associationsAvailable: rawTarget.availability?.associations?.available !== false,
+    associationsReason: rawTarget.availability?.associations?.reason
+      || (typeof rawTarget.message === 'string' ? rawTarget.message : ''),
+    executionDir: typeof rawTarget.executionDir === 'string' && rawTarget.executionDir ? rawTarget.executionDir : null,
+  };
+}
+
 function normalizeCommitSource(source) {
   if (!source || typeof source !== 'object') return null;
   const hash = typeof source.hash === 'string' ? source.hash.trim() : '';
@@ -323,7 +348,10 @@ export function beginGitCommitLinkLookup(state, options = {}) {
   if (!state.isWide) return { started: false, reason: 'narrow', generation: state.generations.lookup };
   const source = normalizeCommitSource(options.source);
   if (!source) return { started: false, reason: 'invalid-source', generation: state.generations.lookup };
-  const projectRoot = normalizeProjectRoot(options.projectRoot ?? state.projectRoot);
+  const sharedTarget = normalizeSharedLinkTarget(options.target);
+  const projectRoot = sharedTarget
+    ? sharedTarget.projectRoot
+    : normalizeProjectRoot(options.projectRoot ?? state.projectRoot);
   if (!projectRoot) return { started: false, reason: 'no-project', generation: state.generations.lookup };
   if (state.projectRoot && !sameProjectRoot(state.projectRoot, projectRoot)) {
     switchGitLinkProject(state, projectRoot);
@@ -335,10 +363,12 @@ export function beginGitCommitLinkLookup(state, options = {}) {
   }
   state.projectRoot = projectRoot;
   state.source = source;
-  state.targetContext = {
-    projectRoot,
-    worktreeId: typeof options.worktreeId === 'string' && options.worktreeId ? options.worktreeId : null,
-  };
+  state.targetContext = sharedTarget
+    ? { ...sharedTarget }
+    : {
+      projectRoot,
+      worktreeId: typeof options.worktreeId === 'string' && options.worktreeId ? options.worktreeId : null,
+    };
   state.sourceList = normalizeSourceList(options.sourceList) || createEmptySourceList();
   state.generations.lookup += 1;
   state.lookup = {
@@ -1183,7 +1213,10 @@ export function beginGitTicketLinkLookup(state, options = {}) {
   if (!state.isWide) return { started: false, reason: 'narrow', generation: state.generations.lookup };
   const source = normalizeTicketSource(options.source);
   if (!source) return { started: false, reason: 'invalid-source', generation: state.generations.lookup };
-  const projectRoot = normalizeProjectRoot(options.projectRoot ?? state.projectRoot);
+  const sharedTarget = normalizeSharedLinkTarget(options.target);
+  const projectRoot = sharedTarget
+    ? sharedTarget.projectRoot
+    : normalizeProjectRoot(options.projectRoot ?? state.projectRoot);
   if (!projectRoot) return { started: false, reason: 'no-project', generation: state.generations.lookup };
   if (state.projectRoot && !sameProjectRoot(state.projectRoot, projectRoot)) {
     switchGitTicketLinkProject(state, projectRoot);
@@ -1198,12 +1231,14 @@ export function beginGitTicketLinkLookup(state, options = {}) {
   }
   state.projectRoot = projectRoot;
   state.source = source;
-  state.targetContext = {
-    projectRoot,
-    worktreeId: typeof options.worktreeId === 'string' && options.worktreeId ? options.worktreeId : null,
-  };
+  state.targetContext = sharedTarget
+    ? { ...sharedTarget }
+    : {
+      projectRoot,
+      worktreeId: typeof options.worktreeId === 'string' && options.worktreeId ? options.worktreeId : null,
+    };
   state.worktreeId = state.targetContext.worktreeId;
-  state.scopePrefix = '';
+  state.scopePrefix = sharedTarget ? sharedTarget.relativeSubdir : '';
   state.sourceList = normalizeCommitSourceList(options.sourceList);
   state.generations.lookup += 1;
   state.lookup = {

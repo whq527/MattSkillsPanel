@@ -115,7 +115,7 @@ function searchList() {
     dropExcludedPreview: () => assert.fail('收起已完成区不应清除预览'),
     captureListScrollAnchor: noop, promptConfiguration: {}, rootInput: {}, preview: new FakeElement('div'),
     syncViewVisibility: noop, updateDirectoryButton: noop, syncDocsWithSnapshot: noop, syncGitWithSnapshot: noop,
-    gitTargetContext: {}, switchGitProject: () => ({ changed: false }), clearGitPromptDisplay: noop,
+    gitTargetContext: {}, gitSharedContext: {}, switchSharedGitProject: () => ({ changed: false }), clearGitPromptDisplay: noop,
     gitLinkState: {}, gitTicketLinkState: {},
     switchGitLinkProject: () => ({ invalidated: false, closedBrowse: false }),
     switchGitTicketLinkProject: () => ({ invalidated: false, closedBrowse: false }),

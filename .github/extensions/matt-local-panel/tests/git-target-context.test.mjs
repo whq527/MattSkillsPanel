@@ -14,9 +14,7 @@ import {
   GIT_TARGET_PROMPT_CLEARED_MESSAGE,
   GIT_TARGET_SELECTION_CLEARED_MESSAGE,
   GIT_TARGET_WORKTREE_CHANGED_MESSAGE,
-  getGitReturnSnapshot,
   markGitPromptResultCopied,
-  saveGitReturnSnapshot,
   selectGitCommit,
   selectGitFile,
   stageGitPromptResult,
@@ -92,7 +90,6 @@ test('初始目标上下文区分项目根与尚未加载的观测目标', () =>
   assert.deepEqual(state.selection, { file: null, commit: null });
   assert.equal(state.association.status, 'idle');
   assert.deepEqual(state.pendingPrompts, []);
-  assert.equal(state.returnSnapshot, null);
 });
 
 test('加载 ready 快照后解析观测工作树根、相对子目录与执行目录，相同时简化显示', () => {
@@ -337,8 +334,6 @@ test('切换当前项目作废旧选择、关联结果、在途响应、未复�
     }).applied,
     true,
   );
-  saveGitReturnSnapshot(state, { view: 'git', scroll: { listTop: 120, windowY: 40 }, focus: 'commit-row' });
-  assert.equal(getGitReturnSnapshot(state).focus, 'commit-row');
 
   const before = { ...state.generations };
   const oldSnapshotGeneration = state.generations.snapshot;
@@ -355,8 +350,6 @@ test('切换当前项目作废旧选择、关联结果、在途响应、未复�
   assert.equal(state.association.status, 'idle');
   assert.equal(state.association.result, null);
   assert.deepEqual(state.pendingPrompts, []);
-  assert.equal(state.returnSnapshot, null);
-  assert.equal(getGitReturnSnapshot(state), null);
   assert.ok(state.generations.target > before.target);
   assert.ok(state.generations.snapshot > before.snapshot);
   assert.ok(state.generations.association > before.association);
@@ -386,7 +379,6 @@ test('切换当前项目作废旧选择、关联结果、在途响应、未复�
   assert.deepEqual(state.selection, { file: null, commit: null });
   assert.equal(state.association.status, 'idle');
   assert.deepEqual(state.pendingPrompts, []);
-  assert.equal(state.returnSnapshot, null);
 
   // 选择同一项目不会复位上下文
   const same = switchGitProject(state, 'E:\\repo\\');
@@ -515,7 +507,6 @@ function populateObservedState(state) {
     status: 'ready',
     targets: [{ kind: 'ticket', feature: 'demo', number: 1 }],
   });
-  saveGitReturnSnapshot(state, { view: 'git', focus: 'selected-row', scroll: { windowY: 80 } });
   return { associationGeneration };
 }
 
@@ -537,7 +528,6 @@ test('切换观测工作树作废旧 Git 选择、关联、在途响应与未复
   assert.equal(state.association.status, 'idle');
   assert.equal(state.association.result, null);
   assert.deepEqual(state.pendingPrompts, []);
-  assert.equal(state.returnSnapshot, null);
   assert.equal(state.target.repoState, null);
   assert.equal(state.target.available, false);
   assert.equal(state.target.requestedWorktreeId, null);
@@ -598,7 +588,6 @@ test('观测工作树失效回退作废旧选择、关联与全部未复制提�
   assert.equal(state.association.status, 'idle');
   assert.equal(state.association.result, null);
   assert.deepEqual(state.pendingPrompts, []);
-  assert.equal(state.returnSnapshot, null);
   assert.equal(state.notice.code, 'worktree-fallback');
   assert.equal(state.notice.message, message);
   assert.ok(state.generations.target > before.target);
@@ -670,7 +659,6 @@ test('刷新响应携带工作树失效回退时作废旧状态且不回退到�
   assert.equal(state.association.status, 'idle');
   assert.equal(state.association.result, null);
   assert.deepEqual(state.pendingPrompts, []);
-  assert.equal(state.returnSnapshot, null);
   assert.ok(state.generations.association > associationGenBefore);
 
   const late = applyGitAssociationResult(state, associationGeneration, oldKey, {
@@ -698,7 +686,6 @@ test('同一观测目标刷新保留仍有效的选择、未复制结果、关�
     status: 'ready',
     targets: [{ kind: 'commit', hash: first }],
   });
-  saveGitReturnSnapshot(state, { view: 'git', focus: 'commit-detail', scroll: { windowY: 120 } });
 
   const refreshed = loadSnapshot(state);
   assert.equal(refreshed.applied, true);
@@ -711,7 +698,6 @@ test('同一观测目标刷新保留仍有效的选择、未复制结果、关�
   assert.deepEqual(state.pendingPrompts.map((item) => item.id).sort(), ['c1', 'c2', 'fA', 'fB', 'g1']);
   assert.equal(state.association.status, 'ready');
   assert.deepEqual(state.association.result.targets, [{ kind: 'commit', hash: first }]);
-  assert.equal(getGitReturnSnapshot(state).focus, 'commit-detail');
   assert.equal(state.notice, null);
   assert.equal(state.target.executionDir, 'E:/repo');
 });
@@ -881,7 +867,6 @@ test('刷新返回另一个观测工作树时按工作树切换作废旧状态',
   assert.equal(state.association.status, 'idle');
   assert.equal(state.association.result, null);
   assert.deepEqual(state.pendingPrompts, []);
-  assert.equal(state.returnSnapshot, null);
   assert.ok(state.generations.association > associationGenBefore);
   const late = applyGitAssociationResult(state, associationGeneration, oldKey, {
     status: 'ready',
@@ -903,7 +888,6 @@ test('同一观测目标刷新为子目录缺失时清空旧状态并停止，�
   stageGitPromptResult(state, { id: 'f1', kind: 'file', group: 'staged', path: 'src/a.js', text: 'review a' });
   stageGitPromptResult(state, { id: 'c1', kind: 'commit', hash: first, text: 'review first' });
   beginGitAssociationRequest(state, `commit:${first}`);
-  saveGitReturnSnapshot(state, { view: 'git', focus: 'row-a' });
   const targetGenBefore = state.generations.target;
 
   const lost = loadSnapshot(state, {
@@ -934,7 +918,6 @@ test('同一观测目标刷新为子目录缺失时清空旧状态并停止，�
   assert.deepEqual(state.selection, { file: null, commit: null });
   assert.deepEqual(state.pendingPrompts, []);
   assert.equal(state.association.status, 'idle');
-  assert.equal(state.returnSnapshot, null);
   assert.ok(state.generations.target > targetGenBefore);
   assert.equal(state.target.availability.associations.available, false);
   assert.equal(state.target.availability.uncommittedActions.available, false);
@@ -1179,7 +1162,7 @@ test('目标可用性区分未提交动作、历史与指定提交，并可由�
   assert.equal(truncated.snapshot.historyScannedCount, 42);
 });
 
-test('提示与返回快照可独立关闭或隔离外部修改', () => {
+test('提示可独立关闭', () => {
   const state = setupObservedLinkedContext();
   fallbackGitWorktree(state, '回退提示');
   assert.equal(state.notice.code, 'worktree-fallback');
@@ -1191,17 +1174,6 @@ test('提示与返回快照可独立关闭或隔离外部修改', () => {
   loadSnapshot(state);
   assert.equal(state.notice, null);
 
-  const original = { view: 'git', focus: 'row-a', scroll: { windowY: 10 } };
-  saveGitReturnSnapshot(state, original);
-  original.focus = 'changed-outside';
-  original.scroll.windowY = 200;
-  const saved = getGitReturnSnapshot(state);
-  assert.equal(saved.focus, 'row-a');
-  assert.equal(saved.scroll.windowY, 10);
-  saved.scroll.windowY = 999;
-  assert.equal(getGitReturnSnapshot(state).scroll.windowY, 10);
-  assert.equal(saveGitReturnSnapshot(state, null).saved, false);
-  assert.equal(getGitReturnSnapshot(state), null);
 });
 
 test('快照响应的项目根与当前项目不一致时拒绝应用，不改写任何现有状态', () => {
