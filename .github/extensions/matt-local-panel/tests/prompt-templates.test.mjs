@@ -72,7 +72,7 @@ test('follow-up suggestions filter candidates and preserve decisions independent
   assert.match(section.text, /跳过「已转票」「已实现」「已放弃」「已合并」.*已转票和已合并保留目标链接/);
 });
 
-test('version 15 overrides predating changes and suggestions remain editable without a reset', async (t) => {
+test('current-version overrides predating changes and suggestions remain editable without a reset', async (t) => {
   const directory = await createDirectory(t);
   const overrides = {};
   for (const id of ['tpl.fix', 'tpl.implement', 'specSupplement', 'tpl.review', 'tpl.diagnose',
@@ -81,7 +81,10 @@ test('version 15 overrides predating changes and suggestions remain editable wit
       .replace('{{shared:requirementChanges}}', '')
       .replace('{{shared:followUpSuggestions}}', '自定义内容');
   }
-  await writeFile(path.join(directory, 'prompt-templates.json'), JSON.stringify({ templateSetVersion: 15, overrides }));
+  await writeFile(
+    path.join(directory, 'prompt-templates.json'),
+    JSON.stringify({ templateSetVersion: defaultPromptConfiguration.templateSetVersion, overrides }),
+  );
   const { config, notice } = await loadPromptConfiguration(directory);
   assert.equal(notice, null);
   assert.deepEqual(config.overrides, overrides);
@@ -119,7 +122,42 @@ test('the map-to-spec parent template is catalogued with a map-specific label an
   const [command, url] = template.text.split('\n');
   assert.equal(command, '/to-spec');
   assert.equal(url, '{url}');
-  assert.equal(defaultPromptConfiguration.templateSetVersion, 15);
+  assert.equal(defaultPromptConfiguration.templateSetVersion, 16);
+});
+
+test('four Git prompt templates are catalogued with stable ids, labels and verbatim defaults', () => {
+  const templates = new Map(listPromptTemplates().map((item) => [item.id, item]));
+  const expected = [
+    ['git.review', '审查当前改动', '请审查下面的改动，按严重程度列出有依据的问题、影响及文件位置。没有发现问题时说明剩余风险。'],
+    ['git.summary', '总结当前改动', '请按目的总结下面的改动，列出用户可见的变化、涉及的模块和待确认事项。'],
+    ['git.commit', '提交', '请提交下面范围内的改动。如果包含多个独立主题，可以分成多批提交。'],
+    ['git.reviewCommit', '审查指定提交', '请审查下面指定提交在项目内的全部变更，按严重程度列出问题、证据和文件位置。不要混入工作区改动。'],
+  ];
+  for (const [id, label, text] of expected) {
+    const template = templates.get(id);
+    assert.ok(template, `missing Git prompt template ${id}`);
+    assert.equal(template.group, 'Git 动作');
+    assert.equal(template.label, label);
+    assert.equal(template.text, text);
+  }
+  assert.ok(defaultPromptConfiguration.templateSetVersion >= 16);
+});
+
+test('default Git templates do not name skills or demand Chinese commit messages and allow batching', () => {
+  const templates = new Map(listPromptTemplates().map((item) => [item.id, item.text]));
+  const readOnly = ['git.review', 'git.summary', 'git.reviewCommit'];
+  for (const id of ['git.review', 'git.summary', 'git.commit', 'git.reviewCommit']) {
+    const text = templates.get(id);
+    assert.doesNotMatch(text, /\bskill\b/i, id);
+    assert.doesNotMatch(text, /\/[a-z0-9][a-z0-9-]*/i, id);
+    assert.doesNotMatch(text, /执行时只|不得扩大范围|不推送|只读/, id);
+  }
+  for (const id of readOnly) {
+    assert.doesNotMatch(templates.get(id), /提交下面范围内|可以分成多批提交/, id);
+  }
+  const commit = templates.get('git.commit');
+  assert.match(commit, /可以分成多批提交/);
+  assert.doesNotMatch(commit, /中文|标题|正文格式|只读|禁止提交|不能提交|不要提交|单次提交/);
 });
 
 test('the default map-to-spec prompt covers the safe handoff contract', () => {
@@ -500,24 +538,31 @@ test('changing the template-set version backs up the old config and resets overr
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 });
 
-test('a version-14 config with an existing-template override is backed up and reset while defaults upgrade to version 15', async (t) => {
+test('a version-15 config with a Git template override is backed up and reset while defaults upgrade to version 16', async (t) => {
   const directory = await createDirectory(t);
-  const template = listPromptTemplates().find(({ id }) => id === 'mapToSpec');
+  const template = listPromptTemplates().find(({ id }) => id === 'git.commit');
   const existingTemplate = listPromptTemplates().find(({ id }) => id === 'complete');
   const oldConfig = {
-    templateSetVersion: defaultPromptConfiguration.templateSetVersion - 1,
-    overrides: { complete: `${existingTemplate.text}\n旧版本覆盖` },
+    templateSetVersion: 15,
+    overrides: {
+      'git.commit': `${template.text}\n旧版本覆盖`,
+      complete: `${existingTemplate.text}\n旧版本覆盖`,
+    },
   };
   await writeFile(path.join(directory, 'prompt-templates.json'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 
   const result = await loadPromptConfiguration(directory);
   const backupPath = result.notice?.match(/备份：(.+)$/)?.[1];
 
-  assert.equal(oldConfig.templateSetVersion, 14);
+  assert.equal(oldConfig.templateSetVersion, 15);
   assert.ok(backupPath, result.notice ?? 'expected version reset notice');
-  assert.equal(result.config.templateSetVersion, 15);
+  assert.equal(result.config.templateSetVersion, 16);
   assert.deepEqual(result.config.overrides, {});
-  assert.equal(listPromptTemplates(result.config).find(({ id }) => id === 'mapToSpec').text, template.text);
+  const resetTemplates = new Map(listPromptTemplates(result.config).map((item) => [item.id, item]));
+  for (const id of ['git.review', 'git.summary', 'git.commit', 'git.reviewCommit']) {
+    assert.ok(resetTemplates.has(id), `reset defaults must include ${id}`);
+  }
+  assert.equal(resetTemplates.get('git.commit').text, template.text);
   assert.equal(await readFile(backupPath, 'utf8'), `${JSON.stringify(oldConfig, null, 2)}\n`);
 });
 

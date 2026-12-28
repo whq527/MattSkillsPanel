@@ -37,3 +37,11 @@ export const OTHER_TEMPLATES = Object.freeze({
   suggestionReview: Object.freeze({ template: 'suggestionReview' }),
   checkup: Object.freeze({ template: 'checkup' }),
 });
+
+// Git 提示词模板：审查与总结各自被全局与文件级动作共用，提交与提交已暂存共用「提交」正文。
+export const GIT_TEMPLATES = Object.freeze({
+  review: Object.freeze({ template: 'git.review' }),
+  summary: Object.freeze({ template: 'git.summary' }),
+  commit: Object.freeze({ template: 'git.commit' }),
+  reviewCommit: Object.freeze({ template: 'git.reviewCommit' }),
+});

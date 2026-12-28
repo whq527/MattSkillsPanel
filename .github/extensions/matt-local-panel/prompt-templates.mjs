@@ -3,7 +3,7 @@ import { constants as fsConstants } from 'node:fs';
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  CONTAINER_TEMPLATES, OTHER_TEMPLATES, SHORTCUT_TEMPLATES, TICKET_TEMPLATES,
+  CONTAINER_TEMPLATES, GIT_TEMPLATES, OTHER_TEMPLATES, SHORTCUT_TEMPLATES, TICKET_TEMPLATES,
 } from './action-templates.mjs';
 import { expandShared, COPY_PROMPT_IDS } from './prompts.mjs';
 import { promptSharedSections, promptTemplateText } from './prompt-overrides.mjs';
@@ -49,6 +49,12 @@ const SHORTCUT_LABELS = Object.freeze({
   suggestionReview: '建议盘点',
   checkup: '体检',
 });
+const GIT_LABELS = Object.freeze({
+  review: '审查当前改动',
+  summary: '总结当前改动',
+  commit: '提交',
+  reviewCommit: '审查指定提交',
+});
 const COPY_RUNTIME_PARAMETERS = Object.freeze({
   newWayfinder: ['repo'],
   newSpec: ['repo'],
@@ -88,6 +94,12 @@ const BASE_DEFINITIONS = [
     id: template.template,
     label: SHORTCUT_LABELS[kind],
     group: '独立快捷入口',
+    runtimeParameters: [],
+  })),
+  ...Object.entries(GIT_TEMPLATES).map(([kind, template]) => ({
+    id: template.template,
+    label: GIT_LABELS[kind],
+    group: 'Git 动作',
     runtimeParameters: [],
   })),
 ];
