@@ -1233,3 +1233,103 @@ test('MCP Apps session exposes symmetric app-only link query tools whose results
     'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many', 'open_panel',
   ]);
 });
+
+test('ticket-links ignores UI filter fields, includes completed tickets, marks unreadable tickets as partial (never none), and still returns commit-side hits for an unreadable source ticket', async (t) => {
+  const repo = await initRepo(t);
+  await putParent(repo, 'alpha');
+  await putParent(repo, 'beta');
+  await putParent(repo, 'gamma');
+  const historyCommit = await commitFile(repo, 'work.txt', 'one\n', 'feat: alpha#01 history hit\n');
+  const directCommit = await commitFile(repo, 'work.txt', 'two\n', 'chore: baseline for direct SHA\n');
+  const alphaTicket = await putTicket(repo, 'alpha', '01-a.md', { title: '1: Alpha readable' });
+  const completedTicket = await putTicket(repo, 'beta', '02-b.md', {
+    title: '2: Beta completed',
+    status: 'resolved',
+    body: `Completed with ${directCommit}`,
+  });
+  await mkdir(path.join(repo, '.scratch', 'beta', 'issues', '03-broken.md'), { recursive: true });
+  await mkdir(path.join(repo, '.scratch', 'gamma', 'issues', '04-unreadable.md'), { recursive: true });
+  const unreadableSourceId = 'ticket:.scratch/gamma/issues/04-unreadable.md';
+
+  const panel = await openPanel(t, repo);
+  const alpha = await ticketLinks(panel, {
+    id: `ticket:${alphaTicket}`,
+    statusFilter: 'blocked',
+    status: 'blocked',
+    search: 'no-such-text',
+    query: 'no-such-text',
+    collapsed: true,
+    hideCompleted: true,
+    completedCollapsed: true,
+    previewId: null,
+    selectedId: null,
+  });
+  assert.equal(alpha.status, 'partial');
+  assert.equal(alpha.complete, false);
+  assert.ok(alpha.reasons.some((reason) => reason.code === 'ticket-unreadable' && reason.relativePath === '.scratch/beta/issues/03-broken.md'));
+  assert.ok(alpha.reasons.some((reason) => reason.code === 'ticket-unreadable' && reason.ticketId === unreadableSourceId));
+  assert.deepEqual(alpha.targets.map((target) => target.hash), [historyCommit]);
+  assert.equal(alpha.targets[0].sources[0].sourceSide, 'commit');
+  assert.equal(alpha.targets[0].sources[0].origin, 'reverse');
+
+  const completed = await ticketLinks(panel, {
+    id: `ticket:${completedTicket}`,
+    statusFilter: 'ready-for-agent',
+    query: 'only-alpha-matches',
+    collapsed: true,
+    hideCompleted: true,
+  });
+  assert.equal(completed.status, 'partial');
+  assert.equal(completed.complete, false);
+  assert.deepEqual(completed.targets.map((target) => target.hash), [directCommit]);
+  assert.deepEqual(completed.targets[0].sources.map((source) => [source.sourceSide, source.origin, source.referenceType]), [
+    ['ticket', 'direct', 'commit-sha'],
+  ]);
+
+  // 不可读的源票据仍然进入部分/受限状态，不能因为读不到正文就报告「未发现关联」。
+  const unreadableSource = await ticketLinks(panel, { id: unreadableSourceId });
+  assert.equal(unreadableSource.status, 'partial');
+  assert.equal(unreadableSource.complete, false);
+  assert.ok(unreadableSource.reasons.some((reason) => reason.code === 'ticket-unreadable' && reason.ticketId === unreadableSourceId));
+  assert.deepEqual(unreadableSource.targets, []);
+  assert.deepEqual(unreadableSource.candidates, []);
+  assert.deepEqual(unreadableSource.unresolved, []);
+  assert.equal(unreadableSource.scanned.ticketShaReferences, 0);
+});
+
+test('commit-links reports missing feature directories and missing numbers inside an existing feature without jumping to other features', async (t) => {
+  const repo = await initRepo(t);
+  await putParent(repo, 'alpha');
+  const alphaTicket = await putTicket(repo, 'alpha', '01-a.md', { title: '1: Alpha only ticket' });
+  await putTicket(repo, 'beta', '02-b.md', { title: '2: Beta only ticket' });
+  await putParent(repo, 'beta');
+  const commit = await commitFile(
+    repo,
+    'work.txt',
+    'one\n',
+    'chore: delta#01 and alpha#02 and beta#99\n',
+  );
+
+  const panel = await openPanel(t, repo);
+  const result = await commitLinks(panel, { hash: commit });
+  assert.equal(result.direction, 'commit-to-tickets');
+  assert.equal(result.status, 'failed');
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.targets, []);
+  assert.deepEqual(result.candidates, []);
+  assert.deepEqual(result.unresolved.map((entry) => [entry.reference, entry.reason.code]), [
+    ['delta#01', 'feature-not-found'],
+    ['alpha#02', 'ticket-not-found'],
+    ['beta#99', 'ticket-not-found'],
+  ]);
+  assert.ok(result.unresolved.every((entry) => entry.sourceSide === 'commit' && entry.origin === 'direct'));
+  assert.ok(result.unresolved.every((entry) => entry.location.field === 'subject' && entry.location.line === 1));
+  assert.ok(result.targets.every((target) => target.id !== `ticket:${alphaTicket}`));
+
+  // A clean feature reference in the same repository still resolves normally.
+  const cleanCommit = await commitFile(repo, 'work.txt', 'two\n', 'feat: alpha#01\n');
+  const clean = await commitLinks(panel, { hash: cleanCommit });
+  assert.equal(clean.status, 'found');
+  assert.deepEqual(clean.targets.map((target) => target.id), [`ticket:${alphaTicket}`]);
+  assert.deepEqual(clean.unresolved, []);
+});

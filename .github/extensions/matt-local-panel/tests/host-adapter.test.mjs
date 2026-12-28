@@ -1103,3 +1103,31 @@ test('HTTP host adapter wires getGitDiff with signal and enables canOpenGitFile 
   assert.equal(calls[1].endpoint, '/api/git/open-file');
   assert.deepEqual(calls[1].body, { worktreeId: 'wt_0123456789abcdef', path: 'src/a.js' });
 });
+
+test('HTTP host adapter forwards symmetric link queries and omits worktreeId when absent', async () => {
+  assert.ok(REQUIRED_TRANSPORT_METHODS.includes('getGitCommitLinks'));
+  assert.ok(REQUIRED_TRANSPORT_METHODS.includes('getGitTicketLinks'));
+  const calls = [];
+  const host = createHostSession(createHttpHostAdapter({
+    instanceId: 'links-host',
+    fetch: async (endpoint, init) => {
+      calls.push({ endpoint, body: init.body ? JSON.parse(init.body) : null });
+      return { ok: true, status: 200, json: async () => ({ endpoint }) };
+    },
+    location: { href: 'http://127.0.0.1/', pathname: '/', search: '' },
+    history: { replaceState() {} },
+    navigator: {},
+    window: {},
+  }));
+
+  assert.deepEqual(await host.transport.getGitCommitLinks({ hash: 'abc1234' }), { endpoint: '/api/git/commit-links' });
+  await host.transport.getGitCommitLinks({ hash: 'abc1234', worktreeId: 'wt_0123456789abcdef' });
+  await host.transport.getGitTicketLinks({ id: 'ticket:.scratch/a/issues/01-a.md' });
+  await host.transport.getGitTicketLinks({ id: 'ticket:.scratch/a/issues/01-a.md', worktreeId: 'wt_0123456789abcdef' });
+  assert.deepEqual(calls.map((call) => [call.endpoint, call.body]), [
+    ['/api/git/commit-links', { hash: 'abc1234' }],
+    ['/api/git/commit-links', { worktreeId: 'wt_0123456789abcdef', hash: 'abc1234' }],
+    ['/api/git/ticket-links', { id: 'ticket:.scratch/a/issues/01-a.md' }],
+    ['/api/git/ticket-links', { worktreeId: 'wt_0123456789abcdef', id: 'ticket:.scratch/a/issues/01-a.md' }],
+  ]);
+});
