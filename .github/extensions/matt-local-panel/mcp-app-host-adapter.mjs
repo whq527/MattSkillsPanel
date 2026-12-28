@@ -714,6 +714,22 @@ export function createMcpAppHostAdapter(options = {}) {
           ...(params?.oldPath !== undefined && params.oldPath !== null ? { oldPath: params.oldPath } : {}),
         },
       ),
+      getGitCommitLinks: (params = {}) => callTool(
+        'panel_git_commit_links',
+        {
+          instanceId,
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          hash: params?.hash,
+        },
+      ),
+      getGitTicketLinks: (params = {}) => callTool(
+        'panel_git_ticket_links',
+        {
+          instanceId,
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          id: params?.id,
+        },
+      ),
       listRecentWorkspaces: () => callTool('panel_list_recent_workspaces', {}, { allowRecovery: false }),
       removeRecentWorkspace: (root) => callTool('panel_remove_recent_workspace', { root, instanceId }, { allowRecovery: false }),
       saveProjectOrder: (projectOrder) => callTool(

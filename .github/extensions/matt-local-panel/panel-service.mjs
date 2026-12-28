@@ -40,6 +40,10 @@ import {
   listGitCommits as queryGitCommits,
   resolveOpenableGitFile,
 } from './git-readonly.mjs';
+import {
+  getCommitLinks as queryGitCommitLinks,
+  getTicketLinks as queryGitTicketLinks,
+} from './commit-ticket-links.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -1482,6 +1486,32 @@ export async function createPanelService({
         { worktreeId, hash, path: filePath, oldPath },
         sharedGitOptions,
       ));
+    },
+    getCommitLinks: async (params, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const { worktreeId, hash } = params && typeof params === 'object' ? params : {};
+      return runGitOn(instance, (root) => {
+        const snapshot = instance.snapshot;
+        if (!snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
+        return queryGitCommitLinks(
+          root,
+          { snapshot, bodies: instance.bodies, worktreeId, hash },
+          sharedGitOptions,
+        );
+      });
+    },
+    getTicketLinks: async (params, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const { worktreeId, id } = params && typeof params === 'object' ? params : {};
+      return runGitOn(instance, (root) => {
+        const snapshot = instance.snapshot;
+        if (!snapshot) throw new RequestError(409, '请先自动加载或手动选择工作区目录。');
+        return queryGitTicketLinks(
+          root,
+          { snapshot, bodies: instance.bodies, worktreeId, id },
+          sharedGitOptions,
+        );
+      });
     },
     resolveGitFilePath: async (params, rawInstanceId) => {
       const instance = resolveExistingInstance(rawInstanceId);

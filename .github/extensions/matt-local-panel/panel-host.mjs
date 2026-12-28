@@ -52,6 +52,8 @@ export const REQUIRED_TRANSPORT_METHODS = Object.freeze([
   'listGitCommits',
   'getGitCommitDetail',
   'getGitCommitFileDiff',
+  'getGitCommitLinks',
+  'getGitTicketLinks',
   'listRecentWorkspaces',
   'removeRecentWorkspace',
   'saveProjectOrder',
