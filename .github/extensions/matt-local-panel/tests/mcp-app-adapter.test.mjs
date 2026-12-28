@@ -13,6 +13,7 @@ import {
   createMcpAppHostAdapter,
 } from '../mcp-app-host-adapter.mjs';
 import {
+  REQUIRED_TRANSPORT_METHODS,
   createHostSession,
   createPreferenceCoordinator,
 } from '../panel-host.mjs';
@@ -1580,4 +1581,38 @@ test('MCP App adapter opens whitelisted uncommitted Git files via panel_resolve_
   assert.match(fallback.message, /无法打开原文件/);
   assert.match(fallback.message, /复制路径/);
   assert.equal(codexClient.requestLog.length, 1, '宿主不支持时不得发出文件打开请求');
+});
+
+test('MCP App host adapter forwards symmetric link queries with instanceId and optional worktreeId', async () => {
+  assert.ok(REQUIRED_TRANSPORT_METHODS.includes('getGitCommitLinks'));
+  assert.ok(REQUIRED_TRANSPORT_METHODS.includes('getGitTicketLinks'));
+  const calls = [];
+  const adapter = createMcpAppHostAdapter({
+    instanceId: 'links-view',
+    navigator: {},
+    app: {
+      getHostContext: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+      callServerTool: async ({ name, arguments: args }) => {
+        calls.push({ name, args });
+        return {
+          structuredContent: { name },
+          content: [{ type: 'text', text: JSON.stringify({ name }) }],
+          isError: false,
+        };
+      },
+    },
+  });
+
+  assert.deepEqual(await adapter.transport.getGitCommitLinks({ hash: 'abc1234' }), { name: 'panel_git_commit_links' });
+  await adapter.transport.getGitCommitLinks({ hash: 'abc1234', worktreeId: 'wt_0123456789abcdef' });
+  await adapter.transport.getGitTicketLinks({ id: 'ticket:.scratch/a/issues/01-a.md' });
+  await adapter.transport.getGitTicketLinks({ id: 'ticket:.scratch/a/issues/01-a.md', worktreeId: 'wt_0123456789abcdef' });
+  assert.deepEqual(calls, [
+    { name: 'panel_git_commit_links', args: { instanceId: 'links-view', hash: 'abc1234' } },
+    { name: 'panel_git_commit_links', args: { instanceId: 'links-view', worktreeId: 'wt_0123456789abcdef', hash: 'abc1234' } },
+    { name: 'panel_git_ticket_links', args: { instanceId: 'links-view', id: 'ticket:.scratch/a/issues/01-a.md' } },
+    { name: 'panel_git_ticket_links', args: { instanceId: 'links-view', worktreeId: 'wt_0123456789abcdef', id: 'ticket:.scratch/a/issues/01-a.md' } },
+  ]);
 });
