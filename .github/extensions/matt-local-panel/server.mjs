@@ -122,6 +122,7 @@ const STATIC_ASSETS = [
   ['/back-to-parent.mjs', 'back-to-parent.mjs', 'text/javascript; charset=utf-8'],
   ['/docs-view-state.mjs', 'docs-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/git-view-state.mjs', 'git-view-state.mjs', 'text/javascript; charset=utf-8'],
+  ['/git-link-view-state.mjs', 'git-link-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/directory-control.mjs', 'directory-control.mjs', 'text/javascript; charset=utf-8'],
   ['/project-tabs.mjs', 'project-tabs.mjs', 'text/javascript; charset=utf-8'],
   ['/notice-state.mjs', 'notice-state.mjs', 'text/javascript; charset=utf-8'],
