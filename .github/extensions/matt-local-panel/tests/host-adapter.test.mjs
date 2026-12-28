@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import {
+  CLIPBOARD_CHANNELS,
   DEFAULT_UI_PREFERENCES,
   REQUIRED_TRANSPORT_METHODS,
   createHostSession,
@@ -176,13 +177,23 @@ test('createHostSession validates contract and routes all five capability groups
     assert.equal(result.method, method);
   }
 
-  await host.writeClipboard('/implement');
+  const clipboardResult = await host.writeClipboard('/implement');
+  assert.deepEqual(clipboardResult, CLIPBOARD_CHANNELS.unknown,
+    '适配器未报告通道时不得伪称浏览器或系统剪贴板成功');
   assert.deepEqual(mock.calls.at(-1), {
     group: 'clipboard',
     method: 'writeText',
     args: ['/implement'],
   });
   await assert.rejects(() => host.writeClipboard(123), TypeError);
+
+  const reportedClipboardHost = createHostSession(createMockAdapter({
+    clipboard: { writeText: async () => ({ channel: 'browser', label: '自定义浏览器剪贴板' }) },
+  }).adapter);
+  assert.deepEqual(await reportedClipboardHost.writeClipboard('text'), {
+    channel: 'browser',
+    label: '自定义浏览器剪贴板',
+  });
 
   const opened = await host.openMarkdownFile({ id: 'obj-1', title: 'Demo' });
   assert.equal(opened.message, 'opened obj-1');
@@ -616,7 +627,8 @@ test('default HTTP host adapter preserves all HTTP endpoints, payloads, instance
   }
 
   // Clipboard success & unavailable error
-  await host.writeClipboard('/implement');
+  const httpClipboardResult = await host.writeClipboard('/implement');
+  assert.deepEqual(httpClipboardResult, CLIPBOARD_CHANNELS.browser);
   assert.deepEqual(clipboardWrites, ['/implement']);
 
   const noClipboardHost = createHostSession(createHttpHostAdapter({

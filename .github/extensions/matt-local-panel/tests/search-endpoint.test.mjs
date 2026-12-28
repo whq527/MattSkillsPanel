@@ -273,7 +273,7 @@ test('every browser module the panel serves is importable and exports what clien
     'refresh-change.mjs', 'card-filter.mjs', 'type-visual.mjs', 'group-order.mjs', 'card-search.mjs',
     'card-search-state.mjs', 'card-search-debounce.mjs', 'card-search-keyboard.mjs',
     'markdown.mjs', 'markdown-highlight.mjs', 'scrollbar-metrics.mjs', 'tick-rail-state.mjs',
-    'tab-instance.mjs', 'back-to-parent.mjs', 'docs-view-state.mjs', 'git-view-state.mjs', 'git-link-view-state.mjs', 'directory-control.mjs', 'project-tabs.mjs', 'notice-state.mjs', 'filter-menu-position.mjs',
+    'tab-instance.mjs', 'back-to-parent.mjs', 'docs-view-state.mjs', 'git-view-state.mjs', 'git-link-view-state.mjs', 'git-prompt-model.mjs', 'directory-control.mjs', 'project-tabs.mjs', 'notice-state.mjs', 'filter-menu-position.mjs',
     'list-scroll-anchor.mjs',
   ];
   const sources = new Map();

@@ -29,6 +29,7 @@ const MODULES = [
   'docs-view-state.mjs',
   'git-view-state.mjs',
   'git-link-view-state.mjs',
+  'git-prompt-model.mjs',
   'directory-control.mjs',
   'project-tabs.mjs',
   'notice-state.mjs',

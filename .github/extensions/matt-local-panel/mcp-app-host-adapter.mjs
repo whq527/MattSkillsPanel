@@ -1,4 +1,4 @@
-import { DEFAULT_UI_PREFERENCES, MANUAL_CLIPBOARD_COPY_REQUIRED } from './panel-host.mjs';
+import { CLIPBOARD_CHANNELS, DEFAULT_UI_PREFERENCES, MANUAL_CLIPBOARD_COPY_REQUIRED } from './panel-host.mjs';
 import {
   createTabInstanceId,
   isInstanceExpiredResponse,
@@ -451,7 +451,7 @@ export function createMcpAppHostAdapter(options = {}) {
     if (codexPluginMode) {
       try {
         await callTool('panel_write_clipboard', { text }, { allowRecovery: false });
-        return;
+        return CLIPBOARD_CHANNELS.codex;
       } catch (error) {
         const failure = new Error(`复制失败，请在对话框内手动复制：${errorMessage(error)}`, { cause: error });
         failure.code = MANUAL_CLIPBOARD_COPY_REQUIRED;
@@ -463,7 +463,7 @@ export function createMcpAppHostAdapter(options = {}) {
     if (clipboard && typeof clipboard.writeText === 'function') {
       try {
         await clipboard.writeText(text);
-        return;
+        return CLIPBOARD_CHANNELS.browser;
       } catch (error) {
         browserError = error;
       }
@@ -473,6 +473,7 @@ export function createMcpAppHostAdapter(options = {}) {
 
     try {
       await callTool('panel_write_clipboard', { text }, { allowRecovery: false });
+      return CLIPBOARD_CHANNELS.system;
     } catch (fallbackError) {
       throw new Error(
         `浏览器剪贴板写入失败（${errorMessage(browserError)}），本地系统剪贴板兜底也失败（${errorMessage(fallbackError)}）`,

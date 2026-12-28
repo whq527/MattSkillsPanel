@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadPromptConfiguration } from '../prompt-templates.mjs';
+import {
+  GIT_PROMPT_ENTRIES_TRUNCATED_NOTICE,
+  GIT_PROMPT_REASONS,
+  buildGitPromptFeedback,
+  getGitPromptModel,
+} from '../git-prompt-model.mjs';
+import {
+  applyGitSnapshot,
+  beginGitSnapshotRequest,
+  createGitTargetContext,
+  selectGitFile,
+  stageGitPromptResult,
+  markGitPromptResultCopied,
+} from '../git-view-state.mjs';
+
+const extensionDirectory = fileURLToPath(new URL('..', import.meta.url));
+const defaultConfiguration = (await loadPromptConfiguration(extensionDirectory)).config;
+
+function entry(group, path, extra = {}) {
+  return {
+    group,
+    code: group === 'untracked' ? '?' : (group === 'conflict' ? 'U' : (group === 'staged' ? 'A' : 'M')),
+    path,
+    oldPath: null,
+    hasBothSides: false,
+    isSubmodule: false,
+    ...extra,
+  };
+}
+
+function statusPayload(overrides = {}) {
+  const groups = {
+    conflict: [],
+    staged: [],
+    unstaged: [],
+    untracked: [],
+    ...(overrides.groups || {}),
+  };
+  const total = groups.conflict.length + groups.staged.length + groups.unstaged.length + groups.untracked.length;
+  const counts = {
+    conflict: groups.conflict.length,
+    staged: groups.staged.length,
+    unstaged: groups.unstaged.length,
+    untracked: groups.untracked.length,
+    total,
+    shown: total,
+    ...(overrides.counts || {}),
+  };
+  return {
+    root: 'E:/repo',
+    repoState: 'ready',
+    message: null,
+    errorCode: null,
+    scopePrefix: '',
+    toplevel: 'E:/repo',
+    worktrees: [{ id: 'wt_current', path: 'E:/repo', isCurrent: true, available: true }],
+    currentWorktreeId: 'wt_current',
+    observedWorktreeId: 'wt_current',
+    worktreeFallback: null,
+    groups,
+    counts,
+    entriesTruncated: false,
+    isClean: total === 0,
+    head: '1111111111111111111111111111111111111111',
+    shortHead: '1111111',
+    branch: 'main',
+    detached: false,
+    ...overrides,
+  };
+}
+
+function loadContext({ status = statusPayload(), commits = [], isNarrow = false } = {}) {
+  const state = createGitTargetContext({ projectRoot: 'E:/repo' });
+  const generation = beginGitSnapshotRequest(state);
+  applyGitSnapshot(state, generation, { status, commits });
+  return { state, isNarrow };
+}
+
+function modelOf({ state }, options = {}) {
+  return getGitPromptModel({
+    context: state,
+    configuration: defaultConfiguration,
+    isNarrow: false,
+    subtab: 'uncommitted',
+    commitDetail: null,
+    ...options,
+  });
+}
+
+function reasonsOf(model) {
+  return Object.fromEntries(model.toolbar.map((item) => [item.id, item.available ? '' : item.disabledReason]));
+}
+
+test('未提交动作在干净、仅未暂存、仅已暂存、仅未跟踪、冲突与宽窄栏下保持模型驱动的可用性与范围', () => {
+  const clean = modelOf(loadContext({ status: statusPayload({ isClean: true }) }));
+  assert.deepEqual(reasonsOf(clean), {
+    reviewAll: GIT_PROMPT_REASONS.noChanges,
+    summaryAll: GIT_PROMPT_REASONS.noChanges,
+    commit: GIT_PROMPT_REASONS.noChanges,
+    commitStaged: GIT_PROMPT_REASONS.noChanges,
+  });
+  assert.ok(clean.toolbar.every((item) => item.text === undefined));
+
+  const unstagedOnly = modelOf(loadContext({
+    status: statusPayload({ groups: { unstaged: [entry('unstaged', 'src/a.js')] } }),
+  }));
+  assert.deepEqual(reasonsOf(unstagedOnly), {
+    reviewAll: '', summaryAll: '', commit: '', commitStaged: GIT_PROMPT_REASONS.noStaged,
+  });
+
+  const stagedOnly = modelOf(loadContext({
+    status: statusPayload({ groups: { staged: [entry('staged', 'src/a.js')] } }),
+  }));
+  assert.deepEqual(reasonsOf(stagedOnly), { reviewAll: '', summaryAll: '', commit: '', commitStaged: '' });
+  assert.equal(stagedOnly.byId.commit.scopeText, '全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）');
+  assert.equal(stagedOnly.byId.commitStaged.scopeText, '仅限本目录内已暂存的部分（不含未暂存、未跟踪和未解决冲突）');
+  assert.equal(stagedOnly.byId.commitStaged.scope.groups[0], 'staged');
+
+  const untrackedOnly = modelOf(loadContext({
+    status: statusPayload({ groups: { untracked: [entry('untracked', 'notes.txt')] } }),
+  }));
+  assert.deepEqual(reasonsOf(untrackedOnly), {
+    reviewAll: '', summaryAll: '', commit: '', commitStaged: GIT_PROMPT_REASONS.noStaged,
+  });
+
+  const conflicted = modelOf(loadContext({
+    status: statusPayload({
+      groups: {
+        conflict: [entry('conflict', 'src/c.js')],
+        staged: [entry('staged', 'src/a.js')],
+        unstaged: [entry('unstaged', 'src/b.js')],
+      },
+    }),
+  }));
+  assert.deepEqual(reasonsOf(conflicted), {
+    reviewAll: '', summaryAll: '', commit: GIT_PROMPT_REASONS.conflict, commitStaged: GIT_PROMPT_REASONS.conflict,
+  });
+  assert.match(conflicted.byId.reviewAll.scopeText, /合并冲突/);
+  assert.match(conflicted.byId.summaryAll.text, /存在合并冲突，请重点关注冲突内容/);
+  assert.equal(conflicted.byId.commit.available, false);
+  assert.equal(conflicted.byId.commit.disabledReason, GIT_PROMPT_REASONS.conflict);
+  assert.equal(conflicted.byId.commit.text, undefined);
+
+  const narrow = loadContext({
+    status: statusPayload({ groups: { staged: [entry('staged', 'src/a.js')] } }),
+  });
+  const narrowModel = modelOf(narrow, { isNarrow: true });
+  const wideModel = modelOf(narrow, { isNarrow: false });
+  assert.deepEqual(
+    narrowModel.toolbar.map((item) => [item.id, item.label, item.available, item.scopeText]),
+    wideModel.toolbar.map((item) => [item.id, item.label, item.available, item.scopeText]),
+  );
+  assert.equal(narrowModel.fileRow[0].available, false);
+  assert.equal(narrowModel.fileRow[0].disabledReason, GIT_PROMPT_REASONS.noFileSelected);
+});
+
+test('双分组同文件只取选中行分组，冲突文件附提醒，尚无首次提交保留未提交范围', () => {
+  const dualStatus = statusPayload({
+    groups: {
+      staged: [entry('staged', 'src/dual.js', { hasBothSides: true })],
+      unstaged: [entry('unstaged', 'src/dual.js', { hasBothSides: true })],
+    },
+  });
+  const dual = loadContext({ status: dualStatus });
+  assert.equal(selectGitFile(dual.state, { group: 'staged', path: 'src/dual.js' }).accepted, true);
+  const stagedFile = modelOf(dual).byId.reviewFile;
+  assert.equal(stagedFile.available, true);
+  assert.equal(stagedFile.scopeText, '仅限下列文件的已暂存部分');
+  assert.equal(stagedFile.scope.groups[0], 'staged');
+  assert.equal(selectGitFile(dual.state, { group: 'unstaged', path: 'src/dual.js' }).accepted, true);
+  const unstagedFile = modelOf(dual).byId.reviewFile;
+  assert.equal(unstagedFile.scopeText, '仅限下列文件的未暂存部分');
+  assert.equal(unstagedFile.scope.groups[0], 'unstaged');
+  assert.match(unstagedFile.text, /相对路径：src\/dual\.js/);
+
+  const conflict = loadContext({
+    status: statusPayload({
+      groups: { conflict: [entry('conflict', 'src/c.js', { oldPath: 'src/old.js' })] },
+    }),
+  });
+  assert.equal(selectGitFile(conflict.state, { group: 'conflict', path: 'src/c.js' }).accepted, true);
+  const conflictFile = modelOf(conflict).byId.reviewFile;
+  assert.equal(conflictFile.available, true);
+  assert.equal(conflictFile.scopeText, '仅限下列文件的合并冲突部分');
+  assert.match(conflictFile.text, /存在合并冲突，请重点关注冲突内容/);
+
+  const unborn = loadContext({
+    status: statusPayload({
+      repoState: 'unborn',
+      head: null,
+      shortHead: null,
+      groups: { untracked: [entry('untracked', 'notes.txt')] },
+    }),
+  });
+  assert.deepEqual(reasonsOf(modelOf(unborn)), {
+    reviewAll: '', summaryAll: '', commit: '', commitStaged: GIT_PROMPT_REASONS.noStaged,
+  });
+  const feedback = buildGitPromptFeedback({
+    action: modelOf(unborn).byId.reviewAll,
+    status: 'success',
+    channel: { channel: 'browser', label: '浏览器剪贴板（navigator.clipboard.writeText）' },
+  });
+  assert.match(feedback.note, /审查全部/);
+  assert.match(feedback.note, /全部未提交改动/);
+  assert.match(feedback.note, /浏览器剪贴板/);
+});
+
+test('子目录缺失、Git 不可用、读取错误与截断只呈现模型状态，不补范围也不伪称可复制', () => {
+  const subdirStatus = statusPayload({
+    repoState: 'subdir-missing',
+    scopePrefix: 'packages/panel/',
+    message: '观测工作树中不存在子目录 packages/panel/',
+    groups: { staged: [entry('staged', 'src/a.js')] },
+  });
+  const subdir = loadContext({ status: subdirStatus });
+  const subdirModel = modelOf(subdir);
+  assert.ok(subdirModel.toolbar.every((item) => item.available === false && item.disabledReason));
+  assert.ok(subdirModel.toolbar.every((item) => item.text === undefined));
+  assert.ok(subdirModel.target.display.lines.length >= 2, '子目录缺失时仍显示当前项目与观测目标说明');
+  assert.ok(subdirModel.target.display.lines.some((line) => /执行目录不可用/.test(line)));
+
+  for (const [repoState, message, errorCode] of [
+    ['git-unavailable', '未找到 git', null],
+    ['git-error', '仓库读取失败', 'FATAL'],
+  ]) {
+    const status = statusPayload({
+      repoState,
+      message,
+      errorCode,
+      groups: { staged: [entry('staged', 'src/a.js')] },
+    });
+    const model = modelOf(loadContext({ status }));
+    assert.ok(model.toolbar.every((item) => item.available === false && item.disabledReason));
+    assert.ok(model.fileRow.every((item) => item.available === false));
+    const failure = buildGitPromptFeedback({
+      action: model.toolbar[0],
+      status: 'failed',
+      error: new Error(model.toolbar[0].disabledReason),
+      pendingId: 'failed-1',
+    });
+    assert.equal(failure.ok, false);
+    assert.equal(failure.canViewText, false);
+    assert.doesNotMatch(failure.note, /已复制/);
+  }
+
+  const truncated = modelOf(loadContext({
+    status: statusPayload({
+      groups: { unstaged: [entry('unstaged', 'src/a.js')] },
+      entriesTruncated: true,
+      counts: { total: 200, shown: 1 },
+    }),
+  }));
+  assert.deepEqual(truncated.notices, [GIT_PROMPT_ENTRIES_TRUNCATED_NOTICE]);
+  assert.equal(truncated.byId.reviewAll.available, true);
+  assert.equal(truncated.byId.reviewAll.text.includes('相对路径：src/a.js'), false,
+    '截断提示不缩小范围也不补查嵌入文件清单');
+  assert.equal(truncated.byId.reviewAll.scopeText, '全部未提交改动（含已暂存、未暂存、未跟踪和合并冲突）');
+});
+
+test('刷新消失的选择清空文件动作与待用结果，已复制成功的文本不再被追踪', () => {
+  const before = loadContext({
+    status: statusPayload({
+      groups: { staged: [entry('staged', 'src/a.js')] },
+    }),
+  });
+  assert.equal(selectGitFile(before.state, { group: 'staged', path: 'src/a.js' }).accepted, true);
+  stageGitPromptResult(before.state, {
+    id: 'failed-file',
+    kind: 'file',
+    group: 'staged',
+    path: 'src/a.js',
+    text: 'old failed prompt',
+  });
+  stageGitPromptResult(before.state, { id: 'copied-file', kind: 'file', group: 'staged', path: 'src/a.js', text: 'copied' });
+  assert.equal(markGitPromptResultCopied(before.state, 'copied-file').found, true);
+  const failedFeedback = buildGitPromptFeedback({
+    action: modelOf(before).byId.reviewFile,
+    status: 'failed',
+    error: new Error('写剪贴板被拒绝'),
+    pendingId: 'failed-file',
+  });
+
+  const generation = beginGitSnapshotRequest(before.state);
+  const applied = applyGitSnapshot(before.state, generation, {
+    status: statusPayload({ groups: {} }),
+    commits: [],
+  });
+  assert.equal(applied.applied, true);
+  assert.equal(before.state.selection.file, null);
+  assert.deepEqual(applied.clearedPromptIds, ['failed-file']);
+  assert.equal(applied.clearedSelection.file.path, 'src/a.js');
+  assert.ok(applied.notice?.message);
+  assert.equal(failedFeedback.pendingId, 'failed-file');
+  assert.equal(modelOf(before).fileRow[0].disabledReason, GIT_PROMPT_REASONS.noFileSelected);
+  assert.equal(modelOf(before).byId.reviewFile.available, false);
+  assert.equal(before.state.pendingPrompts.length, 0, '已复制成功项不再保留待用作废记录');
+});

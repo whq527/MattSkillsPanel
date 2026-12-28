@@ -1,4 +1,4 @@
-import { DEFAULT_UI_PREFERENCES } from './panel-host.mjs';
+import { CLIPBOARD_CHANNELS, DEFAULT_UI_PREFERENCES } from './panel-host.mjs';
 import {
   INSTANCE_HEADER_NAME,
   buildRootUrl,
@@ -134,6 +134,7 @@ export function createHttpHostAdapter(options = {}) {
       throw new Error('此 Canvas 宿主未提供剪贴板写入能力');
     }
     await clipboard.writeText(text);
+    return CLIPBOARD_CHANNELS.browser;
   }
 
   async function loadPreferences() {
