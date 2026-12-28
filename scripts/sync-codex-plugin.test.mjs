@@ -88,6 +88,14 @@ test('sync merges plugin and marketplace entry idempotently, preserving unrelate
     const options = { homeDir: home, userProfileDir: profile, configFile, outDir, pluginSourceDir: path.resolve('codex-plugin'), extensionSourceDir: path.resolve('.github/extensions/matt-local-panel'), build };
     const result = await syncCodexPlugin(options);
     assert.equal(result.targetDir, path.join(profile, '.codex', 'plugins', 'matt-panel'));
+    await fs.access(path.join(result.targetDir, 'dist', 'git-prompt-model.mjs'));
+    await fs.access(path.join(result.targetDir, 'dist', 'commit-ticket-links.mjs'));
+    await assert.rejects(() => fs.access(path.join(result.targetDir, 'dist', 'git-link-view-state.mjs')), { code: 'ENOENT' });
+    assert.equal(
+      await fs.readFile(path.join(result.targetDir, 'app.html'), 'utf8'),
+      await fs.readFile(path.join(outDir, 'app.html'), 'utf8'),
+      'synced Codex app.html should match the single-source build',
+    );
     const marketplacePath = path.join(profile, '.agents', 'plugins', 'marketplace.json');
     const first = JSON.parse(await fs.readFile(marketplacePath, 'utf8'));
     assert.deepEqual(first.plugins.map(({ name }) => name), ['other', 'matt-panel']);

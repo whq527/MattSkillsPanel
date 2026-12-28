@@ -6,6 +6,7 @@ import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
 import { buildCodexPlugin, verifyCodexPluginDirectory } from '../../../../scripts/build-codex-plugin.mjs';
+import { buildSingleFileHtml, EXTENSION_SOURCE_DIR } from '../../../../scripts/build-mcp-app.mjs';
 
 test('Codex package builds portably and its actual stdio server round-trips ticket tools', async (t) => {
   const base = await mkdtemp(path.join(os.tmpdir(), 'matt codex ticket07 '));
@@ -14,10 +15,33 @@ test('Codex package builds portably and its actual stdio server round-trips tick
   await buildCodexPlugin({ outputDir: plugin });
   await verifyCodexPluginDirectory(plugin);
   await access(path.join(plugin, 'dist', 'git-readonly.mjs'));
+  for (const name of ['git-prompt-model.mjs', 'commit-ticket-links.mjs', 'prompt-templates.mjs']) {
+    await access(path.join(plugin, 'dist', name));
+  }
   await assert.rejects(
     () => access(path.join(plugin, 'dist', 'git-view-state.mjs')),
     { code: 'ENOENT' },
     'Codex 插件 dist/ 不得泄露纯前端模块 git-view-state.mjs',
+  );
+  await assert.rejects(
+    () => access(path.join(plugin, 'dist', 'git-link-view-state.mjs')),
+    { code: 'ENOENT' },
+    'Codex 插件 dist/ 不得泄露纯前端模块 git-link-view-state.mjs',
+  );
+  assert.equal(
+    await readFile(path.join(plugin, 'dist', 'prompt-templates.defaults.json'), 'utf8'),
+    await readFile(path.join(EXTENSION_SOURCE_DIR, 'prompt-templates.defaults.json'), 'utf8'),
+    'Codex 插件应逐字节打包当前默认提示词模板（含版本）',
+  );
+  const packagedDefaults = JSON.parse(await readFile(path.join(plugin, 'dist', 'prompt-templates.defaults.json'), 'utf8'));
+  for (const templateId of ['git.review', 'git.summary', 'git.commit', 'git.reviewCommit']) {
+    assert.ok(Object.hasOwn(packagedDefaults.templates, templateId), `默认模板应包含 ${templateId}`);
+  }
+  const { html: sourceAppHtml } = await buildSingleFileHtml({ outFile: null });
+  assert.equal(
+    await readFile(path.join(plugin, 'app.html'), 'utf8'),
+    sourceAppHtml,
+    'Codex app.html 应与单源码构建产物逐字一致',
   );
   const config = JSON.parse(await readFile(path.join(plugin, 'mcp.json'), 'utf8'));
   assert.deepEqual(config.mcpServers.matt.args, ['${PLUGIN_ROOT}/dist/mcp-server.mjs', '--codex-plugin', '--data-dir', '${PLUGIN_DATA}', '--app-html', '${PLUGIN_ROOT}/app.html']);
@@ -68,6 +92,9 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     assert.match(appHtmlText, /max-width:\s*800px/, 'Codex app.html preserves narrow-mode breakpoint');
     assert.match(appHtmlText, /gx-rowacts/, 'Codex app.html bundles narrow-mode selected-row actions');
     assert.match(appHtmlText, /窄栏仅展示未提交文件清单/, 'Codex app.html bundles git-view-state.mjs narrow hint');
+    for (const marker of ['提交已暂存', '审查此文件', '总结此文件', '复制审查提示词', '核对全文', '提交关联票据', '票据关联提交', '关联票据浏览', '关联提交浏览']) {
+      assert.ok(appHtmlText.includes(marker), `Codex app.html must bundle Git prompt/link feature text: ${marker}`);
+    }
     assert.doesNotMatch(appHtmlText, /panel_git_open_file/, 'Codex app.html must not reference panel_git_open_file');
     const appTools = listed.result.tools.filter((tool) => tool._meta?.ui?.visibility?.includes('app'));
     for (const name of [

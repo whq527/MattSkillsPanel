@@ -247,6 +247,9 @@ export async function verifyBuiltPluginDirectory(pluginDir) {
     'app.html',
     path.join('server', 'mcp-server.mjs'),
     path.join('server', 'git-readonly.mjs'),
+    path.join('server', 'git-prompt-model.mjs'),
+    path.join('server', 'commit-ticket-links.mjs'),
+    path.join('server', 'prompt-templates.mjs'),
     path.join('server', 'prompt-templates.defaults.json'),
     path.join('server', 'skills', 'index.json'),
   ]) {
