@@ -188,7 +188,7 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(click, /selectGitTicketLinkCommit\(gitTicketLinkState, hash, \{ force: Boolean\(current\.activeCommitHash === hash && \(current\.detail\.status === 'error' \|\| current\.detail\.status === 'idle'\)\) \}\)/);
   assert.match(click, /if \(selected\.changed\) \{[\s\S]{0,260}updateGitTicketLinkSelectionDom\(\);[\s\S]{0,260}renderGitTicketLinkDetailPane\(detailPane\);[\s\S]{0,260}void runGitTicketLinkCommitDetail\(hash, selected\.detailGeneration\);/);
   assert.match(click, /\[data-git-ticket-link-file\]/);
-  assert.match(click, /selectGitTicketLinkFile\(gitTicketLinkState, path\)/);
+  assert.match(click, /selectGitTicketLinkFile\(gitTicketLinkState, path, \{ force: Boolean\(current\.selectedFile === path && \(current\.diff\.status === 'error' \|\| current\.diff\.status === 'idle'\)\) \}\)/);
   assert.match(click, /void runGitTicketLinkFileDiff\(hash, path, selectedFile\.diffGeneration\)/);
   assert.match(click, /toggleGitTicketLinkWrap\(gitTicketLinkState\)/);
   assert.match(click, /toggleGitTicketLinkMeta\(gitTicketLinkState\)/);
@@ -208,6 +208,9 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
 
   // 具名返回 + Esc：返回前先恢复快照（含滚动/焦点），来源列表设置不改；不恢复关联页内部位置。
   const leave = functionBlock(clientSource, 'function leaveGitTicketLinkPage(', 'function syncGitTicketLinkViewport(');
+  assert.match(leave, /abortGitTicketLinkDetail\(\);/);
+  assert.match(leave, /abortGitTicketLinkDiff\(\);/);
+  assert.doesNotMatch(leave, /abortGitTicketLinkRequests\(\)/);
   assert.match(leave, /const left = leaveGitTicketLinkView\(gitTicketLinkState\);/);
   assert.match(leave, /hideGitTicketLinkViewDom\(\);/);
   assert.match(leave, /const restoreNamed = Boolean\(left\.named && left\.restored && left\.snapshot\);/);

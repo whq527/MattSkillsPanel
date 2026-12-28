@@ -74,7 +74,8 @@ test('Git oldPath label is isolated LTR so leading dots and slashes keep their p
 test('all Git directory and old-path render sites go through the isolated LTR label helpers', () => {
   assert.doesNotMatch(clientSource, /makeElement\(\s*'bdi'\s*,\s*'gx-dir'\s*,/);
   assert.doesNotMatch(clientSource, /makeElement\(\s*'span'\s*,\s*'gx-orig'\s*,/);
-  assert.equal((clientSource.match(/(?<!function )makeGitDirLabel\(dir\)/g) || []).length, 4);
+  // 原有 Git 视图 4 处 + 票据→关联提交浏览页的变更文件清单与 Diff 路径头部 2 处。
+  assert.equal((clientSource.match(/(?<!function )makeGitDirLabel\(dir\)/g) || []).length, 6);
   assert.match(clientSource, /makeGitOldPathLabel\(entry\.oldPath\)/);
   assert.match(clientSource, /makeGitOldPathLabel\(file\.oldPath\)/);
 });

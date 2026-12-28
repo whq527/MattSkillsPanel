@@ -6140,7 +6140,7 @@ function buildGitTicketLinkSourceListSnapshot() {
     .map((commit) => (typeof commit?.hash === 'string' ? commit.hash.toLowerCase() : ''))
     .filter(Boolean);
   const settings = [];
-  const query = String(gitState.historyAppliedQuery || gitState.historyQuery || '').trim();
+  const query = String(gitState.historyAppliedQuery || '').trim();
   if (query) settings.push(`Git 历史搜索「${query}」`);
   if (gitState.historyHasMore) settings.push(`当前仅加载最近 ${commits.length} 条提交`);
   if (!settings.length) settings.push(`Git 历史列表当前已加载的 ${commits.length} 条提交`);
@@ -6318,7 +6318,9 @@ async function runGitTicketLinkFileDiff(hash, path, generation) {
 }
 
 function leaveGitTicketLinkPage() {
-  abortGitTicketLinkRequests();
+  // 只中止关联页内的详情/Diff；若手动刷新触发的同来源查找仍在途，返回后仍可落到来源启动条，避免停在 loading。
+  abortGitTicketLinkDetail();
+  abortGitTicketLinkDiff();
   const left = leaveGitTicketLinkView(gitTicketLinkState);
   if (!left.left) return;
   hideGitTicketLinkViewDom();
@@ -6448,7 +6450,7 @@ if (ticketLinkView) {
       const current = getGitTicketLinkView(gitTicketLinkState);
       const hash = current.activeCommitHash;
       if (!path || !hash) return;
-      const selectedFile = selectGitTicketLinkFile(gitTicketLinkState, path);
+      const selectedFile = selectGitTicketLinkFile(gitTicketLinkState, path, { force: Boolean(current.selectedFile === path && (current.diff.status === 'error' || current.diff.status === 'idle')) });
       if (!selectedFile.accepted) return;
       if (selectedFile.changed) {
         abortGitTicketLinkDiff();
@@ -7553,6 +7555,12 @@ function setPrimaryView(view) {
     setListScrollTop(tasksViewScroll.list);
     preview.scrollTop = tasksViewScroll.preview;
     if (isNarrowCanvas()) window.scrollTo(0, tasksViewScroll.window);
+    if (!isNarrowCanvas() && selectedPreviewRecord?.kind === 'ticket' && selectedPreviewMarkdown !== null
+      && !preview.querySelector('[data-git-ticket-link-slot]')) {
+      // 窄栏下渲染的票据预览不带入口槽位；回到宽栏并在任务视图重新显示时补齐槽位并按需查询。
+      renderPreview(selectedPreviewRecord, selectedPreviewMarkdown, { highlight: true });
+      void loadGitTicketLinks(selectedPreviewRecord);
+    }
   } else if (view === 'docs') {
     updateDocsResponsive();
     void loadDocs();
