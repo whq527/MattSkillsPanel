@@ -170,11 +170,19 @@ test('双分组同文件只取选中行分组，冲突文件附提醒，尚无�
   assert.equal(selectGitFile(dual.state, { group: 'staged', path: 'src/dual.js' }).accepted, true);
   const stagedFile = modelOf(dual).byId.reviewFile;
   assert.equal(stagedFile.available, true);
-  assert.equal(stagedFile.scopeText, '仅限下列文件的已暂存部分');
+  assert.equal(stagedFile.scopeText, '仅限文件 src/dual.js 的已暂存部分');
   assert.equal(stagedFile.scope.groups[0], 'staged');
+  assert.match(stagedFile.text, /范围：仅限文件 src\/dual\.js 的已暂存部分/);
+  assert.match(stagedFile.text, /相对路径：src\/dual\.js/);
+  const stagedFeedback = buildGitPromptFeedback({
+    action: stagedFile,
+    status: 'success',
+    channel: { channel: 'browser', label: '浏览器剪贴板（navigator.clipboard.writeText）' },
+  });
+  assert.match(stagedFeedback.note, /仅限文件 src\/dual\.js 的已暂存部分/);
   assert.equal(selectGitFile(dual.state, { group: 'unstaged', path: 'src/dual.js' }).accepted, true);
   const unstagedFile = modelOf(dual).byId.reviewFile;
-  assert.equal(unstagedFile.scopeText, '仅限下列文件的未暂存部分');
+  assert.equal(unstagedFile.scopeText, '仅限文件 src/dual.js 的未暂存部分');
   assert.equal(unstagedFile.scope.groups[0], 'unstaged');
   assert.match(unstagedFile.text, /相对路径：src\/dual\.js/);
 
@@ -186,7 +194,9 @@ test('双分组同文件只取选中行分组，冲突文件附提醒，尚无�
   assert.equal(selectGitFile(conflict.state, { group: 'conflict', path: 'src/c.js' }).accepted, true);
   const conflictFile = modelOf(conflict).byId.reviewFile;
   assert.equal(conflictFile.available, true);
-  assert.equal(conflictFile.scopeText, '仅限下列文件的合并冲突部分');
+  assert.equal(conflictFile.scopeText, '仅限文件 src/c.js 的合并冲突部分');
+  assert.match(conflictFile.text, /范围：仅限文件 src\/c\.js 的合并冲突部分/);
+  assert.match(conflictFile.text, /原路径：src\/old\.js/);
   assert.match(conflictFile.text, /存在合并冲突，请重点关注冲突内容/);
 
   const unborn = loadContext({

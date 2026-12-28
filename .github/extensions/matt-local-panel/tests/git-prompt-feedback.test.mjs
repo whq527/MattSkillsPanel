@@ -79,14 +79,14 @@ test('成功结果条写明动作、范围、真实通道，并保留逐字原�
   assert.equal(feedback.ok, true);
   assert.equal(feedback.actionId, 'reviewFile');
   assert.equal(feedback.label, '审查此文件');
-  assert.equal(feedback.scopeText, '仅限下列文件的已暂存部分');
+  assert.equal(feedback.scopeText, '仅限文件 src/a.js 的已暂存部分');
   assert.equal(feedback.text, action.text);
   assert.equal(feedback.channel.channel, 'browser');
   assert.equal(feedback.channelLabel, '浏览器剪贴板（navigator.clipboard.writeText）');
   assert.equal(feedback.fullTextLabel, '核对全文');
   assert.equal(feedback.canViewText, true);
   assert.match(feedback.note, /审查此文件/);
-  assert.match(feedback.note, /仅限下列文件的已暂存部分/);
+  assert.match(feedback.note, /仅限文件 src\/a\.js 的已暂存部分/);
   assert.match(feedback.note, /浏览器剪贴板/);
   assert.doesNotMatch(feedback.note, /失败/);
 });

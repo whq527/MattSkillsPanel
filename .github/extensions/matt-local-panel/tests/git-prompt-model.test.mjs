@@ -290,7 +290,7 @@ test('文件级审查只取所选行所属分组，重命名的冲突文件附�
     '请审查下面的改动，按严重程度列出有依据的问题、影响及文件位置。没有发现问题时说明剩余风险。',
     '',
     '执行目录：E:/repo',
-    '范围：仅限下列文件的合并冲突部分',
+    '范围：仅限文件 src/conflict.js 的合并冲突部分',
     '相对路径：src/conflict.js',
     '原路径：src/legacy/conflict.js',
     '存在合并冲突，请重点关注冲突内容。',
@@ -329,7 +329,7 @@ test('同一文件的已暂存与未暂存行分别生成各自分组范围，�
     '请按目的总结下面的改动，列出用户可见的变化、涉及的模块和待确认事项。',
     '',
     '执行目录：E:/repo',
-    '范围：仅限下列文件的已暂存部分',
+    '范围：仅限文件 src/a.js 的已暂存部分',
     '相对路径：src/a.js',
     GIT_PROMPT_READ_ONLY_BOUNDARY,
   ].join('\n'));
@@ -337,7 +337,7 @@ test('同一文件的已暂存与未暂存行分别生成各自分组范围，�
     '请按目的总结下面的改动，列出用户可见的变化、涉及的模块和待确认事项。',
     '',
     '执行目录：E:/repo',
-    '范围：仅限下列文件的未暂存部分',
+    '范围：仅限文件 src/a.js 的未暂存部分',
     '相对路径：src/a.js',
     GIT_PROMPT_READ_ONLY_BOUNDARY,
   ].join('\n'));
@@ -396,7 +396,7 @@ test('文件级动作在未选文件或选择不在可操作分组时禁用并�
     '请按目的总结下面的改动，列出用户可见的变化、涉及的模块和待确认事项。',
     '',
     '执行目录：E:/repo',
-    '范围：仅限下列文件的未跟踪部分',
+    '范围：仅限文件 notes.txt 的未跟踪部分',
     '相对路径：notes.txt',
     GIT_PROMPT_READ_ONLY_BOUNDARY,
   ].join('\n'));
@@ -443,7 +443,6 @@ test('审查指定提交只在宽栏历史且所选提交在本目录确有变�
   assert.equal(result.text, [
     '请审查下面指定提交在项目内的全部变更，按严重程度列出问题、证据和文件位置。不要混入工作区改动。',
     '',
-    '当前项目（票据归属）：E:/repo/packages/app',
     '观测工作树：E:/repo-wt',
     '项目相对子目录：packages/app',
     '执行目录：E:/repo-wt/packages/app',
@@ -453,6 +452,8 @@ test('审查指定提交只在宽栏历史且所选提交在本目录确有变�
   ].join('\n'));
   assert.equal(result.text.includes('示例提交'), false);
   assert.equal(result.text.includes('src/a.js'), false);
+  assert.equal(result.text.includes('当前项目（票据归属）'), false);
+  assert.equal(result.text.includes('票据归属'), false);
 });
 
 test('审查指定提交在窄栏、未选提交、非历史、尚无首次提交、详情未就绪和无项目内变更时禁用', () => {
@@ -670,7 +671,6 @@ test('展示截断只给出截断提示，不缩小范围，也不额外补查�
 
 test('四份 Git 模板的示例预览使用代表性上下文并展示追加后的完整结果', () => {
   const sampleLines = [
-    '当前项目（票据归属）：C:/example/project',
     '观测工作树：D:/worktrees/example',
     '执行目录：D:/worktrees/example',
   ];
@@ -678,7 +678,7 @@ test('四份 Git 模板的示例预览使用代表性上下文并展示追加后
     '请审查下面的改动，按严重程度列出有依据的问题、影响及文件位置。没有发现问题时说明剩余风险。',
     '',
     ...sampleLines,
-    '范围：仅限下列文件的合并冲突部分',
+    '范围：仅限文件 src/conflict.js 的合并冲突部分',
     '相对路径：src/conflict.js',
     '原路径：src/legacy/conflict.js',
     '存在合并冲突，请重点关注冲突内容。',
@@ -716,7 +716,7 @@ test('四份 Git 模板的示例预览使用代表性上下文并展示追加后
     '自定义任务正文：只看风险。',
     '',
     ...sampleLines,
-    '范围：仅限下列文件的合并冲突部分',
+    '范围：仅限文件 src/conflict.js 的合并冲突部分',
     '相对路径：src/conflict.js',
     '原路径：src/legacy/conflict.js',
     '存在合并冲突，请重点关注冲突内容。',

@@ -152,18 +152,15 @@ function targetUnavailableReason(target) {
 }
 
 function targetContextLines(target) {
-  const displayLines = target?.display?.lines;
-  if (Array.isArray(displayLines) && displayLines.length) {
-    return displayLines.map(sanitizeLine);
-  }
+  // 纯 Git 提示词只描述实际执行目标，不携带票据归属项目目录（票据归属仅与涉及票据的文本有关）。
+  // 执行目录始终是观测目标下解析后的绝对路径；目标与观测工作树不同时保留观测方位说明。
+  const lines = [];
   if (target?.sameTarget === false) {
-    const lines = [`当前项目（票据归属）：${target.projectRoot || '未选择'}`];
     if (target.observedWorktreeRoot) lines.push(`观测工作树：${target.observedWorktreeRoot}`);
     if (target.relativeSubdir) lines.push(`项目相对子目录：${target.relativeSubdir}`);
-    lines.push(`执行目录：${target.executionDir}`);
-    return lines.map(sanitizeLine);
   }
-  return [`执行目录：${target.executionDir}`].map(sanitizeLine);
+  lines.push(`执行目录：${target?.executionDir ?? ''}`);
+  return lines.map(sanitizeLine);
 }
 
 function normalizeGroups(snapshot) {
@@ -374,7 +371,7 @@ function buildAction(view, actionId) {
         oldPath,
         commitHash: null,
       },
-      scopeText: `仅限下列文件的${GROUP_LABELS[selection.group]}部分`,
+      scopeText: `仅限文件 ${sanitizeLine(path)} 的${GROUP_LABELS[selection.group]}部分`,
       conflictWarning,
       notices: entriesNotice,
     });
