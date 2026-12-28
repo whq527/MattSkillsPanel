@@ -15,6 +15,7 @@ import {
   buildAntigravityPlugin,
   verifyBuiltPluginDirectory,
 } from '../../../../scripts/build-antigravity-plugin.mjs';
+import { buildSingleFileHtml } from '../../../../scripts/build-mcp-app.mjs';
 import { syncAntigravityPlugin } from '../../../../scripts/sync-antigravity-plugin.mjs';
 import { DATA_DIRECTORY_ENV_VAR } from '../data-directory.mjs';
 import { APP_HTML_ENV_VAR, APP_RESOURCE_MIME_TYPE, APP_RESOURCE_URI } from '../mcp-apps.mjs';
@@ -159,9 +160,23 @@ test('buildAntigravityPlugin outputs a clean, valid, self-contained plugin bundl
   assert.ok(built.appHtmlBytes > 0 && built.appHtmlBytes < MAX_APP_HTML_BYTES);
   assert.ok(built.runtimeModules.includes('mcp-server.mjs'));
   assert.ok(built.runtimeModules.includes('git-readonly.mjs'), '服务端运行时模块应自动包含 git-readonly.mjs');
+  for (const sharedOrServerModule of [
+    'git-prompt-model.mjs',
+    'commit-ticket-links.mjs',
+    'prompt-templates.mjs',
+    'action-templates.mjs',
+    'prompt-overrides.mjs',
+    'prompts.mjs',
+  ]) {
+    assert.ok(built.runtimeModules.includes(sharedOrServerModule), `服务端运行时模块应自动包含 ${sharedOrServerModule}`);
+    assert.equal(await exists(path.join(outDir, 'server', sharedOrServerModule)), true, `插件 server/ 应包含 ${sharedOrServerModule}`);
+  }
   assert.equal(built.runtimeModules.includes('git-view-state.mjs'), false, '纯前端模块 git-view-state.mjs 不得打入 server/');
+  assert.equal(built.runtimeModules.includes('git-link-view-state.mjs'), false, '纯前端模块 git-link-view-state.mjs 不得打入 server/');
   assert.equal(built.runtimeModules.includes('server.mjs'), false);
   assert.ok(FORBIDDEN_PLUGIN_FILES.includes('git-view-state.mjs'), 'FORBIDDEN_PLUGIN_FILES 应显式拦截前端专用模块 git-view-state.mjs');
+  assert.ok(FORBIDDEN_PLUGIN_FILES.includes('git-link-view-state.mjs'), 'FORBIDDEN_PLUGIN_FILES 应显式拦截前端专用模块 git-link-view-state.mjs');
+  assert.equal(FORBIDDEN_PLUGIN_FILES.includes('git-prompt-model.mjs'), false, '前后端共用的 git-prompt-model.mjs 不得列入禁止清单');
 
   const verified = await verifyBuiltPluginDirectory(outDir);
   assert.equal(verified.manifest.name, 'matt-panel');
@@ -191,18 +206,35 @@ test('buildAntigravityPlugin outputs a clean, valid, self-contained plugin bundl
 
   assert.equal(await exists(path.join(outDir, 'server', 'git-readonly.mjs')), true);
   assert.equal(await exists(path.join(outDir, 'server', 'git-view-state.mjs')), false);
+  assert.equal(await exists(path.join(outDir, 'server', 'git-link-view-state.mjs')), false);
   assert.equal(await exists(path.join(outDir, 'server', 'prompt-templates.defaults.json')), true);
   assert.equal(await exists(path.join(outDir, 'server', 'skills', 'index.json')), true);
   assert.equal(await exists(path.join(outDir, 'server', 'skills', 'zh', 'implement.md')), true);
   assert.equal(await exists(path.join(outDir, 'server', 'skills', 'en', 'implement.md')), true);
 
   const builtAppHtml = await readFile(path.join(outDir, 'app.html'), 'utf8');
+  const { html: sourceAppHtml } = await buildSingleFileHtml({ outFile: null });
+  assert.equal(builtAppHtml, sourceAppHtml, 'app.html 应与单源码构建产物逐字一致');
   assert.match(builtAppHtml, /forced-colors:\s*active/, 'app.html 应保留 forced-colors 无障碍规则');
   assert.match(builtAppHtml, /prefers-reduced-motion:\s*reduce/, 'app.html 应保留 reduced-motion 规则');
   assert.match(builtAppHtml, /max-width:\s*800px/, 'app.html 应保留窄栏断点样式');
   assert.match(builtAppHtml, /gx-rowacts/, 'app.html 应打包窄栏选中行快捷动作样式与逻辑');
   assert.match(builtAppHtml, /窄栏仅展示未提交文件清单/, 'app.html 应打包 git-view-state.mjs 窄栏提示文案');
+  for (const marker of ['提交已暂存', '审查此文件', '总结此文件', '复制审查提示词', '核对全文', '提交关联票据', '票据关联提交', '关联票据浏览', '关联提交浏览']) {
+    assert.ok(builtAppHtml.includes(marker), `app.html 应打包 Git 提示词/关联浏览功能文案：${marker}`);
+  }
   assert.doesNotMatch(builtAppHtml, /panel_git_open_file/, 'app.html 不得包含任意源码打开 MCP 工具');
+
+  const defaultsSource = await readFile(path.join(EXTENSION_SOURCE_DIR, 'prompt-templates.defaults.json'), 'utf8');
+  assert.equal(
+    await readFile(path.join(outDir, 'server', 'prompt-templates.defaults.json'), 'utf8'),
+    defaultsSource,
+    '插件应逐字节打包当前默认提示词模板（含版本）',
+  );
+  const packagedDefaults = JSON.parse(defaultsSource);
+  for (const templateId of ['git.review', 'git.summary', 'git.commit', 'git.reviewCommit']) {
+    assert.ok(Object.hasOwn(packagedDefaults.templates, templateId), `默认模板应包含 ${templateId}`);
+  }
 
   // verifyBuiltPluginDirectory must fail if server/git-readonly.mjs is missing
   await rm(path.join(outDir, 'server', 'git-readonly.mjs'));
@@ -551,6 +583,14 @@ test('syncAntigravityPlugin cleanly mirrors to temp target, removes stale files,
 
   const verifiedTarget = await verifyBuiltPluginDirectory(targetDir);
   assert.equal(verifiedTarget.manifest.name, 'matt-panel');
+  assert.equal(await exists(path.join(targetDir, 'server', 'git-prompt-model.mjs')), true);
+  assert.equal(await exists(path.join(targetDir, 'server', 'commit-ticket-links.mjs')), true);
+  assert.equal(await exists(path.join(targetDir, 'server', 'git-link-view-state.mjs')), false);
+  assert.equal(
+    await readFile(path.join(targetDir, 'app.html'), 'utf8'),
+    await readFile(path.join(buildDir, 'app.html'), 'utf8'),
+    '同步目标 app.html 应与构建产物一致',
+  );
 
   // Repository source directories remain completely unchanged
   const sourceAfter = (await listAllPaths(EXTENSION_SOURCE_DIR)).map((entry) => entry.relative).sort();

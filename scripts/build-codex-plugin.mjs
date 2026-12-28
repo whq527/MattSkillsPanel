@@ -2,7 +2,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { buildSingleFileHtml, EXTENSION_SOURCE_DIR, REPO_ROOT } from './build-mcp-app.mjs';
+import {
+  assertSelfContainedAppHtml,
+  buildSingleFileHtml,
+  EXTENSION_SOURCE_DIR,
+  REPO_ROOT,
+} from './build-mcp-app.mjs';
 import { collectRuntimeModules, replaceDirectorySafely } from './build-antigravity-plugin.mjs';
 
 const SOURCE = path.join(REPO_ROOT, 'codex-plugin');
@@ -23,12 +28,12 @@ export async function verifyCodexPluginDirectory(pluginDir) {
   if (args.includes('--plugin-ui') || !args.includes('--codex-plugin') || !args.includes('--data-dir') || !args.includes('${PLUGIN_DATA}') || !args.includes('${PLUGIN_ROOT}/dist/mcp-server.mjs') || args.some((arg) => arg.includes('\\'))) throw new Error('matt launch arguments do not match the portable Codex contract.');
   const skillDirs = await fs.readdir(path.join(root, 'skills'));
   if (skillDirs.length !== 1 || skillDirs[0] !== 'issue-operations') throw new Error('Only issue-operations may be packaged as a callable skill.');
-  for (const required of ['dist/mcp-server.mjs', 'dist/git-readonly.mjs', 'dist/prompt-templates.defaults.json', 'app.html', 'assets/icon.svg', 'skills/issue-operations/SKILL.md', 'dist/skills/index.json']) {
+  for (const required of ['dist/mcp-server.mjs', 'dist/git-readonly.mjs', 'dist/git-prompt-model.mjs', 'dist/commit-ticket-links.mjs', 'dist/prompt-templates.mjs', 'dist/prompt-templates.defaults.json', 'app.html', 'assets/icon.svg', 'skills/issue-operations/SKILL.md', 'dist/skills/index.json']) {
     const stat = await fs.stat(path.join(root, required));
     if (!stat.isFile() || stat.size === 0) throw new Error(`Missing required package file: ${required}`);
   }
   const html = await fs.readFile(path.join(root, 'app.html'), 'utf8');
-  if (/<script\b[^>]*\bsrc=/i.test(html) || /<link\s+rel=["']stylesheet["']\s+href=/i.test(html)) throw new Error('app.html is not self-contained.');
+  assertSelfContainedAppHtml(html);
   return { manifest, config };
 }
 
