@@ -28,6 +28,7 @@ const MODULES = [
   'back-to-parent.mjs',
   'docs-view-state.mjs',
   'git-view-state.mjs',
+  'git-link-view-state.mjs',
   'directory-control.mjs',
   'project-tabs.mjs',
   'notice-state.mjs',

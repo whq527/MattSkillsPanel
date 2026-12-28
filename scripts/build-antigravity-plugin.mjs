@@ -51,6 +51,7 @@ export const FORBIDDEN_PLUGIN_FILES = Object.freeze([
   'panel-host.mjs',
   'module-preflight.mjs',
   'git-view-state.mjs',
+  'git-link-view-state.mjs',
   'client.js',
   'index.html',
   'styles.css',

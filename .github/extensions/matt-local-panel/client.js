@@ -38,6 +38,24 @@ import {
   splitGitPath, summarizeGitStatus,
 } from './git-view-state.mjs';
 import { directoryControlState, workspaceLabel } from './directory-control.mjs';
+import {
+  applyGitCommitLinkLookup,
+  applyGitLinkTicketPreview,
+  beginGitCommitLinkLookup,
+  createGitLinkViewState,
+  dropGitLinkSource,
+  failGitCommitLinkLookup,
+  failGitLinkTicketPreview,
+  getGitLinkLauncher,
+  getGitLinkView,
+  handleGitLinkWorktreeChange,
+  leaveGitLinkView,
+  openGitLinkBrowse,
+  openGitLinkTarget,
+  selectGitLinkTicket,
+  setGitLinkViewportWide,
+  switchGitLinkProject,
+} from './git-link-view-state.mjs';
 import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
 import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
@@ -203,6 +221,7 @@ const docsPreview = document.getElementById('docs-preview');
 const docsPreviewHeading = document.getElementById('docs-preview-heading');
 const docsReturnButton = document.getElementById('docs-return-to-list');
 const gitView = document.getElementById('git-view');
+const gitLinkView = document.getElementById('link-view');
 
 const FONT_SIZE_ELEMENTS = {
   baseFontSize: { input: panelFontSizeInput, output: panelFontSizeValue },
@@ -269,6 +288,8 @@ let detailRequest = 0;
 let primaryView = 'tasks';
 const docsState = createDocsViewState();
 const gitState = createGitViewState();
+const gitLinkState = createGitLinkViewState({ projectRoot: null, isWide: !isNarrowCanvas() });
+let gitLinkAbortController = null;
 const GIT_HISTORY_SEARCH_DEBOUNCE_MS = 300;
 const GIT_HISTORY_PAGE_SIZE = 50;
 let gitStatusAbortController = null;
@@ -2894,6 +2915,9 @@ function renderList() {
 function renderSnapshot(nextSnapshot) {
   snapshot = nextSnapshot;
   promptConfiguration = nextSnapshot?.promptTemplates || promptConfiguration;
+  const linkProjectChange = switchGitLinkProject(gitLinkState, snapshot?.root ?? null);
+  if (linkProjectChange.invalidated) abortGitLinkRequests();
+  if (linkProjectChange.closedBrowse) hideGitLinkViewDom();
   syncViewVisibility();
   updateDirectoryButton(snapshot);
   syncDocsWithSnapshot();
@@ -3394,7 +3418,8 @@ function showPathDialog() {
 // 文档只经 listDocs / readDoc 两条只读通道取得，不进入票据快照、卡片列表与正文搜索缓存。
 
 function syncPrimaryTabs() {
-  const showTabs = !!snapshot?.root && promptTemplateView.hidden && skillView.hidden && skillDetail.hidden;
+  const associationOpen = gitLinkState.page === 'browse' && gitLinkState.isWide;
+  const showTabs = !!snapshot?.root && promptTemplateView.hidden && skillView.hidden && skillDetail.hidden && !associationOpen;
   primaryTabs.hidden = !showTabs;
   for (const button of primaryTabButtons) {
     const active = button.dataset.primaryView === primaryView;
@@ -3825,6 +3850,9 @@ function restoreGitScroll() {
 
 function resetGitView() {
   abortInFlightGitRequests();
+  abortGitLinkRequests();
+  dropGitLinkSource(gitLinkState, { reason: 'git-reset' });
+  hideGitLinkViewDom();
   resetGitViewState(gitState);
   gitRenderedNarrow = null;
   gitView.replaceChildren();
@@ -4960,6 +4988,13 @@ function renderGitHistoryDetailPane(pane) {
     pane.appendChild(metaPanel);
   }
 
+  if (!isNarrowCanvas()) {
+    const linkSlot = makeElement('div', 'gx-link-slot');
+    linkSlot.dataset.gitLinkSlot = 'true';
+    fillGitLinkLauncherSlot(linkSlot);
+    pane.appendChild(linkSlot);
+  }
+
   // 底部左右分栏：变更文件清单 ↔ 单栏 Unified Diff
   const splitWrap = makeElement('div', 'gx-csplit gx-d-csplit');
   const filesCol = makeElement('div', 'gx-cfiles');
@@ -5106,6 +5141,7 @@ function buildGitHistoryPane(data) {
   const hSplitter = createGitSplitter('h', 'h', '调整提交列表与提交详情高度');
   const bottom = makeElement('div', 'gx-hbot');
   bottom.dataset.gitSlot = 'history-detail';
+  bottom.tabIndex = -1;
   renderGitHistoryDetailPane(bottom);
 
   hist.append(top, hSplitter, bottom);
@@ -5179,8 +5215,13 @@ async function loadGitCommitDetail(hash, { force = false, preserveFilePath = nul
   if (!hash || isNarrowCanvas()) return;
   const expectedRoot = snapshot?.root;
   if (!expectedRoot) return;
+  const normalizedHash = String(hash).toLowerCase();
+  if (gitLinkState.source && gitLinkState.source.hash !== normalizedHash) {
+    dropGitLinkSourceAndClose('commit-changed', '');
+  }
 
   if (!force && gitState.historyDetailStatus === 'ready' && gitState.historyDetail?.hash === hash) {
+    void loadGitCommitLinks(gitState.historyDetail);
     const detailPane = gitView.querySelector('[data-git-slot="history-detail"]');
     if (detailPane) renderGitHistoryDetailPane(detailPane);
     return;
@@ -5223,6 +5264,7 @@ async function loadGitCommitDetail(hash, { force = false, preserveFilePath = nul
     // 点选提交后默认自动选中并加载首个变更文件的 Diff（刷新时优先保留仍存在的原选中文件）。
     const nextFile = reconcileSelectedCommitFile(result.files, preserveFilePath);
     gitState.historySelectedFile = nextFile ? nextFile.path : null;
+    void loadGitCommitLinks(result);
 
     const readyPane = gitView.querySelector('[data-git-slot="history-detail"]');
     if (readyPane) renderGitHistoryDetailPane(readyPane);
@@ -5238,6 +5280,7 @@ async function loadGitCommitDetail(hash, { force = false, preserveFilePath = nul
     gitState.historyDetailStatus = 'error';
     gitState.historyDetail = null;
     gitState.historyDetailError = error instanceof Error ? error.message : String(error);
+    dropGitLinkSourceAndClose('commit-detail-failed', gitState.historyDetailError);
     const errPane = gitView.querySelector('[data-git-slot="history-detail"]');
     if (errPane) renderGitHistoryDetailPane(errPane);
   } finally {
@@ -5259,6 +5302,7 @@ async function loadGitCommits({ reset = true, isRefresh = false } = {}) {
     gitState.historyScannedCount = 0;
     gitState.historySelectedHash = null;
     clearGitHistoryDetailState();
+    dropGitLinkSourceAndClose('history-empty', '');
     return;
   }
 
@@ -5327,12 +5371,14 @@ async function loadGitCommits({ reset = true, isRefresh = false } = {}) {
         } else {
           gitState.historySelectedHash = null;
           clearGitHistoryDetailState();
+          dropGitLinkSourceAndClose('commit-missing', isRefresh ? `原选中提交「${previousHash.slice(0, 7)}」已不在最新提交列表中。` : '');
           if (isRefresh) {
             setNotice(`原选中提交「${previousHash.slice(0, 7)}」已不在最新提交列表中。`);
           }
         }
       } else if (gitState.historyCommits.length === 0) {
         clearGitHistoryDetailState();
+        dropGitLinkSourceAndClose('history-empty', '');
       }
     }
 
@@ -5393,7 +5439,613 @@ function selectGitCommitFile(relPath) {
   void loadGitCommitFileDiff(detail.hash, file);
 }
 
+// ---- 提交详情 → 关联票据（仅宽栏）：入口状态、独立关联页、具名返回与作废 ----
+
+function abortGitLinkRequests() {
+  if (gitLinkAbortController) {
+    gitLinkAbortController.abort();
+    gitLinkAbortController = null;
+  }
+}
+
+function hideGitLinkViewDom() {
+  if (!gitLinkView) return;
+  gitLinkView.hidden = true;
+  gitLinkView.replaceChildren();
+}
+
+function syncGitLinkViewport() {
+  const result = setGitLinkViewportWide(gitLinkState, !isNarrowCanvas());
+  if (result.closedBrowse) {
+    abortGitLinkRequests();
+    hideGitLinkViewDom();
+  }
+  return result;
+}
+
+function describeTaskListSettingsForLink() {
+  const statusLabels = { unfinished: '未完成', finished: '已结束', all: '全部' };
+  const parts = [`状态筛选「${statusLabels[cardFilters.status] || cardFilters.status || '全部'}」`];
+  if (cardFilters.types?.length) parts.push(`类型筛选 ${cardFilters.types.length} 项`);
+  if (cardFilters.labels?.length) parts.push(`标签筛选 ${cardFilters.labels.length} 项`);
+  if (cardSearch.text.trim()) parts.push(`检索词「${cardSearch.text.trim()}」`);
+  if (collapsedParents.size) parts.push(`折叠分组 ${collapsedParents.size} 个`);
+  if (expandedCompletedGroups.size) parts.push(`展开已完成分组 ${expandedCompletedGroups.size} 个`);
+  return parts.join('；');
+}
+
+function buildGitLinkSourceListSnapshot() {
+  let visibleIds = [];
+  if (snapshot) {
+    const view = listView();
+    const isCollapsed = (id) => collapsedParents.has(id);
+    visibleIds = [...new Set([
+      ...renderedCardIds(view, { isCollapsed }),
+      // 「未完成」视图里展开的已完成子票同样是列表当前可见对象，不能误报为被隐藏。
+      ...extraCompletedCardIds(view, { expandedCompleted: expandedCompletedGroups, isCollapsed }),
+    ])];
+  }
+  return { visibleIds: [...visibleIds], settingsText: describeTaskListSettingsForLink() };
+}
+
+function buildGitLinkTriggerFocus(action, targetId) {
+  return {
+    kind: 'git-link-trigger',
+    commitHash: gitState.historySelectedHash || null,
+    action: action || 'browse',
+    targetId: targetId || null,
+  };
+}
+
+function captureGitLinkReturnSnapshot(focus) {
+  captureGitScroll();
+  return {
+    view: primaryView,
+    git: {
+      worktreeId: gitState.worktreeId,
+      worktreeMenuOpen: gitState.worktreeMenuOpen,
+      subtab: gitState.subtab,
+      filter: gitState.filter,
+      wrap: gitState.wrap,
+      selectedEntry: gitState.selectedEntry ? { ...gitState.selectedEntry } : null,
+      historyStatus: gitState.historyStatus,
+      historyError: gitState.historyError,
+      historyCommits: gitState.historyCommits,
+      historyHasMore: gitState.historyHasMore,
+      historySearchTruncated: gitState.historySearchTruncated,
+      historyScannedCount: gitState.historyScannedCount,
+      historyQuery: gitState.historyQuery,
+      historyAppliedQuery: gitState.historyAppliedQuery,
+      historySelectedHash: gitState.historySelectedHash,
+      historyDetailStatus: gitState.historyDetailStatus,
+      historyDetail: gitState.historyDetail,
+      historyDetailError: gitState.historyDetailError,
+      historySelectedFile: gitState.historySelectedFile,
+      historyDiffStatus: gitState.historyDiffStatus,
+      historyDiffData: gitState.historyDiffData,
+      historyDiffError: gitState.historyDiffError,
+      historyDiffTargetKey: gitState.historyDiffTargetKey,
+      metaOpen: gitState.metaOpen,
+      splits: { ...gitState.splits },
+      scroll: { ...gitState.scroll },
+      fallbackNotice: gitState.fallbackNotice,
+    },
+    tasks: {
+      selectedId,
+      selectedContentHash,
+      narrowPreviewOpen,
+      cardFilters: {
+        status: cardFilters.status,
+        types: [...cardFilters.types],
+        labels: [...cardFilters.labels],
+      },
+      cardSort: { ...cardSort },
+      cardFilterSections: { ...cardFilterSections },
+      cardSearch: { ...cardSearch },
+      collapsedParents: [...collapsedParents],
+      expandedCompletedGroups: [...expandedCompletedGroups],
+      scroll: { list: listScrollTop(), preview: preview.scrollTop, window: window.scrollY },
+    },
+    windowScrollY: window.scrollY,
+    focus: focus || null,
+  };
+}
+
+function restoreGitLinkReturnSnapshot(saved) {
+  const git = saved?.git && typeof saved.git === 'object' ? saved.git : null;
+  if (git) {
+    if (git.worktreeId !== undefined) gitState.worktreeId = git.worktreeId;
+    if (typeof git.subtab === 'string') gitState.subtab = git.subtab;
+    if (typeof git.filter === 'string') gitState.filter = git.filter;
+    gitState.wrap = Boolean(git.wrap);
+    if ('selectedEntry' in git) gitState.selectedEntry = git.selectedEntry ? { ...git.selectedEntry } : null;
+    if (typeof git.historyStatus === 'string') gitState.historyStatus = git.historyStatus;
+    if ('historyError' in git) gitState.historyError = git.historyError ?? null;
+    if (Array.isArray(git.historyCommits)) {
+      gitState.historyCommits = git.historyCommits.map((item) => (item && typeof item === 'object' ? { ...item } : item));
+    }
+    gitState.historyHasMore = Boolean(git.historyHasMore);
+    gitState.historySearchTruncated = Boolean(git.historySearchTruncated);
+    gitState.historyScannedCount = Number.isFinite(Number(git.historyScannedCount)) ? Number(git.historyScannedCount) : 0;
+    if (typeof git.historyQuery === 'string') gitState.historyQuery = git.historyQuery;
+    if (typeof git.historyAppliedQuery === 'string') gitState.historyAppliedQuery = git.historyAppliedQuery;
+    if ('historySelectedHash' in git) gitState.historySelectedHash = git.historySelectedHash ?? null;
+    if (typeof git.historyDetailStatus === 'string') gitState.historyDetailStatus = git.historyDetailStatus;
+    if ('historyDetail' in git) gitState.historyDetail = git.historyDetail ?? null;
+    if ('historyDetailError' in git) gitState.historyDetailError = git.historyDetailError ?? null;
+    if ('historySelectedFile' in git) gitState.historySelectedFile = git.historySelectedFile ?? null;
+    if (typeof git.historyDiffStatus === 'string') gitState.historyDiffStatus = git.historyDiffStatus;
+    if ('historyDiffData' in git) gitState.historyDiffData = git.historyDiffData ?? null;
+    if ('historyDiffError' in git) gitState.historyDiffError = git.historyDiffError ?? null;
+    if ('historyDiffTargetKey' in git) gitState.historyDiffTargetKey = git.historyDiffTargetKey ?? null;
+    gitState.metaOpen = Boolean(git.metaOpen);
+    if (git.splits && typeof git.splits === 'object') gitState.splits = { ...git.splits };
+    if (git.scroll && typeof git.scroll === 'object') gitState.scroll = { ...git.scroll };
+    if ('fallbackNotice' in git) gitState.fallbackNotice = git.fallbackNotice ?? null;
+    if (git.worktreeMenuOpen !== undefined) gitState.worktreeMenuOpen = Boolean(git.worktreeMenuOpen);
+  }
+  const tasks = saved?.tasks && typeof saved.tasks === 'object' ? saved.tasks : null;
+  if (tasks) {
+    if ('selectedId' in tasks) selectedId = tasks.selectedId ?? null;
+    if ('selectedContentHash' in tasks) selectedContentHash = tasks.selectedContentHash ?? null;
+    narrowPreviewOpen = Boolean(tasks.narrowPreviewOpen);
+    if (tasks.cardFilters && typeof tasks.cardFilters === 'object') {
+      cardFilters = {
+        status: tasks.cardFilters.status || 'unfinished',
+        types: [...(tasks.cardFilters.types || [])],
+        labels: [...(tasks.cardFilters.labels || [])],
+      };
+    }
+    if (tasks.cardSort && typeof tasks.cardSort === 'object') cardSort = { ...tasks.cardSort };
+    if (tasks.cardFilterSections && typeof tasks.cardFilterSections === 'object') cardFilterSections = { ...tasks.cardFilterSections };
+    if (tasks.cardSearch && typeof tasks.cardSearch === 'object') {
+      cardSearch = { text: tasks.cardSearch.text || '', mode: tasks.cardSearch.mode || 'filter' };
+    }
+    if (Array.isArray(tasks.collapsedParents)) {
+      collapsedParents.clear();
+      for (const id of tasks.collapsedParents) collapsedParents.add(id);
+    }
+    if (Array.isArray(tasks.expandedCompletedGroups)) {
+      expandedCompletedGroups.clear();
+      for (const id of tasks.expandedCompletedGroups) expandedCompletedGroups.add(id);
+    }
+    if (tasks.scroll && typeof tasks.scroll === 'object') {
+      if (typeof tasks.scroll.list === 'number') savedListScrollTop = tasks.scroll.list;
+      if (typeof tasks.scroll.window === 'number') savedWindowScrollY = tasks.scroll.window;
+      if (typeof tasks.scroll.preview === 'number') preview.scrollTop = tasks.scroll.preview;
+    }
+  }
+  if (primaryView === 'git' && snapshot?.root) {
+    renderGitView();
+    restoreGitScroll();
+    const windowY = typeof saved?.windowScrollY === 'number' ? saved.windowScrollY : (gitState.scroll.windowY || 0);
+    window.scrollTo(0, Math.max(0, Number(windowY) || 0));
+  } else if (primaryView === 'tasks') {
+    updateResponsiveView();
+    renderList();
+    setListScrollTop(savedListScrollTop);
+    if (isNarrowCanvas()) window.scrollTo(0, savedWindowScrollY);
+  }
+}
+
+function restoreGitLinkTriggerFocus(focus) {
+  if (focus?.kind && focus.kind !== 'git-link-trigger') return false;
+  const trigger = gitView.querySelector('[data-git-link-trigger]');
+  if (trigger && !trigger.closest('[hidden]')) {
+    trigger.focus({ preventScroll: true });
+    return true;
+  }
+  const hash = focus?.commitHash || gitState.historySelectedHash;
+  const row = hash ? gitView.querySelector(`.gx-crow[data-git-commit-hash="${hash}"]`) : null;
+  if (row) {
+    row.focus({ preventScroll: true });
+    return true;
+  }
+  const detailSlot = gitView.querySelector('[data-git-slot="history-detail"]');
+  if (detailSlot) {
+    detailSlot.focus({ preventScroll: true });
+    return true;
+  }
+  return false;
+}
+
+function buildGitLinkLauncherElement() {
+  const launcher = getGitLinkLauncher(gitLinkState);
+  if (!launcher.visible) return null;
+  const bar = makeElement('div', 'link-launch gx-linkbar');
+  bar.dataset.gitLinkLauncher = 'true';
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', '提交关联票据');
+  const status = makeElement('span', 'link-launch-status', launcher.statusText);
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+  if (launcher.reasons.length) status.title = launcher.reasons.join('；');
+  bar.appendChild(status);
+  if (launcher.canAct) {
+    const button = makeElement('button', 'secondary-button link-launch-button', launcher.buttonLabel);
+    button.type = 'button';
+    button.dataset.gitAction = launcher.action === 'open' ? 'open-link-target' : 'browse-links';
+    button.dataset.gitLinkTrigger = 'true';
+    if (launcher.targetId) button.dataset.gitLinkTargetId = launcher.targetId;
+    button.setAttribute('aria-label', launcher.buttonLabel);
+    if (launcher.reasons.length) button.title = launcher.reasons.join('；');
+    bar.appendChild(button);
+  }
+  return bar;
+}
+
+function fillGitLinkLauncherSlot(slot) {
+  if (!slot) return;
+  slot.replaceChildren();
+  const element = buildGitLinkLauncherElement();
+  if (element) slot.appendChild(element);
+  slot.hidden = !element;
+}
+
+function refreshGitLinkAfterLookupChange() {
+  if (gitLinkState.page === 'browse') {
+    renderGitLinkPage();
+    syncViewVisibility();
+    return;
+  }
+  fillGitLinkLauncherSlot(gitView.querySelector('[data-git-link-slot]'));
+}
+
+function buildGitLinkUnresolvedPanel(lookup) {
+  if (!Array.isArray(lookup.unresolved) || lookup.unresolved.length === 0) return null;
+  const panel = makeElement('section', 'link-panel link-unresolved');
+  const head = makeElement('div', 'link-head');
+  head.appendChild(makeElement('b', '', `未解析引用（${lookup.unresolved.length}）`));
+  panel.appendChild(head);
+  for (const item of lookup.unresolved) {
+    const row = makeElement('div', 'link-unresolved-item');
+    const reference = typeof item?.reference === 'string' && item.reference ? item.reference : '（无引用文本）';
+    row.appendChild(makeElement('code', 'link-ref-code', reference));
+    const message = item?.reason?.message || '该引用无法解析。';
+    const note = makeElement('p', 'link-warn', message);
+    note.setAttribute('role', 'note');
+    row.appendChild(note);
+    if (typeof item?.context === 'string' && item.context.trim()) {
+      row.appendChild(makeElement('small', 'link-context', item.context.trim()));
+    }
+    panel.appendChild(row);
+  }
+  return panel;
+}
+
+function renderGitLinkPreviewPane() {
+  if (!gitLinkView) return;
+  const slot = gitLinkView.querySelector('[data-git-link-slot="preview"]');
+  if (!slot) return;
+  const view = getGitLinkView(gitLinkState);
+  slot.replaceChildren();
+  const target = view.activeTarget;
+  if (!target) {
+    const hint = view.entries.length > 0
+      ? '在左侧选择一张关联票据查看只读 Markdown 预览。'
+      : '没有可预览的关联票据。';
+    slot.appendChild(makeElement('p', 'link-empty', hint));
+    return;
+  }
+  const head = makeElement('div', 'link-preview-head');
+  const titleLine = makeElement('div', 'link-preview-title-line');
+  titleLine.appendChild(makeElement('h2', 'link-preview-title', target.label || target.title || '票据'));
+  if (target.title && target.title !== target.label) {
+    titleLine.appendChild(makeElement('span', 'link-preview-subject', target.title));
+  }
+  head.appendChild(titleLine);
+  head.appendChild(makeElement('code', 'link-preview-path', target.relativePath || ''));
+  if (target.ambiguous) {
+    const badge = makeElement('p', 'link-badge link-badge-ambig', target.ambiguityNote || '歧义候选：该引用对应多个可能票据，需手动核对选择。');
+    head.appendChild(badge);
+  }
+  if (target.hiddenFromSource) {
+    const note = makeElement('p', 'link-hidden-note', target.hiddenNote || '原任务列表当前设置未包含该票据。');
+    note.setAttribute('role', 'note');
+    head.appendChild(note);
+  }
+  slot.appendChild(head);
+  const body = makeElement('div', 'link-preview-body');
+  body.tabIndex = 0;
+  const preview = view.preview;
+  if (preview.status === 'loading' || preview.status === 'idle'
+    || preview.ticketId !== view.activeTicketId) {
+    body.appendChild(makeElement('p', 'link-empty', '正在只读读取票据…'));
+  } else if (preview.status === 'unavailable' || preview.status === 'error') {
+    const alert = makeElement('p', 'link-warn', preview.error || '当前票据内容不可读取。');
+    alert.setAttribute('role', 'alert');
+    body.appendChild(alert);
+  } else if (preview.status === 'ready') {
+    // 复用任务预览的纯 DOM 安全渲染：正文只写入文本节点，HTML 与脚本不会执行。
+    const markdown = makeElement('div', 'markdown-body');
+    renderMarkdown(markdown, typeof preview.markdown === 'string' ? preview.markdown : '', null, null);
+    body.appendChild(markdown);
+  }
+  slot.appendChild(body);
+}
+
+function renderGitLinkPage() {
+  if (!gitLinkView) return;
+  const view = getGitLinkView(gitLinkState);
+  if (!view.visible) {
+    hideGitLinkViewDom();
+    return;
+  }
+  gitLinkView.replaceChildren();
+  const page = makeElement('section', 'link-page');
+  page.setAttribute('aria-label', '关联票据浏览');
+  if (view.returnBar) {
+    const bar = makeElement('div', 'link-back');
+    const back = makeElement('button', 'secondary-button link-back-button', view.returnBar.label);
+    back.type = 'button';
+    back.dataset.gitLinkAction = 'leave';
+    bar.appendChild(back);
+    bar.appendChild(makeElement('span', 'link-back-context', '关联票据 · 来源提交保留在原处'));
+    page.appendChild(bar);
+  } else if (view.detached) {
+    const detachedBar = makeElement('div', 'link-detached');
+    detachedBar.setAttribute('role', 'status');
+    detachedBar.appendChild(makeElement('p', 'link-warn', view.detached.message));
+    const close = makeElement('button', 'secondary-button link-back-button', view.closeLabel || '关闭关联视图');
+    close.type = 'button';
+    close.dataset.gitLinkAction = 'leave';
+    detachedBar.appendChild(close);
+    page.appendChild(detachedBar);
+  }
+
+  const browse = makeElement('div', 'link-browse');
+  const rail = makeElement('aside', 'link-rail');
+  rail.setAttribute('aria-label', '来源提交与关联票据');
+
+  const summary = makeElement('section', 'link-panel link-source');
+  const head = makeElement('div', 'link-head');
+  head.appendChild(makeElement('b', '', '来源提交'));
+  if (view.source) {
+    const hashEl = makeElement('code', 'link-hash', view.source.shortHash || view.source.hash.slice(0, 7));
+    hashEl.title = view.source.hash;
+    head.appendChild(hashEl);
+  }
+  summary.appendChild(head);
+  if (view.source) {
+    summary.appendChild(makeElement('p', 'link-subject', view.source.subject || '（无提交说明）'));
+    const metaParts = [];
+    if (view.source.authorName) metaParts.push(view.source.authorName);
+    if (Number.isFinite(Number(view.source.authoredAt)) && Number(view.source.authoredAt) > 0) {
+      const relative = formatGitRelativeTime(Number(view.source.authoredAt));
+      if (relative) metaParts.push(relative);
+    }
+    if (metaParts.length) summary.appendChild(makeElement('p', 'link-meta', metaParts.join(' · ')));
+  }
+  const status = makeElement('p', `link-status link-status-${view.lookup.status}`, view.lookup.statusText);
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+  summary.appendChild(status);
+  if (Array.isArray(view.lookup.reasonDetails) && view.lookup.reasonDetails.length > 0) {
+    const reasonList = makeElement('ul', 'link-reason-list');
+    for (const reason of view.lookup.reasonDetails) {
+      const text = reason?.message || '查询受限或失败。';
+      reasonList.appendChild(makeElement('li', 'link-warn', text));
+    }
+    summary.appendChild(reasonList);
+  }
+  rail.appendChild(summary);
+
+  if (view.entries.length > 0) {
+    const listPanel = makeElement('section', 'link-panel link-targets');
+    const listHead = makeElement('div', 'link-head');
+    listHead.appendChild(makeElement('b', '', `关联票据（${view.entries.length}）`));
+    listHead.appendChild(makeElement('span', 'link-scope', '确定目标在前，歧义候选在后'));
+    listPanel.appendChild(listHead);
+    const list = makeElement('div', 'link-list');
+    list.setAttribute('role', 'list');
+    list.setAttribute('aria-label', '关联票据列表');
+    for (const entry of view.entries) {
+      const active = entry.id === view.activeTicketId;
+      const item = makeElement('button', `link-item${active ? ' is-active' : ''}${entry.ambiguous ? ' is-candidate' : ''}`);
+      item.type = 'button';
+      item.dataset.gitLinkTicket = entry.id;
+      item.setAttribute('role', 'listitem');
+      item.setAttribute('aria-pressed', String(active));
+      const topLine = makeElement('span', 'link-item-top');
+      topLine.appendChild(makeElement('strong', 'link-item-label', entry.label));
+      topLine.appendChild(makeElement('span', 'link-item-title', entry.title || '（无标题）'));
+      item.appendChild(topLine);
+      const badges = makeElement('span', 'link-badges');
+      badges.appendChild(makeElement(
+        'span',
+        `link-badge ${entry.ambiguous ? 'link-badge-ambig' : 'link-badge-definite'}`,
+        entry.ambiguous ? '歧义候选' : '确定关联',
+      ));
+      if (entry.ambiguous) {
+        badges.appendChild(makeElement(
+          'span',
+          'link-badge link-badge-note',
+          '需手动核对选择',
+        ));
+      }
+      item.appendChild(badges);
+      if (entry.ambiguous) {
+        item.appendChild(makeElement('small', 'link-item-note', entry.ambiguityNote || '该引用对应多个可能票据，需手动核对选择。'));
+      }
+      if (entry.hiddenFromSource) {
+        item.appendChild(makeElement('small', 'link-hidden-note', entry.hiddenNote || '原任务列表当前设置未包含该票据。'));
+      }
+      if (Array.isArray(entry.sources) && entry.sources.length > 0) {
+        const refs = [...new Set(entry.sources.map((source) => source?.reference).filter(Boolean))];
+        if (refs.length) item.appendChild(makeElement('small', 'link-item-ref', `引用：${refs.join('、')}`));
+      }
+      list.appendChild(item);
+    }
+    listPanel.appendChild(list);
+    rail.appendChild(listPanel);
+  } else if (view.lookup.status === 'loading') {
+    const loadingPanel = makeElement('section', 'link-panel');
+    loadingPanel.appendChild(makeElement('p', 'link-empty', '正在查找关联票据…'));
+    rail.appendChild(loadingPanel);
+  } else if (view.detached) {
+    if (view.activeTarget) {
+      const detachedPanel = makeElement('section', 'link-panel');
+      detachedPanel.appendChild(makeElement('p', 'link-scope', `当前票据：${view.activeTarget.label || view.activeTarget.title || ''}`));
+      detachedPanel.appendChild(makeElement('p', 'link-empty', '原提交的关联列表已随观测工作树切换作废。'));
+      rail.appendChild(detachedPanel);
+    }
+  }
+  const unresolvedPanel = buildGitLinkUnresolvedPanel(view.lookup);
+  if (unresolvedPanel) rail.appendChild(unresolvedPanel);
+
+  const previewCol = makeElement('section', 'link-preview');
+  previewCol.dataset.gitLinkSlot = 'preview';
+  previewCol.setAttribute('aria-label', '票据预览');
+  browse.append(rail, previewCol);
+  page.appendChild(browse);
+  gitLinkView.appendChild(page);
+  renderGitLinkPreviewPane();
+}
+
+function updateGitLinkSelectionDom() {
+  if (!gitLinkView) return;
+  const view = getGitLinkView(gitLinkState);
+  for (const item of gitLinkView.querySelectorAll('[data-git-link-ticket]')) {
+    const active = item.dataset.gitLinkTicket === view.activeTicketId;
+    item.classList.toggle('is-active', active);
+    item.setAttribute('aria-pressed', String(active));
+  }
+  renderGitLinkPreviewPane();
+}
+
+async function runGitLinkTicketPreview(ticketId, generation) {
+  const expectedRoot = snapshot?.root;
+  if (!expectedRoot) return;
+  try {
+    const result = await host.transport.readObject(ticketId);
+    if (snapshot?.root !== expectedRoot) return;
+    const applied = applyGitLinkTicketPreview(gitLinkState, generation, ticketId, result);
+    if (!applied.applied) return;
+    if (gitLinkState.page === 'browse') renderGitLinkPreviewPane();
+  } catch (error) {
+    if (snapshot?.root !== expectedRoot) return;
+    const applied = failGitLinkTicketPreview(gitLinkState, generation, ticketId, error);
+    if (!applied.applied) return;
+    if (gitLinkState.page === 'browse') renderGitLinkPreviewPane();
+  }
+}
+
+async function loadGitCommitLinks(detail) {
+  if (!detail?.hash || isNarrowCanvas() || !snapshot?.root) return;
+  const expectedRoot = snapshot.root;
+  const worktreeId = gitState.worktreeId || gitState.data?.observedWorktreeId || null;
+  const started = beginGitCommitLinkLookup(gitLinkState, {
+    source: {
+      hash: detail.hash,
+      shortHash: detail.shortHash || detail.hash.slice(0, 7),
+      subject: detail.subject || '',
+      authorName: detail.authorName || '',
+      authorEmail: detail.authorEmail || '',
+      authoredAt: detail.authoredAt ?? null,
+    },
+    projectRoot: expectedRoot,
+    worktreeId,
+    sourceList: buildGitLinkSourceListSnapshot(),
+  });
+  if (!started.started) return;
+  refreshGitLinkAfterLookupChange();
+  abortGitLinkRequests();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  gitLinkAbortController = controller;
+  try {
+    const result = await host.transport.getGitCommitLinks(
+      {
+        hash: detail.hash,
+        ...(worktreeId ? { worktreeId } : {}),
+      },
+      controller ? { signal: controller.signal } : {},
+    );
+    if (snapshot?.root !== expectedRoot) return;
+    if (controller?.signal?.aborted) return;
+    const applied = applyGitCommitLinkLookup(gitLinkState, started.generation, result);
+    if (!applied.applied) return;
+    refreshGitLinkAfterLookupChange();
+  } catch (error) {
+    if (error?.name === 'AbortError' || controller?.signal?.aborted) return;
+    if (snapshot?.root !== expectedRoot) return;
+    if (error?.status === 409 && error?.code === 'ROOT_CHANGED') return;
+    if (isWorktreeUnavailableError(error)) {
+      handleGitWorktreeUnavailable(error);
+      return;
+    }
+    const applied = failGitCommitLinkLookup(gitLinkState, started.generation, {
+      code: error?.code || 'LINK_LOOKUP_FAILED',
+      message: error instanceof Error ? error.message : String(error),
+    });
+    if (!applied.applied) return;
+    refreshGitLinkAfterLookupChange();
+  } finally {
+    if (gitLinkAbortController === controller) gitLinkAbortController = null;
+  }
+}
+
+function openGitLinkFromLauncher(action, targetId) {
+  if (isNarrowCanvas() || !gitLinkView) return;
+  const focus = buildGitLinkTriggerFocus(action, targetId);
+  const saved = captureGitLinkReturnSnapshot(focus);
+  const result = action === 'open'
+    ? openGitLinkTarget(gitLinkState, { targetId, snapshot: saved, focus })
+    : openGitLinkBrowse(gitLinkState, { snapshot: saved, focus });
+  if (!result.opened) return;
+  renderGitLinkPage();
+  syncViewVisibility();
+  gitLinkView.querySelector('[data-git-link-action="leave"]')?.focus({ preventScroll: true });
+  if (result.activeTicketId && result.previewGeneration) {
+    void runGitLinkTicketPreview(result.activeTicketId, result.previewGeneration);
+  }
+}
+
+function dropGitLinkSourceAndClose(reason, message) {
+  abortGitLinkRequests();
+  const dropped = dropGitLinkSource(gitLinkState, { reason, message });
+  if (dropped.dropped) {
+    if (dropped.closedBrowse) {
+      hideGitLinkViewDom();
+      syncViewVisibility();
+    }
+    fillGitLinkLauncherSlot(gitView.querySelector('[data-git-link-slot]'));
+  }
+  return dropped;
+}
+
+function applyGitLinkWorktreeChange(reason, message, worktreeId) {
+  abortGitLinkRequests();
+  const change = handleGitLinkWorktreeChange(gitLinkState, { reason, message, worktreeId });
+  if (change.closedBrowse) {
+    hideGitLinkViewDom();
+    syncViewVisibility();
+  } else if (gitLinkState.page === 'browse') {
+    renderGitLinkPage();
+    syncViewVisibility();
+  } else {
+    fillGitLinkLauncherSlot(gitView.querySelector('[data-git-link-slot]'));
+  }
+  return change;
+}
+
+function leaveGitLinkPage() {
+  const left = leaveGitLinkView(gitLinkState);
+  if (!left.left) return;
+  hideGitLinkViewDom();
+  const restoreNamed = Boolean(left.named && left.restored && left.snapshot);
+  if (restoreNamed) restoreGitLinkReturnSnapshot(left.snapshot);
+  syncViewVisibility();
+  if (!restoreNamed && primaryView === 'git' && gitState.data) renderGitView();
+  if (restoreNamed) {
+    restoreGitLinkTriggerFocus(left.focus);
+  } else {
+    const gitTab = primaryTabButtons.find((button) => button.dataset.primaryView === 'git');
+    (gitTab || gitView).focus?.({ preventScroll: true });
+  }
+}
+
 function renderGitView() {
+  syncGitLinkViewport();
   gitView.replaceChildren();
   const narrow = isNarrowCanvas();
   gitRenderedNarrow = narrow;
@@ -5581,6 +6233,11 @@ function handleGitWorktreeUnavailable(error) {
     gitState,
     error instanceof Error && error.message ? error.message : DEFAULT_WORKTREE_FALLBACK_MESSAGE,
   );
+  applyGitLinkWorktreeChange(
+    'worktree-fallback',
+    error instanceof Error && error.message ? error.message : DEFAULT_WORKTREE_FALLBACK_MESSAGE,
+    error?.worktreeId,
+  );
   renderGitView();
   if (shouldReload) {
     void loadGitStatus({ force: true });
@@ -5601,6 +6258,7 @@ function selectGitWorktree(nextWorktreeId) {
   }
   abortInFlightGitRequests();
   applyGitWorktreeSwitch(gitState, target.id);
+  applyGitLinkWorktreeChange('worktree-changed', '', target.id);
   renderGitView();
   void loadGitStatus({ force: true });
 }
@@ -5615,6 +6273,9 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
   gitStatusAbortController = controller;
   const generation = beginGitRequest(gitState, 'status');
   const previousSelection = gitState.selectedEntry ? { ...gitState.selectedEntry } : null;
+  const previousWorktreeId = gitState.data?.observedWorktreeId ?? null;
+  const previousWorktreeRoot = gitState.data?.toplevel ?? null;
+  const previousRepoState = gitState.data?.repoState ?? null;
 
   gitState.root = expectedRoot;
   gitState.status = 'loading';
@@ -5633,6 +6294,21 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
     gitState.status = 'ready';
     gitState.error = null;
     gitState.worktreeId = result.observedWorktreeId || null;
+    const observedWorktreeChanged = Boolean(
+      result.worktreeFallback
+      || (previousWorktreeId && result.observedWorktreeId && previousWorktreeId !== result.observedWorktreeId)
+      || (previousWorktreeRoot && result.toplevel && previousWorktreeRoot !== result.toplevel)
+      || ((previousRepoState === 'ready' || previousRepoState === 'unborn')
+        && result.repoState !== 'ready' && result.repoState !== 'unborn'),
+    );
+    if (observedWorktreeChanged) {
+      const fallbackReason = Boolean(result.worktreeFallback || gitState.fallbackNotice);
+      applyGitLinkWorktreeChange(
+        fallbackReason ? 'worktree-fallback' : 'worktree-changed',
+        result.worktreeFallback?.message || gitState.fallbackNotice || result.message || '',
+        result.observedWorktreeId || null,
+      );
+    }
 
     if (!result.worktreeFallback && (isRefresh || force)) {
       invalidateGitCaches(gitState);
@@ -5944,6 +6620,15 @@ gitView.addEventListener('click', (event) => {
       toggleBtn?.focus({ preventScroll: true });
       return;
     }
+    if (action === 'open-link-target' || action === 'browse-links') {
+      event.stopPropagation();
+      if (actionBtn.disabled) return;
+      openGitLinkFromLauncher(
+        action === 'open-link-target' ? 'open' : 'browse',
+        actionBtn.dataset.gitLinkTargetId || null,
+      );
+      return;
+    }
   }
 
   const subtabBtn = event.target.closest('[data-git-subtab]');
@@ -6160,7 +6845,33 @@ gitView.addEventListener('keydown', (event) => {
   }
 });
 
+if (gitLinkView) {
+  gitLinkView.addEventListener('click', (event) => {
+    const actionBtn = event.target.closest('[data-git-link-action]');
+    if (actionBtn && gitLinkView.contains(actionBtn)) {
+      if (actionBtn.dataset.gitLinkAction === 'leave') {
+        event.preventDefault();
+        leaveGitLinkPage();
+      }
+      return;
+    }
+    const ticketBtn = event.target.closest('[data-git-link-ticket]');
+    if (!ticketBtn || !gitLinkView.contains(ticketBtn)) return;
+    const ticketId = ticketBtn.dataset.gitLinkTicket;
+    if (!ticketId) return;
+    const selected = selectGitLinkTicket(gitLinkState, ticketId);
+    if (!selected.accepted) return;
+    if (selected.changed) {
+      updateGitLinkSelectionDom();
+      void runGitLinkTicketPreview(ticketId, selected.previewGeneration);
+    }
+    ticketBtn.focus({ preventScroll: true });
+  });
+}
+
 window.matchMedia?.('(max-width: 800px)').addEventListener?.('change', () => {
+  const viewportChange = syncGitLinkViewport();
+  if (viewportChange.closedBrowse) syncViewVisibility();
   if (primaryView !== 'git' || !gitState.data) return;
   gitState.worktreeMenuOpen = false;
   renderGitView();
@@ -6174,6 +6885,10 @@ window.matchMedia?.('(max-width: 800px)').addEventListener?.('change', () => {
       } else if (gitState.historySelectedHash && gitState.historyDetailStatus === 'idle') {
         void loadGitCommitDetail(gitState.historySelectedHash);
       }
+    }
+    if (gitState.subtab === 'history' && gitState.historyDetailStatus === 'ready' && gitState.historyDetail
+      && gitState.historyStatus !== 'loading' && gitState.historyStatus !== 'loading-more') {
+      void loadGitCommitLinks(gitState.historyDetail);
     }
   }
 });
@@ -6257,10 +6972,12 @@ window.addEventListener('resize', updateDocsResponsive);
 
 function syncViewVisibility() {
   syncPrimaryTabs();
+  const associationOpen = gitLinkState.page === 'browse' && gitLinkState.isWide;
+  const overlayOpen = !promptTemplateView.hidden || !skillView.hidden || !skillDetail.hidden;
   workspaceView.hidden = primaryView !== 'tasks' || !snapshot?.root
-    || !promptTemplateView.hidden
-    || !skillView.hidden
-    || !skillDetail.hidden;
+    || overlayOpen
+    || associationOpen;
+  if (gitLinkView) gitLinkView.hidden = !associationOpen || !snapshot?.root || overlayOpen;
   // 面板整块换视图后布局重排：刻度按新的可见区域重算，隐藏时一并收起。
   scheduleTickRails();
   scheduleBackToParent();
@@ -7245,6 +7962,11 @@ document.addEventListener('keydown', (event) => {
     } else if (toolbarMoreOpen) {
       event.preventDefault();
       closeToolbarMoreMenu(true);
+    } else if (gitLinkState.page === 'browse' && gitLinkState.isWide
+      && !document.querySelector('dialog[open]')
+      && !event.target.closest?.('input, textarea, select, [contenteditable="true"]')) {
+      event.preventDefault();
+      leaveGitLinkPage();
     }
     return;
   }
