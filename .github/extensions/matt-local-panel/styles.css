@@ -3248,6 +3248,20 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   overflow-wrap: anywhere;
 }
 .gx-prompt-result-slot { min-width: 0; }
+.gx-history-prompt {
+  display: inline-flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.gx-history-prompt-reason {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+.gx-history-prompt-result { flex: none; min-width: 0; }
 .gx-prompt-result {
   display: flex;
   flex-wrap: wrap;

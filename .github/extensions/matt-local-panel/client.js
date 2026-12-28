@@ -37,7 +37,8 @@ import {
   markGitPromptResultCopied, markGitViewStale, parseConflictTextLines, parsePlainTextLines, parseUnifiedDiff,
   reconcileSelectedCommit, reconcileSelectedCommitFile, reconcileSelectedEntry,
   resetGitViewState, shouldLoadGitHistory, shouldLoadGitOnEnter, shouldShowWorktreeSwitcher, sliceCommitRefs,
-  selectGitFile, splitGitPath, stageGitPromptResult, summarizeGitStatus, switchGitProject, switchGitWorktree,
+  selectGitCommit as selectGitCommitTarget, selectGitFile, splitGitPath, stageGitPromptResult,
+  summarizeGitStatus, switchGitProject, switchGitWorktree,
 } from './git-view-state.mjs';
 import {
   buildGitPromptFeedback, getGitPromptAction, getGitPromptModel, isGitPromptResultInvalidated,
@@ -3944,14 +3945,25 @@ function syncGitWithSnapshot() {
 
 const GIT_PROMPT_ICON_NS = 'http://www.w3.org/2000/svg';
 
-function currentGitPromptModel() {
-  return getGitPromptModel({
+function gitPromptModelInput(overrides = {}) {
+  const narrow = isNarrowCanvas();
+  return {
     context: gitTargetContext,
     configuration: promptConfiguration,
-    isNarrow: isNarrowCanvas(),
-    subtab: 'uncommitted',
-    commitDetail: null,
-  });
+    isNarrow: narrow,
+    subtab: narrow || gitState.subtab !== 'history' ? 'uncommitted' : 'history',
+    commitDetail: gitState.historyDetailStatus === 'ready' ? gitState.historyDetail : null,
+    commitDetailError: gitState.historyDetailStatus === 'error' ? gitState.historyDetailError : null,
+    ...overrides,
+  };
+}
+
+function currentGitPromptModel(overrides = {}) {
+  return getGitPromptModel(gitPromptModelInput(overrides));
+}
+
+function currentGitHistoryPromptAction() {
+  return currentGitPromptModel({ subtab: 'history' }).historyCommit[0] || null;
 }
 
 function isGitPromptPending(id) {
@@ -4054,14 +4066,53 @@ function buildGitPromptToolbar(model) {
   return wrap;
 }
 
+function buildGitHistoryPromptControl(action) {
+  if (isNarrowCanvas() || !action) return null;
+  const wrap = makeElement('span', 'gx-history-prompt');
+  wrap.setAttribute('role', 'group');
+  wrap.setAttribute('aria-label', '指定提交审查提示词');
+
+  const btn = makeElement('button', 'gx-b gx-act gx-sm gx-history-prompt-btn', action.label);
+  btn.type = 'button';
+  btn.dataset.gitAction = 'copy-git-prompt';
+  btn.dataset.gitPromptAction = action.id;
+  btn.title = action.available
+    ? `${action.label} · ${action.scopeText}`
+    : `${action.label} · ${action.disabledReason}`;
+  if (action.available) {
+    btn.setAttribute('aria-description', action.scopeText);
+  } else {
+    btn.disabled = true;
+    btn.setAttribute('aria-disabled', 'true');
+    btn.setAttribute('aria-description', action.disabledReason);
+    wrap.appendChild(btn);
+    wrap.appendChild(makeElement(
+      'span',
+      'gx-prompt-range gx-history-prompt-reason',
+      `不可用：${action.disabledReason}`,
+    ));
+    return wrap;
+  }
+  wrap.appendChild(btn);
+  return wrap;
+}
+
+function buildGitPromptResultSlot(extraClass = '') {
+  const slot = makeElement(
+    'div',
+    `gx-prompt-result-slot${extraClass ? ` ${extraClass}` : ''}`,
+  );
+  slot.dataset.gitSlot = 'prompt-result';
+  renderGitPromptResultSlot(slot);
+  return slot;
+}
+
 function buildGitPromptBar() {
-  const model = getGitPromptModel({
-    context: gitTargetContext,
-    configuration: promptConfiguration,
-    isNarrow: isNarrowCanvas(),
+  const model = getGitPromptModel(gitPromptModelInput({
     subtab: 'uncommitted',
     commitDetail: null,
-  });
+    commitDetailError: null,
+  }));
   const bar = makeElement('section', 'gx-promptbar');
   bar.setAttribute('aria-label', 'Git 提示词');
   bar.dataset.gitPromptBar = 'true';
@@ -4172,15 +4223,16 @@ function stageGitPromptMetadata(id, action, fallbackAction = null) {
   });
 }
 
+function gitPromptCopyInput(actionId, configuration = promptConfiguration) {
+  return gitPromptModelInput({
+    configuration,
+    subtab: actionId === 'reviewCommit' ? 'history' : 'uncommitted',
+  });
+}
+
 async function copyGitPromptAction(actionId) {
   if (gitPromptBusyId) return;
-  const initialModel = getGitPromptModel({
-    context: gitTargetContext,
-    configuration: promptConfiguration,
-    isNarrow: isNarrowCanvas(),
-    subtab: 'uncommitted',
-    commitDetail: null,
-  });
+  const initialModel = getGitPromptModel(gitPromptCopyInput(actionId));
   const initial = initialModel.byId[actionId];
   if (!initial || !initial.available) return;
   if (gitPromptResult?.pendingId) {
@@ -4194,13 +4246,7 @@ async function copyGitPromptAction(actionId) {
   try {
     const configNotice = await refreshPromptConfiguration();
     if (!isGitPromptPending(id)) return;
-    const action = getGitPromptAction({
-      context: gitTargetContext,
-      configuration: promptConfiguration,
-      isNarrow: isNarrowCanvas(),
-      subtab: 'uncommitted',
-      commitDetail: null,
-    }, actionId);
+    const action = getGitPromptAction(gitPromptCopyInput(actionId), actionId);
     if (!action.available || !action.text) {
       stageGitPromptMetadata(id, action, initial);
       gitPromptResult = buildGitPromptFeedback({
@@ -4214,13 +4260,10 @@ async function copyGitPromptAction(actionId) {
       return;
     }
     stageGitPromptMetadata(id, action);
-    const prepared = await prepareCopy((config) => getGitPromptAction({
-      context: gitTargetContext,
-      configuration: config,
-      isNarrow: isNarrowCanvas(),
-      subtab: 'uncommitted',
-      commitDetail: null,
-    }, actionId));
+    const prepared = await prepareCopy((config) => getGitPromptAction(
+      gitPromptCopyInput(actionId, config),
+      actionId,
+    ));
     if (!isGitPromptPending(id)) return;
     if (!prepared.available || !prepared.text) {
       gitPromptResult = buildGitPromptFeedback({
@@ -4279,6 +4322,31 @@ function syncGitPromptSelection(entry = gitState.selectedEntry) {
   }
   const change = selectGitFile(gitTargetContext, next);
   if (change.clearedPromptIds.length) handleGitPromptCleared(change.clearedPromptIds);
+}
+
+function syncGitPromptCommitSelection(hash = gitState.historySelectedHash) {
+  const next = typeof hash === 'string' && hash.trim() ? hash.trim().toLowerCase() : null;
+  const current = gitTargetContext.selection.commit;
+  if ((!next && !current) || (next && current && current === next)) return true;
+  const change = selectGitCommitTarget(gitTargetContext, next);
+  if (change.clearedPromptIds.length) handleGitPromptCleared(change.clearedPromptIds);
+  return !next || change.accepted;
+}
+
+function syncGitPromptHistorySnapshot(commits = gitState.historyCommits) {
+  if (!gitState.data) return null;
+  const generation = beginGitSnapshotRequest(gitTargetContext);
+  const applied = applyGitSnapshot(gitTargetContext, generation, {
+    status: gitState.data,
+    commits: Array.isArray(commits) ? commits : [],
+  });
+  if (applied.applied && gitPromptResult
+    && isGitPromptResultInvalidated(gitPromptResult, applied.clearedPromptIds)) {
+    gitPromptResult = null;
+    closeGitPromptDialog();
+    renderGitPromptResultSlot();
+  }
+  return applied;
 }
 
 // 目录前缀用外层 direction: rtl 实现左截断；路径文本本身必须放进独立的 LTR isolate，
@@ -5250,10 +5318,11 @@ function renderGitHistoryDiffPane(pane) {
 function renderGitHistoryDetailPane(pane) {
   pane.replaceChildren();
   if (!gitState.historySelectedHash) {
+    const promptAction = currentGitHistoryPromptAction();
     const empty = makeElement('div', 'gx-ph gx-ph-main');
     empty.append(
       makeElement('b', '', '选择一条提交查看详情'),
-      makeElement('span', '', '在上方提交列表中点选任意提交，自动展开变更文件与 Diff 预览。'),
+      makeElement('span', '', promptAction?.disabledReason || '在上方提交列表中点选任意提交，自动展开变更文件与 Diff 预览。'),
     );
     pane.appendChild(empty);
     return;
@@ -5266,6 +5335,8 @@ function renderGitHistoryDetailPane(pane) {
       makeElement('span', '', gitState.historySelectedHash.slice(0, 7)),
     );
     pane.appendChild(loading);
+    const promptControl = buildGitHistoryPromptControl(currentGitHistoryPromptAction());
+    if (promptControl) pane.appendChild(promptControl);
     return;
   }
 
@@ -5277,6 +5348,8 @@ function renderGitHistoryDetailPane(pane) {
       makeElement('span', '', gitState.historyDetailError || '请重新选择提交或点击顶栏「刷新」。'),
     );
     pane.appendChild(err);
+    const promptControl = buildGitHistoryPromptControl(currentGitHistoryPromptAction());
+    if (promptControl) pane.appendChild(promptControl);
     return;
   }
 
@@ -5316,6 +5389,8 @@ function renderGitHistoryDetailPane(pane) {
   toggleMetaBtn.setAttribute('aria-expanded', String(gitState.metaOpen));
 
   strip.append(copySummaryBtn, toggleMetaBtn);
+  const promptControl = buildGitHistoryPromptControl(currentGitHistoryPromptAction());
+  if (promptControl) strip.appendChild(promptControl);
   pane.appendChild(strip);
 
   // 可展开限高 34% 内滚元信息小面板
@@ -5594,6 +5669,7 @@ async function loadGitCommitDetail(hash, { force = false, preserveFilePath = nul
   const expectedRoot = snapshot?.root;
   if (!expectedRoot) return;
   const normalizedHash = String(hash).toLowerCase();
+  syncGitPromptCommitSelection(normalizedHash);
   if (gitLinkState.source && gitLinkState.source.hash !== normalizedHash) {
     dropGitLinkSourceAndClose('commit-changed', '');
   }
@@ -5739,6 +5815,7 @@ async function loadGitCommits({ reset = true, isRefresh = false } = {}) {
     gitState.historyStatus = 'ready';
     gitState.historyError = null;
 
+    syncGitPromptHistorySnapshot(gitState.historyCommits);
     let retainedCommit = null;
     if (reset) {
       if (previousHash) {
@@ -5748,6 +5825,7 @@ async function loadGitCommits({ reset = true, isRefresh = false } = {}) {
           retainedCommit = reconciled.commit;
         } else {
           gitState.historySelectedHash = null;
+          syncGitPromptCommitSelection(null);
           clearGitHistoryDetailState();
           dropGitLinkSourceAndClose('commit-missing', isRefresh ? `原选中提交「${previousHash.slice(0, 7)}」已不在最新提交列表中。` : '');
           if (isRefresh) {
@@ -5755,9 +5833,13 @@ async function loadGitCommits({ reset = true, isRefresh = false } = {}) {
           }
         }
       } else if (gitState.historyCommits.length === 0) {
+        syncGitPromptCommitSelection(null);
         clearGitHistoryDetailState();
         dropGitLinkSourceAndClose('history-empty', '');
       }
+    }
+    if (gitState.historySelectedHash) {
+      syncGitPromptCommitSelection(gitState.historySelectedHash);
     }
 
     renderGitHistorySearchStatus();
@@ -5791,6 +5873,7 @@ async function loadGitCommits({ reset = true, isRefresh = false } = {}) {
 
 function selectGitCommit(hash) {
   if (!hash) return;
+  if (!syncGitPromptCommitSelection(hash)) return;
   gitState.historySelectedHash = hash;
   for (const row of gitView.querySelectorAll('[data-git-commit-hash]')) {
     if (row.tagName === 'BUTTON') continue;
@@ -7605,6 +7688,10 @@ function renderGitView() {
 
   const main = makeElement('div', 'gx-main');
   const effectiveSubtab = getEffectiveGitSubtab(gitState.subtab, narrow);
+  if (!narrow && effectiveSubtab === 'history'
+    && (data.repoState === 'ready' || data.repoState === 'unborn')) {
+    rootWrap.appendChild(buildGitPromptResultSlot('gx-history-prompt-result'));
+  }
   if (data.repoState === 'subdir-missing' || effectiveSubtab === 'uncommitted') {
     rootWrap.appendChild(buildGitPromptBar());
   }

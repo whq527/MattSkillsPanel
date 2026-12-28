@@ -4,7 +4,7 @@ export const GIT_SUBTABS = Object.freeze(['uncommitted', 'history']);
 
 export const GIT_NARROW_BREAKPOINT = 800;
 
-export const GIT_NARROW_HINT_TEXT = '窄栏仅展示未提交文件清单；如需查看 Diff 或历史，请在宽屏 / 全页入口打开。';
+export const GIT_NARROW_HINT_TEXT = '窄栏仅展示未提交文件清单；如需查看 Diff 或历史，请在宽屏 / 全页入口打开。审查指定提交需在宽屏的「历史」中选择提交后复制审查提示词。';
 
 export const GIT_REPO_STATES = Object.freeze([
   'ready',
