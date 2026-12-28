@@ -1070,3 +1070,73 @@ test('link endpoints enforce same-origin, instance validation, reject injected i
   assert.equal(current.json.source.id, 'ticket:.scratch/beta/issues/05-moved.md');
   assert.equal(current.json.source.featureName, 'beta');
 });
+
+test('link endpoints read the requested observed worktree HEAD and reject unavailable worktrees or missing project subdirectories without fallback', async (t) => {
+  const repo = await initRepo(t, 'main');
+  const beforeProject = await commitFile(repo, 'README.md', 'readme\n', 'chore: before project dir\n');
+  const projectRoot = path.join(repo, 'project');
+  await mkdir(projectRoot, { recursive: true });
+  await putParent(projectRoot, 'alpha');
+  await commitFile(repo, 'project/base.txt', 'base\n', 'chore: add project directory\n');
+  const mainCommit = await commitFile(repo, 'project/work.txt', 'main\n', 'feat: alpha#01 in main worktree\n');
+  const ticketPath = await putTicket(projectRoot, 'alpha', '01-a.md', { title: '1: Worktree links' });
+
+  const wtParent = await createTempDir(t, 'matt-git-links-wt-');
+  const linkedDir = path.join(wtParent, 'linked-wt');
+  await git(repo, ['worktree', 'add', '-b', 'wt-links-branch', linkedDir, 'main']);
+  t.after(async () => {
+    try { await git(repo, ['worktree', 'remove', '--force', linkedDir]); } catch { /* ignore */ }
+  });
+  const linkedCommit = await commitFile(linkedDir, 'project/work.txt', 'linked\n', 'feat: alpha#01 in linked worktree\n');
+  assert.notEqual(linkedCommit, mainCommit);
+  const oldWtDir = path.join(wtParent, 'old-wt');
+  await git(repo, ['worktree', 'add', '-b', 'old-links-branch', oldWtDir, beforeProject]);
+  t.after(async () => {
+    try { await git(repo, ['worktree', 'remove', '--force', oldWtDir]); } catch { /* ignore */ }
+  });
+
+  const panel = await openPanel(t, projectRoot);
+  const status = await postJson(panel, '/api/git/status', {});
+  assert.equal(status.status, 200, status.text);
+  const linked = status.json.worktrees.find((item) => String(item.path).includes('linked-wt'));
+  const oldWt = status.json.worktrees.find((item) => String(item.path).includes('old-wt'));
+  assert.ok(linked, '应发现 linked-wt 工作树');
+  assert.ok(oldWt, '应发现 old-wt 工作树');
+  assert.equal(status.json.observedWorktreeId, status.json.currentWorktreeId);
+
+  const fromMain = await ticketLinks(panel, { id: `ticket:${ticketPath}` });
+  assert.equal(fromMain.worktreeId, status.json.currentWorktreeId);
+  assert.equal(fromMain.scopePrefix, 'project');
+  assert.deepEqual(fromMain.targets.map((target) => target.hash), [mainCommit]);
+
+  const fromLinked = await ticketLinks(panel, { id: `ticket:${ticketPath}`, worktreeId: linked.id });
+  assert.equal(fromLinked.worktreeId, linked.id);
+  assert.equal(fromLinked.scopePrefix, 'project');
+  // linked 工作树 HEAD 基于 main，因此可见 linkedCommit（新）及其祖先 mainCommit（旧）。
+  assert.deepEqual(fromLinked.targets.map((target) => target.hash), [linkedCommit, mainCommit]);
+  assert.deepEqual(fromLinked.targets.map((target) => target.subject), [
+    'feat: alpha#01 in linked worktree',
+    'feat: alpha#01 in main worktree',
+  ]);
+  assert.equal(fromMain.source.id, fromLinked.source.id);
+
+  // 观测工作树缺少项目子目录时拒绝放宽到全仓。
+  const missingSubdir = await postJson(panel, '/api/git/ticket-links', { id: `ticket:${ticketPath}`, worktreeId: oldWt.id });
+  assert.equal(missingSubdir.status, 409, missingSubdir.text);
+  assert.equal(missingSubdir.json.code, 'SUBDIR_MISSING');
+  const missingCommitSubdir = await postJson(panel, '/api/git/commit-links', { hash: mainCommit, worktreeId: oldWt.id });
+  assert.equal(missingCommitSubdir.status, 409, missingCommitSubdir.text);
+  assert.equal(missingCommitSubdir.json.code, 'SUBDIR_MISSING');
+
+  // 失效观测工作树不自动回退到当前工作树。
+  await rm(linkedDir, { recursive: true, force: true });
+  const unavailableTicket = await postJson(panel, '/api/git/ticket-links', { id: `ticket:${ticketPath}`, worktreeId: linked.id });
+  assert.equal(unavailableTicket.status, 409, unavailableTicket.text);
+  assert.equal(unavailableTicket.json.code, 'WORKTREE_UNAVAILABLE');
+  const unavailableCommit = await postJson(panel, '/api/git/commit-links', { hash: mainCommit, worktreeId: linked.id });
+  assert.equal(unavailableCommit.status, 409, unavailableCommit.text);
+  assert.equal(unavailableCommit.json.code, 'WORKTREE_UNAVAILABLE');
+
+  const stillMain = await ticketLinks(panel, { id: `ticket:${ticketPath}` });
+  assert.deepEqual(stillMain.targets.map((target) => target.hash), [mainCommit]);
+});
