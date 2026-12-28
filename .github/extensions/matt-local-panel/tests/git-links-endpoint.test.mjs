@@ -95,6 +95,52 @@ async function craftAmbiguousCommits(repo, parentHash) {
   throw new Error('未能构造 7 位短 SHA 相同的两个提交');
 }
 
+// 通过 git fast-import 写入真实提交历史：每个提交都真实改变工作树文件，
+// 所有对象与引用都来自真实 Git，而不是伪造 `git log` 输出。
+async function importBulkCommits(repo, count) {
+  const chunks = [];
+  const baseTime = 1_767_225_600;
+  for (let index = 1; index <= count; index += 1) {
+    const content = `line ${index}\n`;
+    chunks.push(`blob\nmark :${index}\ndata ${Buffer.byteLength(content, 'utf8')}\n${content}`);
+    const message = index === 1
+      ? 'feat: alpha#01 oldest outside window'
+      : index === 2
+        ? 'feat: alpha#01 newest boundary in window'
+        : `chore: bulk commit ${index}`;
+    const messageBytes = Buffer.byteLength(`${message}\n`, 'utf8');
+    chunks.push(`commit refs/heads/main\nmark :${10_000 + index}\n`
+      + `author Default Author <default@example.com> ${baseTime + index} +0000\n`
+      + `committer Default Author <default@example.com> ${baseTime + index} +0000\n`
+      + `data ${messageBytes}\n${message}\n`);
+    if (index > 1) chunks.push(`from :${10_000 + index - 1}\n`);
+    chunks.push(`M 100644 :${index} work.txt\n\n`);
+  }
+  await gitWithInput(repo, ['fast-import', '--quiet'], chunks.join(''));
+  await git(repo, ['checkout', '-f', 'main']);
+  const hashes = (await git(repo, ['rev-list', '--reverse', 'main'])).trim().split(/\r?\n/);
+  assert.equal(hashes.length, count);
+  return hashes;
+}
+
+// 最高允许入口（createPanelServer 的 gitRunner 选项）的替身：除 `git log` 外全部转交真实 git。
+// 用于触发难以稳定构造的历史读取失败，不替换任何 Git 解析逻辑。
+function createRealGitRunner() {
+  return ({ args, cwd, env }) => new Promise((resolve, reject) => {
+    const child = spawn('git', args, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = [];
+    const err = [];
+    child.stdout.on('data', (chunk) => out.push(chunk));
+    child.stderr.on('data', (chunk) => err.push(chunk));
+    child.once('error', reject);
+    child.once('close', (code) => resolve({
+      exitCode: typeof code === 'number' ? code : 1,
+      stdoutBuffer: Buffer.concat(out),
+      stderr: Buffer.concat(err).toString('utf8'),
+    }));
+  });
+}
+
 async function createTempDir(t, prefix = 'matt-git-links-') {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -757,4 +803,157 @@ test('ticket-links validates SHAs against the local repository and project direc
   const rejected = await postJson(panel, '/api/git/commit-links', { hash: base });
   assert.equal(rejected.status, 404, rejected.text);
   assert.equal(rejected.json.code, 'COMMIT_NOT_FOUND');
+});
+
+test('ticket-links reverse-scans only HEAD-reachable commits, while directly written SHAs can resolve commits from another branch', async (t) => {
+  const repo = await initRepo(t, 'main');
+  await putParent(repo, 'alpha');
+  await commitFile(repo, 'work.txt', 'one\n', 'chore: main one\n');
+  await git(repo, ['checkout', '-b', 'side']);
+  const sideCommit = await commitFile(repo, 'work.txt', 'side\n', 'feat: alpha#01 only on side branch\n');
+  await git(repo, ['checkout', 'main']);
+  await commitFile(repo, 'work.txt', 'two\n', 'chore: main head\n');
+  const historyTicket = await putTicket(repo, 'alpha', '01-a.md', { title: '1: History only' });
+  const directTicket = await putTicket(repo, 'alpha', '02-b.md', {
+    title: '2: Direct side SHA',
+    body: `Side branch commit ${sideCommit}`,
+  });
+
+  const panel = await openPanel(t, repo);
+  const historyOnly = await ticketLinks(panel, { id: `ticket:${historyTicket}` });
+  assert.equal(historyOnly.status, 'none');
+  assert.equal(historyOnly.complete, true);
+  assert.deepEqual(historyOnly.targets, []);
+  assert.deepEqual(historyOnly.unresolved, []);
+  assert.deepEqual(historyOnly.reasons, []);
+  assert.equal(historyOnly.scanned.historyCommits, 2);
+  assert.equal(historyOnly.scanned.ticketShaReferences, 0);
+
+  const direct = await ticketLinks(panel, { id: `ticket:${directTicket}` });
+  assert.equal(direct.status, 'found');
+  assert.equal(direct.complete, true);
+  assert.deepEqual(direct.targets.map((target) => target.hash), [sideCommit]);
+  assert.deepEqual(direct.targets[0].sources.map((source) => [source.sourceSide, source.origin, source.referenceType]), [
+    ['ticket', 'direct', 'commit-sha'],
+  ]);
+  assert.equal(direct.targets[0].subject, 'feat: alpha#01 only on side branch');
+  assert.equal(direct.scanned.historyCommits, 2);
+  assert.equal(direct.scanned.ticketShaReferences, 1);
+  assert.deepEqual(direct.candidates, []);
+  assert.deepEqual(direct.unresolved, []);
+});
+
+test('ticket-links history scan only includes HEAD commits that touch the project directory', async (t) => {
+  const repo = await initRepo(t);
+  const projectRoot = path.join(repo, 'project');
+  await mkdir(projectRoot, { recursive: true });
+  await putParent(projectRoot, 'alpha');
+  await commitFile(repo, 'other/a.txt', 'a\n', 'chore: outside one\n');
+  await commitFile(repo, 'project/a.txt', 'a\n', 'chore: inside one\n');
+  await commitFile(repo, 'other/b.txt', 'b\n', 'feat: alpha#01 outside only\n');
+  const insideCommit = await commitFile(repo, 'project/b.txt', 'b\n', 'feat: alpha#01 inside project\n');
+  const ticketPath = await putTicket(projectRoot, 'alpha', '01-a.md', { title: '1: Project-scoped history' });
+
+  const panel = await openPanel(t, projectRoot);
+  const result = await ticketLinks(panel, { id: `ticket:${ticketPath}` });
+  assert.equal(result.scopePrefix, 'project');
+  assert.equal(result.status, 'found');
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.targets.map((target) => target.hash), [insideCommit]);
+  assert.equal(result.targets[0].sources[0].sourceSide, 'commit');
+  // outside-one / outside-only are outside the project directory and must not be scanned at all.
+  assert.equal(result.scanned.historyCommits, 2);
+  assert.deepEqual(result.unresolved, []);
+});
+
+test('ticket-links stops after the real 5000-commit window, marks partial, keeps in-window hits and still resolves direct SHAs outside the window', async (t) => {
+  const repo = await initRepo(t);
+  await putParent(repo, 'alpha');
+  const hashes = await importBulkCommits(repo, 5001);
+  const oldest = hashes[0];
+  const boundary = hashes[1];
+  const ticketPath = await putTicket(repo, 'alpha', '01-a.md', {
+    title: '1: Direct SHA bypasses window',
+    body: `Oldest direct ${oldest}`,
+  });
+
+  const panel = await openPanel(t, repo);
+  const result = await ticketLinks(panel, { id: `ticket:${ticketPath}` });
+  assert.equal(result.status, 'partial');
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.reasons.map((reason) => reason.code), ['history-commit-limit']);
+  assert.match(result.reasons[0].message, /可能不完整/);
+  assert.equal(result.scanned.historyCommits, 5000);
+  assert.equal(result.scanned.historyScanLimit, 5000);
+  assert.deepEqual(result.targets.map((target) => target.hash), [boundary, oldest]);
+  assert.deepEqual(result.targets[0].sources.map((source) => [source.sourceSide, source.origin, source.referenceType, source.reference]), [
+    ['commit', 'reverse', 'feature-ticket', 'alpha#01'],
+  ]);
+  assert.deepEqual(result.targets[1].sources.map((source) => [source.sourceSide, source.origin, source.referenceType, source.reference]), [
+    ['ticket', 'direct', 'commit-sha', oldest],
+  ]);
+  assert.equal(result.targets[0].subject, 'feat: alpha#01 newest boundary in window');
+  assert.equal(result.targets[1].subject, 'feat: alpha#01 oldest outside window');
+  assert.deepEqual(result.candidates, []);
+  assert.deepEqual(result.unresolved, []);
+});
+
+test('ticket-links marks partial with history-timeout, history-byte-limit, and history-read-failed while keeping directly found targets', async (t) => {
+  const repo = await initRepo(t);
+  await putParent(repo, 'alpha');
+  await commitFile(repo, 'work.txt', 'one\n', 'feat: alpha#02 oldest\n');
+  await commitFile(repo, 'work.txt', 'two\n', 'chore: middle\n');
+  await commitFile(repo, 'work.txt', 'three\n', 'chore: middle two\n');
+  const newest = await commitFile(repo, 'work.txt', 'four\n', 'feat: alpha#02 newest\n');
+  const directTicket = await putTicket(repo, 'alpha', '01-a.md', {
+    title: '1: Direct newest',
+    body: `Direct ${newest} only.`,
+  });
+  const historyTicket = await putTicket(repo, 'alpha', '02-b.md', { title: '2: History only' });
+
+  // 1) Scan-count boundary at 2: only the newest matching commit inside the scanned window is kept.
+  const scanPanel = await openPanel(t, repo, { gitOptions: { historyMaxScan: 2 } });
+  const scanResult = await ticketLinks(scanPanel, { id: `ticket:${historyTicket}` });
+  assert.equal(scanResult.status, 'partial');
+  assert.equal(scanResult.complete, false);
+  assert.deepEqual(scanResult.reasons.map((reason) => reason.code), ['history-commit-limit']);
+  assert.equal(scanResult.scanned.historyScanLimit, 2);
+  assert.equal(scanResult.scanned.historyCommits, 2);
+  assert.deepEqual(scanResult.targets.map((target) => target.hash), [newest]);
+
+  // 2) Timeout: the direct SHA target survives even though history times out.
+  const timeoutPanel = await openPanel(t, repo, { gitOptions: { historyTimeoutMs: 1 } });
+  const timeoutResult = await ticketLinks(timeoutPanel, { id: `ticket:${directTicket}` });
+  assert.equal(timeoutResult.status, 'partial');
+  assert.equal(timeoutResult.complete, false);
+  assert.ok(timeoutResult.reasons.some((reason) => reason.code === 'history-timeout'));
+  assert.deepEqual(timeoutResult.targets.map((target) => target.hash), [newest]);
+  assert.deepEqual(timeoutResult.targets[0].sources.map((source) => [source.sourceSide, source.origin]), [['ticket', 'direct']]);
+
+  // 3) Raw-byte fuse: the direct SHA target survives even when the history stream is cut short.
+  const bytePanel = await openPanel(t, repo, { gitOptions: { historyMaxBytes: 64 } });
+  const byteResult = await ticketLinks(bytePanel, { id: `ticket:${directTicket}` });
+  assert.equal(byteResult.status, 'partial');
+  assert.equal(byteResult.complete, false);
+  assert.ok(byteResult.reasons.some((reason) => reason.code === 'history-byte-limit'));
+  assert.equal(byteResult.scanned.historyBytesRead, 64);
+  assert.deepEqual(byteResult.targets.map((target) => target.hash), [newest]);
+  assert.equal(byteResult.scanned.historyScanLimit, 5000);
+
+  // 4) History read failure via the real-Git-delegating runner injected at the panel server entry.
+  const realRunner = createRealGitRunner();
+  const failingRunner = (request) => (request.args.includes('log')
+    ? { exitCode: 128, stdout: '', stderr: 'fatal: simulated history read failure\n' }
+    : realRunner(request));
+  const failingPanel = await openPanel(t, repo, { gitRunner: failingRunner });
+  const failingResult = await ticketLinks(failingPanel, { id: `ticket:${directTicket}` });
+  assert.equal(failingResult.status, 'partial');
+  assert.equal(failingResult.complete, false);
+  assert.ok(failingResult.reasons.some((reason) => reason.code === 'history-read-failed'));
+  assert.match(
+    failingResult.reasons.find((reason) => reason.code === 'history-read-failed').message,
+    /simulated history read failure/,
+  );
+  assert.deepEqual(failingResult.targets.map((target) => target.hash), [newest]);
+  assert.deepEqual(failingResult.targets[0].sources.map((source) => [source.sourceSide, source.origin]), [['ticket', 'direct']]);
 });
