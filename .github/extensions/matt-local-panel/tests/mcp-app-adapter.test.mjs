@@ -13,6 +13,7 @@ import {
   createMcpAppHostAdapter,
 } from '../mcp-app-host-adapter.mjs';
 import {
+  CLIPBOARD_CHANNELS,
   REQUIRED_TRANSPORT_METHODS,
   createHostSession,
   createPreferenceCoordinator,
@@ -919,7 +920,8 @@ test('MCP App adapter enforces 3-tier clipboard fallback without falsely claimin
   const host1 = createHostSession(adapter1);
 
   assert.equal(host1.transport.getSkillReference, undefined);
-  await host1.writeClipboard('/implement\n.scratch/demo/issues/01.md');
+  const browserResult = await host1.writeClipboard('/implement\n.scratch/demo/issues/01.md');
+  assert.deepEqual(browserResult, CLIPBOARD_CHANNELS.browser);
   assert.deepEqual(browserWrites, ['/implement\n.scratch/demo/issues/01.md']);
   assert.equal(client1.callLog.filter((entry) => entry.name === 'panel_write_clipboard').length, 0);
   assert.deepEqual(systemClipboardWrites, []);
@@ -936,7 +938,8 @@ test('MCP App adapter enforces 3-tier clipboard fallback without falsely claimin
   const host2 = createHostSession(adapter2);
 
   const chinesePrompt = '/implement\n中文多行提示词 "quoted"\n第三行';
-  await host2.writeClipboard(chinesePrompt);
+  const fallbackResult = await host2.writeClipboard(chinesePrompt);
+  assert.deepEqual(fallbackResult, CLIPBOARD_CHANNELS.system);
   assert.equal(client2.callLog.filter((entry) => entry.name === 'panel_write_clipboard').length, 1);
   assert.deepEqual(systemClipboardWrites, [chinesePrompt]);
 
@@ -949,7 +952,8 @@ test('MCP App adapter enforces 3-tier clipboard fallback without falsely claimin
   t.after(() => adapter2b.dispose());
   const host2b = createHostSession(adapter2b);
 
-  await host2b.writeClipboard('/tdd');
+  const fallbackAbsentResult = await host2b.writeClipboard('/tdd');
+  assert.deepEqual(fallbackAbsentResult, CLIPBOARD_CHANNELS.system);
   assert.equal(client2b.callLog.filter((entry) => entry.name === 'panel_write_clipboard').length, 1);
   assert.deepEqual(systemClipboardWrites, [chinesePrompt, '/tdd']);
 
@@ -986,7 +990,8 @@ test('Codex clipboard and file actions use host protocols and retain preview fal
   const adapter = createMcpAppHostAdapter({ app: client.app, clipboard: { writeText: async () => assert.fail('Codex must bypass iframe clipboard') } });
   t.after(() => adapter.dispose());
   await createHostSession(adapter).transport.getSession();
-  await adapter.clipboard.writeText('prompt text');
+  const codexResult = await adapter.clipboard.writeText('prompt text');
+  assert.deepEqual(codexResult, CLIPBOARD_CHANNELS.codex);
   assert.equal(clipboardWrites, 1);
   denyClipboard = true;
   await assert.rejects(adapter.clipboard.writeText('select this complete prompt'), { code: 'MANUAL_CLIPBOARD_COPY_REQUIRED' });

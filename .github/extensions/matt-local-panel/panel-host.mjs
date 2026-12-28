@@ -29,6 +29,27 @@ export const FONT_SIZE_SPECS = Object.freeze([
 
 export const MANUAL_CLIPBOARD_COPY_REQUIRED = 'MANUAL_CLIPBOARD_COPY_REQUIRED';
 
+// 真实复制结果必须携带实际生效的通道；不得把未报告的宿主或回退通道伪称为浏览器剪贴板。
+export const CLIPBOARD_CHANNELS = Object.freeze({
+  browser: Object.freeze({ channel: 'browser', label: '浏览器剪贴板（navigator.clipboard.writeText）' }),
+  codex: Object.freeze({ channel: 'codex', label: 'Codex 桌面端通道（panel_write_clipboard）' }),
+  system: Object.freeze({ channel: 'system', label: '本地系统剪贴板（panel_write_clipboard）' }),
+  unknown: Object.freeze({ channel: 'unknown', label: '宿主未报告复制通道' }),
+});
+
+export function normalizeClipboardResult(result) {
+  if (result && typeof result === 'object'
+    && typeof result.channel === 'string' && result.channel.trim()) {
+    const channel = result.channel.trim();
+    const known = CLIPBOARD_CHANNELS[channel];
+    const label = typeof result.label === 'string' && result.label.trim()
+      ? result.label.trim()
+      : (known?.label || channel);
+    return Object.freeze({ channel, label });
+  }
+  return CLIPBOARD_CHANNELS.unknown;
+}
+
 export const DEFAULT_UI_PREFERENCES = Object.freeze({
   theme: 'system',
   baseFontSize: 14,
@@ -210,7 +231,7 @@ export function createHostSession(adapter) {
       if (typeof text !== 'string') {
         throw new TypeError('剪贴板写入内容必须是字符串。');
       }
-      await adapter.clipboard.writeText(text);
+      return normalizeClipboardResult(await adapter.clipboard.writeText(text));
     },
     async openMarkdownFile(item) {
       return adapter.files.openMarkdown(item);
