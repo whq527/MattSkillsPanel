@@ -518,6 +518,25 @@ test('审查指定提交在窄栏、未选提交、非历史、尚无首次提�
   }, 'reviewAll').available, true);
 });
 
+test('读取指定提交详情失败时禁用并说明读取失败原因，不误报为仍在加载', () => {
+  const state = loadContext();
+  const commit = commitsPayload()[0];
+  const result = getGitPromptAction({
+    context: state,
+    selection: { commit: commit.hash },
+    configuration: defaultConfiguration,
+    isNarrow: false,
+    subtab: 'history',
+    commitDetail: null,
+    commitDetailError: 'fatal: unable to read commit object',
+  }, 'reviewCommit');
+
+  assert.equal(result.available, false);
+  assert.equal(result.disabledReason, GIT_PROMPT_REASONS.commitDetailError);
+  assert.equal(result.text, undefined);
+  assert.doesNotMatch(result.disabledReason, /正在读取|请稍后/);
+});
+
 test('观测目标不可用或不存在的状态禁用全部动作并保留明确原因，不回退到仓库根目录', () => {
   const cases = [
     {

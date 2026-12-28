@@ -13,6 +13,7 @@ import {
   beginGitSnapshotRequest,
   createGitTargetContext,
   selectGitFile,
+  selectGitCommit,
   stageGitPromptResult,
   markGitPromptResultCopied,
 } from '../git-view-state.mjs';
@@ -298,4 +299,70 @@ test('刷新消失的选择清空文件动作与待用结果，已复制成功�
   assert.equal(modelOf(before).fileRow[0].disabledReason, GIT_PROMPT_REASONS.noFileSelected);
   assert.equal(modelOf(before).byId.reviewFile.available, false);
   assert.equal(before.state.pendingPrompts.length, 0, '已复制成功项不再保留待用作废记录');
+});
+
+test('指定提交审查随共享选择改选作废，刷新移除提交后清空旧选择与待用结果并提示', () => {
+  const first = '1111111111111111111111111111111111111111';
+  const second = '2222222222222222222222222222222222222222';
+  const commits = [
+    { hash: first, shortHash: '1111111', subject: 'first' },
+    { hash: second, shortHash: '2222222', subject: 'second' },
+  ];
+  const context = loadContext({
+    commits,
+    status: statusPayload({ groups: { unstaged: [entry('unstaged', 'src/worktree-only.js')] } }),
+  });
+  const detail = (hash) => ({
+    hash,
+    files: [{ status: 'M', path: 'src/commit-only.js', oldPath: null }],
+    filesTruncated: false,
+    totalFileCount: 1,
+  });
+  assert.equal(selectGitCommit(context.state, first).accepted, true);
+  const firstAction = modelOf(context, {
+    subtab: 'history',
+    selection: { commit: first },
+    commitDetail: detail(first),
+  }).byId.reviewCommit;
+  assert.equal(firstAction.available, true);
+  assert.ok(firstAction.text.includes(`完整 SHA：${first}`));
+  assert.ok(firstAction.text.endsWith(`\n${firstAction.boundary}`));
+  assert.doesNotMatch(firstAction.text, /src\/commit-only\.js|src\/worktree-only\.js|\bdiff\b/i);
+
+  stageGitPromptResult(context.state, {
+    id: 'failed-first-commit',
+    kind: 'commit',
+    hash: first,
+    text: firstAction.text,
+  });
+  const switched = selectGitCommit(context.state, second);
+  assert.equal(switched.changed, true);
+  assert.deepEqual(switched.clearedPromptIds, ['failed-first-commit']);
+  assert.equal(context.state.selection.commit, second);
+  assert.equal(context.state.pendingPrompts.length, 0);
+
+  stageGitPromptResult(context.state, {
+    id: 'failed-second-commit',
+    kind: 'commit',
+    hash: second,
+    text: 'old commit review',
+  });
+  const generation = beginGitSnapshotRequest(context.state);
+  const refreshed = applyGitSnapshot(context.state, generation, {
+    status: statusPayload({ groups: { unstaged: [entry('unstaged', 'src/worktree-only.js')] } }),
+    commits: [{ hash: first, shortHash: '1111111', subject: 'first' }],
+  });
+  assert.equal(refreshed.applied, true);
+  assert.deepEqual(refreshed.clearedPromptIds, ['failed-second-commit']);
+  assert.equal(refreshed.clearedSelection.commit, second);
+  assert.equal(context.state.selection.commit, null);
+  assert.equal(context.state.pendingPrompts.length, 0);
+  assert.match(refreshed.notice.message, /提示词结果已清空/);
+  const afterRemoval = modelOf(context, {
+    subtab: 'history',
+    commitDetail: detail(second),
+  }).byId.reviewCommit;
+  assert.equal(afterRemoval.available, false);
+  assert.equal(afterRemoval.disabledReason, GIT_PROMPT_REASONS.noCommitSelected);
+  assert.equal(afterRemoval.text, undefined);
 });

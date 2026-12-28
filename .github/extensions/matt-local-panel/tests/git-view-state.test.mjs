@@ -579,7 +579,7 @@ test('narrow mode presentation helpers preserve subtab memory, compact subdir ba
   assert.equal(GIT_NARROW_BREAKPOINT, 800);
   assert.equal(
     GIT_NARROW_HINT_TEXT,
-    '窄栏仅展示未提交文件清单；如需查看 Diff 或历史，请在宽屏 / 全页入口打开。',
+    '窄栏仅展示未提交文件清单；如需查看 Diff 或历史，请在宽屏 / 全页入口打开。审查指定提交需在宽屏的「历史」中选择提交后复制审查提示词。',
   );
 
   // Shrinking to <=800px forces effective subtab to uncommitted without mutating stored subtab

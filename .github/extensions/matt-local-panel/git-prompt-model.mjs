@@ -23,6 +23,7 @@ export const GIT_PROMPT_REASONS = Object.freeze({
   commitMissing: '所选提交已不存在，请重新选择。',
   unborn: '尚无首次提交，无法审查指定提交。',
   commitDetailPending: '正在读取该提交在项目内的变更，请稍后再试。',
+  commitDetailError: '读取该提交在项目内的变更失败，无法确认范围，请刷新或重新选择提交后重试。',
   commitNoChanges: '该提交在当前项目目录内没有变更。',
   commitNoFullHash: '所选提交缺少完整 SHA，无法生成审查提示词。',
 });
@@ -130,6 +131,9 @@ function resolveView(input = {}) {
     isNarrow: Boolean(input.isNarrow),
     subtab: input.subtab === 'history' ? 'history' : 'uncommitted',
     commitDetail: input.commitDetail && typeof input.commitDetail === 'object' ? input.commitDetail : null,
+    commitDetailError: typeof input.commitDetailError === 'string' && input.commitDetailError.trim()
+      ? input.commitDetailError.trim()
+      : null,
     action: input.action,
   };
 }
@@ -399,6 +403,9 @@ function buildAction(view, actionId) {
     }
     const detail = view.commitDetail;
     if (!detail) {
+      if (view.commitDetailError) {
+        return unavailableResult(definition, GIT_PROMPT_REASONS.commitDetailError, view);
+      }
       return unavailableResult(definition, GIT_PROMPT_REASONS.commitDetailPending, view);
     }
     const selectedFull = /^[0-9a-f]{40}$/.test(selected) ? selected : null;
