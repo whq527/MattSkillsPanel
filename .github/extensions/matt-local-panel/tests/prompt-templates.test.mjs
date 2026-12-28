@@ -160,6 +160,58 @@ test('default Git templates do not name skills or demand Chinese commit messages
   assert.doesNotMatch(commit, /中文|标题|正文格式|只读|禁止提交|不能提交|不要提交|单次提交/);
 });
 
+test('Git template preview shows the draft task body followed by the representative panel context', () => {
+  const draft = '自定义审查任务正文。';
+  assert.equal(previewPromptTemplate('git.review', draft), [
+    draft,
+    '',
+    '当前项目（票据归属）：C:/example/project',
+    '观测工作树：D:/worktrees/example',
+    '执行目录：D:/worktrees/example',
+    '范围：仅限下列文件的合并冲突部分',
+    '相对路径：src/conflict.js',
+    '原路径：src/legacy/conflict.js',
+    '存在合并冲突，请重点关注冲突内容。',
+    '执行时只读取上述范围的实际内容。若目标失效或范围为空，请说明并停止，不得扩大范围。只读，不修改文件、不提交、不推送、不建票。',
+  ].join('\n'));
+  assert.equal(previewPromptTemplate('git.commit', '自定义提交任务正文。'), [
+    '自定义提交任务正文。',
+    '',
+    '当前项目（票据归属）：C:/example/project',
+    '观测工作树：D:/worktrees/example',
+    '执行目录：D:/worktrees/example',
+    '范围：全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）',
+    '执行时只处理上述范围内的改动。若目标失效或范围为空，请说明并停止，不得扩大范围。不推送、不改动范围外内容、不建票。',
+  ].join('\n'));
+});
+
+test('Git template preview and validation expand shared snippets without changing the panel context', () => {
+  const configuration = {
+    ...defaultPromptConfiguration,
+    overrides: {
+      ...defaultPromptConfiguration.overrides,
+      'shared.firstPrinciples': '自定义共享原则。',
+    },
+  };
+  const draft = '自定义审查任务。\n{{shared:firstPrinciples}}';
+  assert.equal(validatePromptTemplate('git.review', draft, configuration), true);
+  const preview = previewPromptTemplate('git.review', draft, configuration);
+  assert.ok(preview.startsWith('自定义审查任务。\n自定义共享原则。\n\n当前项目（票据归属）：C:/example/project\n'));
+  assert.match(preview, /范围：仅限下列文件的合并冲突部分/);
+  assert.throws(
+    () => validatePromptTemplate('git.commit', '自定义提交任务。\n{repo}', configuration),
+    /当前提示词入口无法提供.*\{repo\}/,
+  );
+  assert.throws(
+    () => validatePromptTemplate('git.review', '', configuration),
+    /提示词正文不能为空/,
+  );
+  assert.throws(
+    () => validatePromptTemplate('git.unknown', '未知模板。', configuration),
+    /未知提示词模板：git\.unknown/,
+  );
+});
+
 test('the default map-to-spec prompt covers the safe handoff contract', () => {
   const text = listPromptTemplates().find(({ id }) => id === 'mapToSpec').text;
   // 先防重复：交棒记录与已有规格分别覆盖正常、不一致、双信号与不可确认的规格。
@@ -645,6 +697,111 @@ test('the HTTP editor previews without side effects and saves only under the ext
   const reloaded = await (await fetch(new URL('/api/prompt-templates', reloadedPanel.url))).json();
   assert.equal(reloaded.config.overrides[template.id], customized);
   assert.match(buildCopyPrompt('newWayfinder', 'E:\\demo', reloaded.config), /^\/custom-wayfinder/);
+});
+
+test('the HTTP Git template catalog previews, validates, saves under the panel data directory and reloads without touching the workspace', async (t) => {
+  const dataDirectory = await createDirectory(t, false);
+  const workspaceDirectory = await createDirectory(t, false);
+  const panel = await createPanelServer({ dataDirectory, env: {} });
+  t.after(() => panel.close());
+  const configPath = path.join(dataDirectory, 'prompt-templates.json');
+  const workspaceConfigPath = path.join(workspaceDirectory, 'prompt-templates.json');
+
+  const catalogResponse = await fetch(new URL('/api/prompt-templates', panel.url));
+  const catalog = await catalogResponse.json();
+  assert.equal(catalogResponse.status, 200);
+  assert.equal(catalog.filePath, path.resolve(configPath));
+  assert.equal(catalog.templateSetVersion, 16);
+  const templates = new Map(catalog.items.map((item) => [item.id, item]));
+  for (const [id, label, text] of [
+    ['git.review', '审查当前改动', '请审查下面的改动，按严重程度列出有依据的问题、影响及文件位置。没有发现问题时说明剩余风险。'],
+    ['git.summary', '总结当前改动', '请按目的总结下面的改动，列出用户可见的变化、涉及的模块和待确认事项。'],
+    ['git.commit', '提交', '请提交下面范围内的改动。如果包含多个独立主题，可以分成多批提交。'],
+    ['git.reviewCommit', '审查指定提交', '请审查下面指定提交在项目内的全部变更，按严重程度列出问题、证据和文件位置。不要混入工作区改动。'],
+  ]) {
+    assert.deepEqual(templates.get(id), { id, label, group: 'Git 动作', text });
+    assert.doesNotMatch(text, /\{\{shared:|\bskill\b/i);
+  }
+  await assert.rejects(readFile(configPath), { code: 'ENOENT' });
+  await assert.rejects(readFile(workspaceConfigPath), { code: 'ENOENT' });
+
+  const selected = await postPanel(panel, '/api/select-root', { root: workspaceDirectory });
+  assert.equal(selected.status, 200);
+  const draft = '自定义 HTTP 审查任务正文。';
+  const previewResponse = await postPanel(panel, '/api/prompt-templates/preview', {
+    id: 'git.review',
+    text: draft,
+  });
+  const preview = await previewResponse.json();
+  assert.equal(previewResponse.status, 200);
+  assert.equal(preview.text, [
+    draft,
+    '',
+    '当前项目（票据归属）：C:/example/project',
+    '观测工作树：D:/worktrees/example',
+    '执行目录：D:/worktrees/example',
+    '范围：仅限下列文件的合并冲突部分',
+    '相对路径：src/conflict.js',
+    '原路径：src/legacy/conflict.js',
+    '存在合并冲突，请重点关注冲突内容。',
+    '执行时只读取上述范围的实际内容。若目标失效或范围为空，请说明并停止，不得扩大范围。只读，不修改文件、不提交、不推送、不建票。',
+  ].join('\n'));
+  await assert.rejects(readFile(configPath), { code: 'ENOENT' });
+  await assert.rejects(readFile(workspaceConfigPath), { code: 'ENOENT' });
+
+  for (const [invalid, pattern] of [
+    [{ id: 'git.review', text: '' }, /提示词正文不能为空/],
+    [{ id: 'git.commit', text: '提交。\n{repo}' }, /当前提示词入口无法提供.*\{repo\}/],
+    [{ id: 'git.unknown', text: '任务。' }, /未知提示词模板：git\.unknown/],
+  ]) {
+    const previewError = await postPanel(panel, '/api/prompt-templates/preview', invalid);
+    const previewBody = await previewError.json();
+    assert.equal(previewError.status, 400);
+    assert.match(previewBody.error, pattern);
+    const saveError = await postPanel(panel, '/api/prompt-templates/save', invalid);
+    const saveBody = await saveError.json();
+    assert.equal(saveError.status, 400);
+    assert.match(saveBody.error, pattern);
+  }
+  await assert.rejects(readFile(configPath), { code: 'ENOENT' });
+
+  const sharedDraft = '自定义 Git 共享片段。';
+  const sharedSave = await postPanel(panel, '/api/prompt-templates/save', {
+    id: 'shared.firstPrinciples',
+    text: sharedDraft,
+  });
+  assert.equal(sharedSave.status, 200);
+  const saveResponse = await postPanel(panel, '/api/prompt-templates/save', {
+    id: 'git.review',
+    text: '保存后的审查任务。\n{{shared:firstPrinciples}}',
+  });
+  const saved = await saveResponse.json();
+  assert.equal(saveResponse.status, 200);
+  assert.equal(saved.config.overrides['git.review'], '保存后的审查任务。\n{{shared:firstPrinciples}}');
+  assert.equal(saved.config.overrides['shared.firstPrinciples'], sharedDraft);
+  const savedFile = JSON.parse(await readFile(configPath, 'utf8'));
+  assert.equal(savedFile.templateSetVersion, 16);
+  assert.equal(savedFile.overrides['git.review'], saved.config.overrides['git.review']);
+  assert.equal(savedFile.overrides['shared.firstPrinciples'], sharedDraft);
+  await assert.rejects(readFile(workspaceConfigPath), { code: 'ENOENT' });
+
+  await panel.close();
+  const reloadedPanel = await createPanelServer({ dataDirectory, env: {} });
+  t.after(() => reloadedPanel.close());
+  const reloadedCatalog = await (await fetch(new URL('/api/prompt-templates', reloadedPanel.url))).json();
+  const reloadedReview = reloadedCatalog.items.find(({ id }) => id === 'git.review');
+  assert.equal(reloadedReview.text, saved.config.overrides['git.review']);
+  const reloadedPreviewResponse = await postPanel(reloadedPanel, '/api/prompt-templates/preview', {
+    id: 'git.review',
+    text: reloadedReview.text,
+  });
+  const reloadedPreview = await reloadedPreviewResponse.json();
+  assert.equal(reloadedPreviewResponse.status, 200);
+  assert.ok(reloadedPreview.text.startsWith(`保存后的审查任务。\n${sharedDraft}\n\n当前项目（票据归属）：C:/example/project\n`));
+  assert.match(reloadedPreview.text, /范围：仅限下列文件的合并冲突部分/);
+  assert.equal((await loadPromptConfiguration(dataDirectory, { defaultsDirectory: extensionDirectory })).config.overrides['git.review'],
+    saved.config.overrides['git.review']);
+  await assert.rejects(readFile(workspaceConfigPath), { code: 'ENOENT' });
 });
 
 test('Codex copy expands shared text once per skill and preserves links, paths and dynamic values', async () => {

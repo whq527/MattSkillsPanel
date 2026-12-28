@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   CONTAINER_TEMPLATES, GIT_TEMPLATES, OTHER_TEMPLATES, SHORTCUT_TEMPLATES, TICKET_TEMPLATES,
 } from './action-templates.mjs';
+import { buildGitPromptPreview } from './git-prompt-model.mjs';
 import { expandShared, COPY_PROMPT_IDS } from './prompts.mjs';
 import { promptSharedSections, promptTemplateText } from './prompt-overrides.mjs';
 
@@ -55,6 +56,7 @@ const GIT_LABELS = Object.freeze({
   commit: '提交',
   reviewCommit: '审查指定提交',
 });
+const GIT_TEMPLATE_IDS = new Set(Object.values(GIT_TEMPLATES).map(({ template }) => template));
 const COPY_RUNTIME_PARAMETERS = Object.freeze({
   newWayfinder: ['repo'],
   newSpec: ['repo'],
@@ -392,6 +394,9 @@ export function previewPromptTemplate(id, text, configuration) {
     ...configuration,
     overrides: { ...configuration.overrides, [id]: text },
   };
+  if (GIT_TEMPLATE_IDS.has(id)) {
+    return buildGitPromptPreview(id, previewConfiguration);
+  }
   const expanded = expandShared(
     promptTemplateText(previewConfiguration, id),
     promptSharedSections(previewConfiguration),
