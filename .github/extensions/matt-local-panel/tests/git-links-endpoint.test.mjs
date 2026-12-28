@@ -216,3 +216,143 @@ test('POST /api/git/commit-links resolves a standalone #NN only when the whole p
   assert.equal(result.targets[0].sources[0].referenceType, 'bare-ticket');
   assert.equal(result.targets[0].sources[0].reference, '#005');
 });
+
+test('commit-links lists all same-number tickets as ambiguity candidates last, and reports cross-repo or missing references without guessing', async (t) => {
+  const workspace = await initRepo(t);
+  for (const feature of ['alpha', 'beta', 'gamma']) await putParent(workspace, feature);
+  const alphaA = await putTicket(workspace, 'alpha', '07-a.md', { title: '7: Alpha A' });
+  const alphaB = await putTicket(workspace, 'alpha', '07-b.md', { title: '7: Alpha B' });
+  const betaC = await putTicket(workspace, 'beta', '07-c.md', { title: '7: Beta C' });
+  const gammaTicket = await putTicket(workspace, 'gamma', '03-a.md', { title: '3: Gamma only' });
+  const commitHash = await commitFile(
+    workspace,
+    'work.txt',
+    'one\n',
+    'feat: gamma#03 plus (#07) and alpha#07 and other/repo#07 and alpha#99\n',
+  );
+
+  const panel = await openPanel(t, workspace);
+  const result = await commitLinks(panel, { hash: commitHash });
+
+  assert.equal(result.status, 'found');
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.targets.map((target) => target.id), [`ticket:${gammaTicket}`]);
+  assert.deepEqual(
+    result.candidates.map((target) => target.id),
+    [`ticket:${alphaA}`, `ticket:${alphaB}`, `ticket:${betaC}`],
+  );
+  assert.ok(result.targets.every((target) => target.ambiguous === false));
+  assert.ok(result.candidates.every((target) => target.ambiguous === true));
+  assert.ok(result.candidates.every((target) => target.ambiguity?.code && target.ambiguity?.message));
+  assert.ok(result.candidates.every((target) => target.sortKey[0] === 1));
+  assert.ok(result.targets.every((target) => target.sortKey[0] === 0));
+
+  // Bare (#07) hit all three tickets; alpha#07 added another source to the two alpha tickets only.
+  const byId = new Map(result.candidates.map((target) => [target.id, target]));
+  assert.equal(byId.get(`ticket:${alphaA}`).sources.length, 2);
+  assert.equal(byId.get(`ticket:${alphaB}`).sources.length, 2);
+  assert.equal(byId.get(`ticket:${betaC}`).sources.length, 1);
+  assert.deepEqual(
+    byId.get(`ticket:${alphaA}`).sources.map((source) => source.reference),
+    ['#07', 'alpha#07'],
+  );
+  assert.equal(byId.get(`ticket:${alphaA}`).ambiguity.code, 'multiple-tickets-same-number');
+
+  // Cross-repo reference never falls back to its trailing #07; missing alpha#99 is reported separately.
+  const refs = new Map(result.unresolved.map((item) => [item.reference, item]));
+  assert.equal(result.unresolved.length, 2);
+  assert.equal(refs.get('other/repo#07').reason.code, 'out-of-local-scope');
+  assert.equal(refs.get('alpha#99').reason.code, 'ticket-not-found');
+  assert.equal(refs.get('alpha#99').referenceType, 'feature-ticket');
+  assert.equal(result.candidates.some((target) => target.sources.some((source) => source.reference === 'other/repo#07')), false);
+
+  // An alpha#07-only commit yields only the two alpha tickets as candidates.
+  const alphaOnlyHash = await commitFile(workspace, 'work.txt', 'two\n', 'fix: alpha#07 only\n');
+  const alphaOnly = await commitLinks(panel, { hash: alphaOnlyHash });
+  assert.deepEqual(alphaOnly.targets, []);
+  assert.deepEqual(
+    alphaOnly.candidates.map((target) => target.id),
+    [`ticket:${alphaA}`, `ticket:${alphaB}`],
+  );
+  assert.equal(alphaOnly.candidates[0].ambiguity.code, 'multiple-feature-tickets-same-number');
+  assert.equal(alphaOnly.status, 'found');
+});
+
+test('commit-links orders definite targets by first appearance, merges repeated references with all locations, and parses subject/body/trailer', async (t) => {
+  const workspace = await initRepo(t);
+  for (const feature of ['alpha', 'beta', 'gamma']) await putParent(workspace, feature);
+  const alphaOne = await putTicket(workspace, 'alpha', '01-a.md', { title: '1: Alpha one' });
+  const alphaTwo = await putTicket(workspace, 'alpha', '02-a.md', { title: '2: Alpha two' });
+  await putTicket(workspace, 'beta', '01-b.md', { title: '1: Beta one' });
+  const gammaThree = await putTicket(workspace, 'gamma', '03-a.md', { title: '3: Gamma three' });
+  const commitHash = await commitFile(
+    workspace,
+    'work.txt',
+    'one\n',
+    'feat: alpha#02 and #03 alpha#2\n\nBody mentions alpha#02 again and alpha#99.\n\nRefs: gamma#03\n',
+  );
+
+  const panel = await openPanel(t, workspace);
+  const result = await commitLinks(panel, { hash: commitHash });
+  assert.equal(result.status, 'found');
+  assert.deepEqual(result.targets.map((target) => target.id), [`ticket:${alphaTwo}`, `ticket:${gammaThree}`]);
+  assert.equal(result.targets[0].id !== `ticket:${alphaOne}`, true);
+  assert.equal(result.targets[0].sources.length, 3);
+  assert.deepEqual(result.targets[0].sources.map((source) => source.reference), ['alpha#02', 'alpha#2', 'alpha#02']);
+  assert.deepEqual(
+    result.targets[0].sources.map((source) => [source.location.field, source.location.line]),
+    [['subject', 1], ['subject', 1], ['body', 3]],
+  );
+  assert.equal(result.targets[1].sources.length, 2);
+  assert.deepEqual(result.targets[1].sources.map((source) => source.reference), ['#03', 'gamma#03']);
+  assert.deepEqual(
+    result.targets[1].sources.map((source) => [source.location.field, source.location.line]),
+    [['subject', 1], ['trailer', 5]],
+  );
+  assert.ok(result.targets[0].sortKey[0] === 0 && result.targets[0].sortKey[2] === 0);
+  assert.ok(result.targets[1].sortKey[2] === 1);
+  assert.equal(result.unresolved.length, 1);
+  assert.equal(result.unresolved[0].reference, 'alpha#99');
+  assert.equal(result.unresolved[0].reason.code, 'ticket-not-found');
+  assert.equal(result.unresolved[0].location.field, 'body');
+});
+
+test('commit-links reports a moved or missing ticket as an invalid original reference, and a reference-free commit as complete none', async (t) => {
+  const workspace = await initRepo(t);
+  await putParent(workspace, 'alpha');
+  await putParent(workspace, 'beta');
+  const oldTicketPath = await putTicket(workspace, 'alpha', '02-old.md', { title: '2: Old place' });
+  const oldRefCommit = await commitFile(workspace, 'work.txt', 'one\n', 'feat: alpha#02 from old place\n');
+
+  const panel = await openPanel(t, workspace);
+  assert.deepEqual((await commitLinks(panel, { hash: oldRefCommit })).targets.map((target) => target.id), [`ticket:${oldTicketPath}`]);
+
+  // Move the ticket into beta and remove it from alpha. The original alpha#02 reference must not follow it.
+  await rm(path.join(workspace, oldTicketPath));
+  const movedTicket = await putTicket(workspace, 'beta', '02-moved.md', { title: '2: New place' });
+  assert.equal((await postJson(panel, '/api/refresh', {})).status, 200);
+
+  const moved = await commitLinks(panel, { hash: oldRefCommit });
+  assert.equal(moved.status, 'failed');
+  assert.equal(moved.complete, true);
+  assert.deepEqual(moved.targets, []);
+  assert.deepEqual(moved.candidates, []);
+  assert.equal(moved.unresolved.length, 1);
+  assert.equal(moved.unresolved[0].reason.code, 'ticket-not-found');
+  assert.equal(moved.targets.some((target) => target.id === `ticket:${movedTicket}`), false);
+
+  // A reference naming the new directory does resolve to the moved ticket.
+  const newRefCommit = await commitFile(workspace, 'work.txt', 'two\n', 'feat: beta#02 from new place\n');
+  const newRef = await commitLinks(panel, { hash: newRefCommit });
+  assert.deepEqual(newRef.targets.map((target) => target.id), [`ticket:${movedTicket}`]);
+
+  // A commit with no ticket references is the only case that may be reported as complete none.
+  const plainCommit = await commitFile(workspace, 'work.txt', 'three\n', 'chore: no ticket reference here\n');
+  const plain = await commitLinks(panel, { hash: plainCommit });
+  assert.equal(plain.status, 'none');
+  assert.equal(plain.complete, true);
+  assert.deepEqual(plain.targets, []);
+  assert.deepEqual(plain.candidates, []);
+  assert.deepEqual(plain.unresolved, []);
+  assert.deepEqual(plain.reasons, []);
+});

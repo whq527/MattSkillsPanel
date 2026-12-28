@@ -393,15 +393,16 @@ export async function getCommitLinks(confirmedRoot, {
     .map((entry) => ticketTarget(entry, { ambiguous: true, sortKey: [1, 0, entry.firstOrder, entry.ticket.relativePath] }))
     .sort((left, right) => compareSortKeys(left.sortKey, right.sortKey));
 
-  const hasFindings = targets.length > 0 || candidateTargets.length > 0 || unresolved.length > 0;
   let status;
   if (reasons.length > 0) status = 'partial';
-  else status = hasFindings ? 'found' : 'none';
+  else if (targets.length > 0 || candidateTargets.length > 0) status = 'found';
+  else if (unresolved.length > 0) status = 'failed';
+  else status = 'none';
 
   return {
     direction: 'commit-to-tickets',
     status,
-    complete: status === 'found' || status === 'none',
+    complete: reasons.length === 0,
     reasons,
     worktreeId: target.targetWorktree.id,
     scopePrefix: target.scopePrefix,
