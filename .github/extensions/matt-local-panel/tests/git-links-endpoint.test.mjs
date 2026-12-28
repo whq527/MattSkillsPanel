@@ -940,6 +940,17 @@ test('ticket-links marks partial with history-timeout, history-byte-limit, and h
   assert.deepEqual(byteResult.targets.map((target) => target.hash), [newest]);
   assert.equal(byteResult.scanned.historyScanLimit, 5000);
 
+  // 3b) A byte fuse reached after a full newest record still keeps that in-stream history hit as partial.
+  const partialBytePanel = await openPanel(t, repo, { gitOptions: { historyMaxBytes: 500 } });
+  const partialByteResult = await ticketLinks(partialBytePanel, { id: `ticket:${historyTicket}` });
+  assert.equal(partialByteResult.status, 'partial');
+  assert.equal(partialByteResult.complete, false);
+  assert.ok(partialByteResult.reasons.some((reason) => reason.code === 'history-byte-limit'));
+  assert.equal(partialByteResult.scanned.historyBytesRead, 500);
+  assert.ok(partialByteResult.scanned.historyCommits >= 1);
+  assert.deepEqual(partialByteResult.targets.map((target) => target.hash), [newest]);
+  assert.deepEqual(partialByteResult.targets[0].sources.map((source) => [source.sourceSide, source.origin]), [['commit', 'reverse']]);
+
   // 4) History read failure via the real-Git-delegating runner injected at the panel server entry.
   const realRunner = createRealGitRunner();
   const failingRunner = (request) => (request.args.includes('log')
@@ -1352,4 +1363,90 @@ test('link endpoints classify Git unavailable as an explicit failed read without
   const commitRes = await postJson(panel, '/api/git/commit-links', { hash: commit });
   assert.equal(commitRes.status, 500, commitRes.text);
   assert.equal(commitRes.json.code, 'GIT_UNAVAILABLE');
+});
+
+test('commit-ticket-links delegates every Git read to the shared read-only executor instead of spawning git itself', async () => {
+  const source = await readFile(new URL('../commit-ticket-links.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /node:child_process/);
+  assert.doesNotMatch(source, /\bspawn\s*\(/);
+  assert.match(source, /from '\.\/git-readonly\.mjs'/);
+});
+
+test('link queries send show through the shared executor with mandatory diff safety args before and after the subcommand', async (t) => {
+  const repo = await initRepo(t);
+  const projectRoot = path.join(repo, 'project');
+  await mkdir(projectRoot, { recursive: true });
+  await putParent(projectRoot, 'alpha');
+  const inside = await commitFile(repo, 'project/a.txt', 'a\n', 'feat: alpha#01 inside project\n');
+  const outside = await commitFile(repo, 'other/b.txt', 'b\n', 'chore: outside only\n');
+  const ticketPath = await putTicket(projectRoot, 'alpha', '01-a.md', {
+    title: '1: Show safety',
+    body: `Inside ${inside} and outside ${outside}.`,
+  });
+
+  const requests = [];
+  const realRunner = createRealGitRunner();
+  const recordingRunner = (request) => {
+    requests.push({ args: [...request.args], cwd: request.cwd, env: request.env });
+    return realRunner(request);
+  };
+  const panel = await openPanel(t, projectRoot, { gitRunner: recordingRunner });
+  const ticketResult = await ticketLinks(panel, { id: `ticket:${ticketPath}` });
+  assert.equal(ticketResult.status, 'found');
+  assert.equal(ticketResult.scopePrefix, 'project');
+  const commitResult = await commitLinks(panel, { hash: inside });
+  assert.equal(commitResult.status, 'found');
+
+  const fixedPrefix = [
+    '--no-optional-locks',
+    '--literal-pathspecs',
+    '-c', 'core.quotepath=false',
+    '-c', 'i18n.logOutputEncoding=utf-8',
+    '-c', 'color.ui=never',
+    '-c', 'core.fsmonitor=false',
+  ];
+  assert.ok(requests.length >= 3);
+  for (const request of requests) {
+    assert.deepEqual(request.args.slice(0, fixedPrefix.length), fixedPrefix);
+  }
+  const showRequests = requests.filter((request) => request.args.includes('show'));
+  assert.ok(showRequests.length >= 2);
+  for (const request of showRequests) {
+    const showIndex = request.args.indexOf('show');
+    assert.ok(showIndex >= 4, 'show subcommand must follow its -c config options');
+    assert.deepEqual(
+      request.args.slice(showIndex - 4, showIndex),
+      ['-c', 'diff.external=', '-c', 'diff.renameLimit=1000'],
+    );
+    const commandArgs = request.args.slice(showIndex + 1);
+    for (const flag of ['--no-ext-diff', '--no-textconv', '-M']) {
+      assert.ok(commandArgs.includes(flag), `show must carry ${flag}`);
+    }
+  }
+  assert.ok(showRequests.some((request) => request.args.includes('--first-parent') && request.args.includes('project')));
+  const logRequests = requests.filter((request) => request.args.includes('log'));
+  assert.ok(logRequests.length >= 1);
+  assert.ok(logRequests.every((request) => request.args.includes('--literal-pathspecs')));
+});
+
+test('ticket references treat slash prefixes as cross-repo while hyphenated local feature directories still resolve', async (t) => {
+  const workspace = await initRepo(t);
+  await putParent(workspace, 'git-workflow-integration');
+  const hyphenTicket = await putTicket(workspace, 'git-workflow-integration', '01-hyphen.md', {
+    title: '1: Hyphenated feature',
+  });
+  const commitHash = await commitFile(
+    workspace,
+    'work.txt',
+    'one\n',
+    'feat: git-workflow-integration#01 with other/repo#01 and other-repo#01\n',
+  );
+  const panel = await openPanel(t, workspace);
+  const result = await commitLinks(panel, { hash: commitHash });
+  assert.deepEqual(result.targets.map((target) => target.id), [`ticket:${hyphenTicket}`]);
+  const unresolved = new Map(result.unresolved.map((item) => [item.reference, item]));
+  assert.equal(unresolved.get('other/repo#01').reason.code, 'out-of-local-scope');
+  // A hyphen is a legal feature-directory character: `other-repo` is a local feature reference, not cross-repo.
+  assert.equal(unresolved.get('other-repo#01').reason.code, 'feature-not-found');
+  assert.equal(result.unresolved.length, 2);
 });

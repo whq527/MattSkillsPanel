@@ -165,10 +165,9 @@ test('Git template preview shows the draft task body followed by the representat
   assert.equal(previewPromptTemplate('git.review', draft), [
     draft,
     '',
-    '当前项目（票据归属）：C:/example/project',
     '观测工作树：D:/worktrees/example',
     '执行目录：D:/worktrees/example',
-    '范围：仅限下列文件的合并冲突部分',
+    '范围：仅限文件 src/conflict.js 的合并冲突部分',
     '相对路径：src/conflict.js',
     '原路径：src/legacy/conflict.js',
     '存在合并冲突，请重点关注冲突内容。',
@@ -177,7 +176,6 @@ test('Git template preview shows the draft task body followed by the representat
   assert.equal(previewPromptTemplate('git.commit', '自定义提交任务正文。'), [
     '自定义提交任务正文。',
     '',
-    '当前项目（票据归属）：C:/example/project',
     '观测工作树：D:/worktrees/example',
     '执行目录：D:/worktrees/example',
     '范围：全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）',
@@ -196,8 +194,9 @@ test('Git template preview and validation expand shared snippets without changin
   const draft = '自定义审查任务。\n{{shared:firstPrinciples}}';
   assert.equal(validatePromptTemplate('git.review', draft, configuration), true);
   const preview = previewPromptTemplate('git.review', draft, configuration);
-  assert.ok(preview.startsWith('自定义审查任务。\n自定义共享原则。\n\n当前项目（票据归属）：C:/example/project\n'));
-  assert.match(preview, /范围：仅限下列文件的合并冲突部分/);
+  assert.ok(preview.startsWith('自定义审查任务。\n自定义共享原则。\n\n观测工作树：D:/worktrees/example\n'));
+  assert.match(preview, /范围：仅限文件 src\/conflict\.js 的合并冲突部分/);
+  assert.doesNotMatch(preview, /当前项目（票据归属）/);
   assert.throws(
     () => validatePromptTemplate('git.commit', '自定义提交任务。\n{repo}', configuration),
     /当前提示词入口无法提供.*\{repo\}/,
@@ -737,10 +736,9 @@ test('the HTTP Git template catalog previews, validates, saves under the panel d
   assert.equal(preview.text, [
     draft,
     '',
-    '当前项目（票据归属）：C:/example/project',
     '观测工作树：D:/worktrees/example',
     '执行目录：D:/worktrees/example',
-    '范围：仅限下列文件的合并冲突部分',
+    '范围：仅限文件 src/conflict.js 的合并冲突部分',
     '相对路径：src/conflict.js',
     '原路径：src/legacy/conflict.js',
     '存在合并冲突，请重点关注冲突内容。',
@@ -797,8 +795,9 @@ test('the HTTP Git template catalog previews, validates, saves under the panel d
   });
   const reloadedPreview = await reloadedPreviewResponse.json();
   assert.equal(reloadedPreviewResponse.status, 200);
-  assert.ok(reloadedPreview.text.startsWith(`保存后的审查任务。\n${sharedDraft}\n\n当前项目（票据归属）：C:/example/project\n`));
-  assert.match(reloadedPreview.text, /范围：仅限下列文件的合并冲突部分/);
+  assert.ok(reloadedPreview.text.startsWith(`保存后的审查任务。\n${sharedDraft}\n\n观测工作树：D:/worktrees/example\n`));
+  assert.match(reloadedPreview.text, /范围：仅限文件 src\/conflict\.js 的合并冲突部分/);
+  assert.doesNotMatch(reloadedPreview.text, /当前项目（票据归属）/);
   assert.equal((await loadPromptConfiguration(dataDirectory, { defaultsDirectory: extensionDirectory })).config.overrides['git.review'],
     saved.config.overrides['git.review']);
   await assert.rejects(readFile(workspaceConfigPath), { code: 'ENOENT' });

@@ -49,8 +49,10 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
     'selectGitTicketLinkCommit', 'selectGitTicketLinkFile', 'applyGitTicketLinkCommitDetail',
     'failGitTicketLinkCommitDetail', 'applyGitTicketLinkFileDiff', 'failGitTicketLinkFileDiff',
     'toggleGitTicketLinkMeta', 'toggleGitTicketLinkWrap', 'setGitTicketLinkSplit',
-    'resetGitTicketLinkSplit', 'setGitTicketLinkViewportWide', 'dropGitTicketLinkSource',
-    'switchGitTicketLinkProject', 'handleGitTicketLinkWorktreeChange',
+    'resetGitTicketLinkSplit', 'dropGitTicketLinkSource', 'getSharedGitTargetQuery',
+    'switchSharedGitProject', 'switchSharedGitWorktree', 'fallbackSharedGitWorktree',
+    'applySharedGitWorktreeChange', 'setSharedGitViewportWide', 'presentSharedGitWorktreeChange',
+    'isSharedGitTargetRequestCurrent',
   ]) {
     assert.match(clientSource, new RegExp(`\\b${name}\\b`), `client.js 应使用纯模型 ${name}`);
   }
@@ -72,12 +74,18 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(loadPreview, /if \(nextRecord\?\.kind === 'ticket' && !isNarrowCanvas\(\)\) \{[\s\S]{0,120}void loadGitTicketLinks\(nextRecord\);/);
   assert.match(loadPreview, /dropGitTicketLinkSourceForPreview\(\);/);
   const loadLinks = functionBlock(clientSource, 'async function loadGitTicketLinks(', 'function openGitTicketLinkFromLauncher(');
-  assert.match(loadLinks, /if \(!sourceRecord \|\| sourceRecord\.kind !== 'ticket' \|\| isNarrowCanvas\(\) \|\| !snapshot\?\.root\) return;/);
+  assert.match(loadLinks, /if \(!sourceRecord \|\| sourceRecord\.kind !== 'ticket' \|\| isNarrowCanvas\(\)\) return;\s*const targetQuery = getSharedGitTargetQuery\(gitSharedContext\);/);
+  assert.match(loadLinks, /const expectedRoot = targetQuery\.projectRoot;/);
+  assert.match(loadLinks, /const worktreeId = targetQuery\.worktreeId;/);
+  assert.match(loadLinks, /target: targetQuery\.target,/);
   assert.match(loadLinks, /beginGitTicketLinkLookup\(gitTicketLinkState, \{/);
-  assert.match(loadLinks, /projectRoot: expectedRoot/);
+  assert.doesNotMatch(loadLinks, /gitTargetContext|snapshot\?\.root|gitTicketLinkWorktreeId|gitState\.worktreeId/);
   assert.match(loadLinks, /sourceList: buildGitTicketLinkSourceListSnapshot\(\)/);
   assert.match(loadLinks, /host\.transport\.getGitTicketLinks\(\s*\{[\s\S]{0,140}id: source\.id/);
-  assert.match(loadLinks, /if \(snapshot\?\.root !== expectedRoot\) return;/);
+  assert.match(loadLinks, /if \(!targetQuery\.associationsAvailable\) \{[\s\S]{0,160}TARGET_UNAVAILABLE/);
+  assert.doesNotMatch(loadLinks, /targetQuery\.available/);
+  assert.doesNotMatch(loadLinks, /GitAssociation|applyGitAssociationResult|beginGitAssociationRequest|clearGitAssociation/);
+  assert.match(loadLinks, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
   assert.match(loadLinks, /if \(controller\?\.signal\?\.aborted\) return;/);
   assert.match(loadLinks, /applyGitTicketLinkLookup\(gitTicketLinkState, started\.generation, result\)/);
   assert.match(loadLinks, /failGitTicketLinkLookup\(gitTicketLinkState, started\.generation/);
@@ -163,22 +171,32 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
 
   // 详情/文件 Diff 通过 #07 已有只读服务读取；连续改选与晚到响应按纯模型世代丢弃。
   const loadDetail = functionBlock(clientSource, 'async function runGitTicketLinkCommitDetail(', 'async function runGitTicketLinkFileDiff(');
+  assert.match(loadDetail, /const targetQuery = getSharedGitTargetQuery\(gitSharedContext\);/);
+  assert.match(loadDetail, /if \(!targetQuery\.projectRoot \|\| !targetQuery\.associationsAvailable\) return;/);
+  assert.doesNotMatch(loadDetail, /targetQuery\.available/);
+  assert.match(loadDetail, /const worktreeId = gitTicketLinkState\.worktreeId \|\| targetQuery\.worktreeId;/);
   assert.match(loadDetail, /abortGitTicketLinkDetail\(\);/);
   assert.match(loadDetail, /abortGitTicketLinkDiff\(\);/);
   assert.match(loadDetail, /host\.transport\.getGitCommitDetail\(/);
-  assert.match(loadDetail, /if \(snapshot\?\.root !== expectedRoot\) return;/);
+  assert.match(loadDetail, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
+  assert.doesNotMatch(loadDetail, /snapshot\?\.root|gitState\.worktreeId|gitTicketLinkWorktreeId/);
   assert.match(loadDetail, /if \(controller\?\.signal\?\.aborted\) return;/);
   assert.match(loadDetail, /applyGitTicketLinkCommitDetail\(gitTicketLinkState, generation, hash, result\)/);
   assert.match(loadDetail, /failGitTicketLinkCommitDetail\(gitTicketLinkState, generation, hash, error\)/);
   assert.match(loadDetail, /if \(applied\.selectedFile && applied\.diffGeneration\) void runGitTicketLinkFileDiff\(hash, applied\.selectedFile, applied\.diffGeneration\);/);
   assert.match(loadDetail, /isWorktreeUnavailableError\(error\)/);
   const loadDiff = functionBlock(clientSource, 'async function runGitTicketLinkFileDiff(', 'function leaveGitTicketLinkPage(');
+  assert.match(loadDiff, /const targetQuery = getSharedGitTargetQuery\(gitSharedContext\);/);
+  assert.match(loadDiff, /if \(!targetQuery\.projectRoot \|\| !targetQuery\.associationsAvailable\) return;/);
+  assert.doesNotMatch(loadDiff, /targetQuery\.available/);
+  assert.match(loadDiff, /const worktreeId = gitTicketLinkState\.worktreeId \|\| targetQuery\.worktreeId;/);
   assert.match(loadDiff, /host\.transport\.getGitCommitFileDiff\(/);
   assert.match(loadDiff, /path,/);
   assert.match(loadDiff, /file\.oldPath \? \{ oldPath: file\.oldPath \} : \{\}/);
   assert.match(loadDiff, /applyGitTicketLinkFileDiff\(gitTicketLinkState, generation, hash, path, result\)/);
   assert.match(loadDiff, /failGitTicketLinkFileDiff\(gitTicketLinkState, generation, hash, path, error\)/);
-  assert.match(loadDiff, /if \(snapshot\?\.root !== expectedRoot\) return;/);
+  assert.match(loadDiff, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
+  assert.doesNotMatch(loadDiff, /snapshot\?\.root|gitState\.worktreeId|gitTicketLinkWorktreeId/);
   assert.match(loadDiff, /if \(controller\?\.signal\?\.aborted\) return;/);
   assert.match(loadDiff, /isWorktreeUnavailableError\(error\)/);
 
@@ -207,7 +225,7 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(clientSource, /ticketLinkActiveSplitterDrag = \{/);
 
   // 具名返回 + Esc：返回前先恢复快照（含滚动/焦点），来源列表设置不改；不恢复关联页内部位置。
-  const leave = functionBlock(clientSource, 'function leaveGitTicketLinkPage(', 'function syncGitTicketLinkViewport(');
+  const leave = functionBlock(clientSource, 'function leaveGitTicketLinkPage(', 'function syncGitSharedViewport(');
   assert.match(leave, /abortGitTicketLinkDetail\(\);/);
   assert.match(leave, /abortGitTicketLinkDiff\(\);/);
   assert.doesNotMatch(leave, /abortGitTicketLinkRequests\(\)/);
@@ -223,27 +241,29 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
 
   // 切换项目：旧结果/在途响应/返回与焦点快照立即作废，不能跨项目恢复。
   const renderSnapshot = functionBlock(clientSource, 'function renderSnapshot(', 'let selectedPreviewRecord');
-  assert.match(renderSnapshot, /const ticketLinkProjectChange = switchGitTicketLinkProject\(gitTicketLinkState, snapshot\?\.root \?\? null\);/);
-  assert.match(renderSnapshot, /if \(ticketLinkProjectChange\.invalidated\) abortGitTicketLinkRequests\(\);/);
-  assert.match(renderSnapshot, /if \(ticketLinkProjectChange\.closedBrowse\) hideGitTicketLinkViewDom\(\);/);
+  assert.match(renderSnapshot, /applySharedGitProjectSnapshot\(snapshot\?\.root \?\? null\);/);
+  assert.doesNotMatch(renderSnapshot, /switchGitTicketLinkProject\(|switchGitLinkProject\(/);
   assert.match(renderSnapshot, /dropGitTicketLinkSourceForPreview\(\);/);
 
   // 切换观测工作树/失效回退：保留票据与预览，作废旧提交/列表/在途/返回目标并按新工作树重查。
-  const worktree = functionBlock(clientSource, 'function applyGitLinkWorktreeChange(', 'function leaveGitLinkPage(');
-  assert.match(worktree, /handleGitTicketLinkWorktreeChange\(gitTicketLinkState, \{ reason, message, worktreeId \}\)/);
+  const worktree = functionBlock(clientSource, 'function presentSharedGitWorktreeChange(', 'function leaveGitLinkPage(');
+  assert.match(worktree, /const ticketChange = sharedChange\?\.ticketChange \|\| \{\};/);
   assert.match(worktree, /abortGitTicketLinkRequests\(\);/);
   assert.match(worktree, /hideGitTicketLinkViewDom\(\);/);
-  assert.match(worktree, /if \(ticketChange\.startLookup && ticketChange\.source && snapshot\?\.root\) \{[\s\S]{0,120}void loadGitTicketLinks\(ticketChange\.source\);/);
-  assert.match(clientSource, /applyGitLinkWorktreeChange\('worktree-changed'/);
-  assert.match(clientSource, /applyGitLinkWorktreeChange\(\s*'worktree-fallback'/);
+  assert.match(worktree, /if \(ticketChange\.startLookup && ticketChange\.source && targetQuery\.associationsAvailable\) \{[\s\S]{0,120}void loadGitTicketLinks\(ticketChange\.source\);/);
+  assert.match(clientSource, /switchSharedGitWorktree\(gitSharedContext, target\.id\)/);
+  assert.match(clientSource, /fallbackSharedGitWorktree\(gitSharedContext, fallbackMessage\)/);
+  assert.match(clientSource, /applySharedGitWorktreeChange\(gitSharedContext, \{/);
+  assert.doesNotMatch(clientSource, /applyGitLinkWorktreeChange\(|handleGitTicketLinkWorktreeChange\(/);
 
   // 窄栏媒体切换/视口：关闭关联页、作废状态、不留窄栏占位；旧结果在窄栏不重生。
-  const viewport = functionBlock(clientSource, 'function syncGitTicketLinkViewport(', 'function hideGitTicketLinkViewDom(');
-  assert.match(viewport, /setGitTicketLinkViewportWide\(gitTicketLinkState, !isNarrowCanvas\(\)\)/);
+  const viewport = functionBlock(clientSource, 'function syncGitSharedViewport(', 'function hideGitTicketLinkViewDom(');
+  assert.match(viewport, /setSharedGitViewportWide\(gitSharedContext, !isNarrowCanvas\(\)\)/);
+  assert.match(viewport, /abortGitLinkRequests\(\);/);
   assert.match(viewport, /abortGitTicketLinkRequests\(\);/);
   assert.match(viewport, /hideGitTicketLinkViewDom\(\);/);
   const media = functionBlock(clientSource, "window.matchMedia?.('(max-width: 800px)')", "docsTree.addEventListener('click'");
-  assert.match(media, /syncGitTicketLinkViewport\(\)/);
+  assert.match(media, /syncGitSharedViewport\(\)/);
   const resetGit = functionBlock(clientSource, 'function resetGitView(', 'function syncGitWithSnapshot(');
   assert.match(resetGit, /abortGitTicketLinkRequests\(\);/);
   assert.match(resetGit, /dropGitTicketLinkSource\(gitTicketLinkState, \{ reason: 'git-reset' \}\)/);

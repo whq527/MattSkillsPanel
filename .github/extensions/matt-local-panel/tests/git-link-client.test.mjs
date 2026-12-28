@@ -40,8 +40,9 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
     'beginGitCommitLinkLookup', 'applyGitCommitLinkLookup', 'failGitCommitLinkLookup',
     'getGitLinkLauncher', 'openGitLinkTarget', 'openGitLinkBrowse', 'getGitLinkView',
     'selectGitLinkTicket', 'applyGitLinkTicketPreview', 'failGitLinkTicketPreview',
-    'leaveGitLinkView', 'dropGitLinkSource', 'switchGitLinkProject',
-    'handleGitLinkWorktreeChange', 'setGitLinkViewportWide',
+    'leaveGitLinkView', 'dropGitLinkSource', 'getSharedGitTargetQuery',
+    'switchSharedGitProject', 'applySharedGitWorktreeChange', 'setSharedGitViewportWide',
+    'isSharedGitTargetRequestCurrent',
   ]) {
     assert.match(clientSource, new RegExp(`\\b${name}\\b`), `client.js 应使用纯模型 ${name}`);
   }
@@ -55,7 +56,11 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
     clientSource.indexOf('async function loadGitCommitLinks('),
     clientSource.indexOf('function openGitLinkFromLauncher(', clientSource.indexOf('async function loadGitCommitLinks(')),
   );
-  assert.match(loadLinks, /if \(!detail\?\.hash \|\| isNarrowCanvas\(\) \|\| !snapshot\?\.root\) return;/);
+  assert.match(loadLinks, /if \(!detail\?\.hash \|\| isNarrowCanvas\(\)\) return;\s*const targetQuery = getSharedGitTargetQuery\(gitSharedContext\);/);
+  assert.match(loadLinks, /if \(!targetQuery\.associationsAvailable\) \{[\s\S]{0,160}TARGET_UNAVAILABLE/);
+  assert.doesNotMatch(loadLinks, /targetQuery\.available/);
+  assert.match(loadLinks, /target: targetQuery\.target,/);
+  assert.doesNotMatch(loadLinks, /gitTargetContext|gitState\.worktreeId|gitTicketLinkWorktreeId|snapshot\?\.root/);
   const openLauncher = clientSource.slice(
     clientSource.indexOf('function openGitLinkFromLauncher('),
     clientSource.indexOf('function dropGitLinkSourceAndClose(', clientSource.indexOf('function openGitLinkFromLauncher(')),
@@ -113,17 +118,23 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
   assert.match(section, /restoreGitLinkTriggerFocus\(left\.focus\)/);
   assert.match(clientSource, /gitLinkState\.page === 'browse' && gitLinkState\.isWide[\s\S]{0,220}leaveGitLinkPage\(\);/);
 
-  // 切换项目与工作树/回退接入：复用纯模型作废，晚到响应由世代与 root 双检。
-  assert.match(clientSource, /const linkProjectChange = switchGitLinkProject\(gitLinkState, snapshot\?\.root \?\? null\);/);
-  assert.match(clientSource, /if \(linkProjectChange\.invalidated\) abortGitLinkRequests\(\);/);
-  assert.match(clientSource, /if \(linkProjectChange\.closedBrowse\) hideGitLinkViewDom\(\);/);
-  assert.match(clientSource, /handleGitLinkWorktreeChange\(gitLinkState/);
-  assert.match(clientSource, /applyGitLinkWorktreeChange\('worktree-changed'/);
-  assert.match(clientSource, /applyGitLinkWorktreeChange\(\s*'worktree-fallback'/);
-  assert.match(loadLinks, /if \(snapshot\?\.root !== expectedRoot\) return;/);
+  // 切换项目与工作树/回退接入共享目标生命周期：关联页只由 gitTargetContext 的 descriptor 驱动。
+  assert.match(clientSource, /function applySharedGitProjectSnapshot\(nextRoot\)[\s\S]{0,260}switchSharedGitProject\(gitSharedContext, nextRoot\)/);
+  assert.match(clientSource, /applySharedGitProjectSnapshot\(snapshot\?\.root \?\? null\);/);
+  assert.match(clientSource, /if \(change\.linkInvalidated\) abortGitLinkRequests\(\);/);
+  assert.match(clientSource, /if \(change\.linkClosedBrowse\) hideGitLinkViewDom\(\);/);
+  assert.match(clientSource, /const targetChange = switchSharedGitWorktree\(gitSharedContext, target\.id\);/);
+  assert.match(clientSource, /const targetFallback = fallbackSharedGitWorktree\(gitSharedContext, fallbackMessage\);/);
+  assert.match(clientSource, /presentSharedGitWorktreeChange\(targetChange\);/);
+  assert.match(clientSource, /presentSharedGitWorktreeChange\(targetFallback\);/);
+  assert.match(loadLinks, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
   assert.match(loadLinks, /if \(controller\?\.signal\?\.aborted\) return;/);
+  assert.doesNotMatch(loadLinks, /GitAssociation|applyGitAssociationResult|beginGitAssociationRequest|clearGitAssociation/);
+  assert.doesNotMatch(loadLinks, /gitTargetContext\.generations\.target|gitTargetContext\.projectRoot/);
   assert.match(loadLinks, /applyGitCommitLinkLookup\(gitLinkState, started\.generation, result\)/);
   assert.match(clientSource, /isWorktreeUnavailableError\(error\)/);
+  const sectionForTarget = associationSection(clientSource);
+  assert.doesNotMatch(sectionForTarget, /switchGitLinkProject\(|handleGitLinkWorktreeChange\(|setGitLinkViewportWide\(/);
 
   // 切换视图时宽栏隐藏其它主视图与页签；关联页不与 Git/任务/文档抢正文。
   assert.match(clientSource, /const associationOpen = gitLinkState\.page === 'browse' && gitLinkState\.isWide;/);

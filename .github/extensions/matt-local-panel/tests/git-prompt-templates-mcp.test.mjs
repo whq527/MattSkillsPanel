@@ -63,7 +63,6 @@ test('MCP exposes the four Git templates and previews their complete appended co
   await assert.rejects(readFile(workspaceConfigPath), { code: 'ENOENT' });
 
   const sampleLines = [
-    '当前项目（票据归属）：C:/example/project',
     '观测工作树：D:/worktrees/example',
     '执行目录：D:/worktrees/example',
   ];
@@ -75,7 +74,7 @@ test('MCP exposes the four Git templates and previews their complete appended co
         'MCP 审查任务。',
         '',
         ...sampleLines,
-        '范围：仅限下列文件的合并冲突部分',
+        '范围：仅限文件 src/conflict.js 的合并冲突部分',
         '相对路径：src/conflict.js',
         '原路径：src/legacy/conflict.js',
         '存在合并冲突，请重点关注冲突内容。',
@@ -189,7 +188,6 @@ test('MCP rejects invalid Git templates and persists valid overrides under the p
     '保存后的 MCP 提交任务。',
     'MCP 共享原则。',
     '',
-    '当前项目（票据归属）：C:/example/project',
     '观测工作树：D:/worktrees/example',
     '执行目录：D:/worktrees/example',
     '范围：全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）',

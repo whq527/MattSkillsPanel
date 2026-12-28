@@ -23,7 +23,8 @@ test('客户端只为 Git 提示词接入新增模块依赖，并接入共享目
   }
   for (const name of [
     'createGitTargetContext', 'beginGitSnapshotRequest', 'applyGitSnapshot', 'selectGitFile',
-    'switchGitProject', 'switchGitWorktree', 'fallbackGitWorktree',
+    'getSharedGitTargetQuery', 'switchSharedGitProject', 'switchSharedGitWorktree',
+    'fallbackSharedGitWorktree', 'applySharedGitWorktreeChange', 'setSharedGitViewportWide',
     'stageGitPromptResult', 'markGitPromptResultCopied',
   ]) {
     assert.match(client, new RegExp(`\\b${name}\\b`), `client.js 应接入共享上下文 ${name}`);
@@ -115,9 +116,13 @@ test('复制流程复用模板准备与剪贴板通道，按待用提示词判�
   assert.match(dialog, /showModal/);
 
   // 作废处理必须在项目/工作树/刷新入口调用共享上下文并消费 clearedPromptIds。
-  assert.match(client, /switchGitProject\(gitTargetContext/);
-  assert.match(client, /switchGitWorktree\(gitTargetContext/);
-  assert.match(client, /fallbackGitWorktree\(gitTargetContext/);
+  assert.match(client, /switchSharedGitProject\(gitSharedContext/);
+  assert.match(client, /switchSharedGitWorktree\(gitSharedContext/);
+  assert.match(client, /fallbackSharedGitWorktree\(gitSharedContext/);
+  assert.match(client, /applySharedGitWorktreeChange\(gitSharedContext/);
+  assert.match(client, /setSharedGitViewportWide\(gitSharedContext/);
+  assert.match(client, /function applySharedGitProjectSnapshot\(nextRoot\)[\s\S]{0,260}switchSharedGitProject\(gitSharedContext, nextRoot\)/);
+  assert.match(client, /function presentSharedGitWorktreeChange\(sharedChange\)[\s\S]{0,260}abortGitLinkRequests\(\)/);
   assert.match(client, /applyGitSnapshot\(gitTargetContext/);
   assert.match(client, /isGitPromptResultInvalidated\(/);
   const loadStatus = sliceFunction(client, 'loadGitStatus');
@@ -136,8 +141,8 @@ test('复制流程复用模板准备与剪贴板通道，按待用提示词判�
   const bar = sliceFunction(client, 'buildGitPromptBar');
   assert.match(bar, /renderGitPromptResultSlot\(resultSlot\)/, '结果条必须直接填充到尚未挂载的新槽位');
   const snapshot = sliceFunction(client, 'renderSnapshot');
-  assert.match(snapshot, /switchGitProject\(gitTargetContext/);
-  assert.match(snapshot, /clearGitPromptDisplay\(\)/);
+  assert.match(snapshot, /applySharedGitProjectSnapshot\(snapshot\?\.root \?\? null\);/);
+  assert.doesNotMatch(snapshot, /switchGitProject\(|switchGitLinkProject\(|switchGitTicketLinkProject\(/);
   const resetView = sliceFunction(client, 'resetGitView');
   assert.match(resetView, /gitPromptResult = null/);
   assert.match(resetView, /closeGitPromptDialog\(\)/);

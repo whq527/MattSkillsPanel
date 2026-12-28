@@ -1,5 +1,14 @@
 // 「Git」视图的纯状态与过滤函数：无 DOM、无 Node 依赖，浏览器与测试共用。
 
+import {
+  handleGitLinkWorktreeChange,
+  handleGitTicketLinkWorktreeChange,
+  setGitLinkViewportWide,
+  setGitTicketLinkViewportWide,
+  switchGitLinkProject,
+  switchGitTicketLinkProject,
+} from './git-link-view-state.mjs';
+
 export const GIT_SUBTABS = Object.freeze(['uncommitted', 'history']);
 
 export const GIT_NARROW_BREAKPOINT = 800;
@@ -639,8 +648,6 @@ export const GIT_TARGET_PROMPT_CLEARED_MESSAGE = '刷新后所选文件或提交
 
 export const GIT_TARGET_SELECTION_CLEARED_MESSAGE = '刷新后所选文件或提交已不存在，选择已清空，请重新选择。';
 
-export const GIT_TARGET_ASSOCIATION_CLEARED_MESSAGE = '刷新后关联对象已不存在，关联结果已清空。';
-
 export const GIT_TARGET_WORKTREE_CHANGED_MESSAGE = '观测工作树已切换，旧选择、关联结果与未复制提示词已作废，请重新选择。';
 
 export const GIT_TARGET_TARGET_UNAVAILABLE_MESSAGE = '观测目标不可用，旧选择、关联结果与未复制提示词已作废。';
@@ -704,10 +711,6 @@ function createEmptyGitSnapshot() {
     inProgressOp: null,
     isShallow: false,
   };
-}
-
-function createEmptyGitAssociation() {
-  return { key: null, status: 'idle', result: null, error: null };
 }
 
 function createGitTargetDescriptor(state) {
@@ -807,12 +810,10 @@ export function createGitTargetContext(options = {}) {
     target: null,
     snapshot: createEmptyGitSnapshot(),
     selection: { file: null, commit: null },
-    association: createEmptyGitAssociation(),
     pendingPrompts: [],
     nextPromptId: 1,
     notice: null,
-    returnSnapshot: null,
-    generations: { target: 0, snapshot: 0, association: 0, selection: 0 },
+    generations: { target: 0, snapshot: 0, selection: 0 },
   };
   refreshGitTarget(state);
   return state;
@@ -931,7 +932,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
       reason: 'generation',
       clearedPromptIds: [],
       clearedSelection: null,
-      clearedAssociation: false,
       notice: state.notice,
       target: state.target,
     };
@@ -956,7 +956,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
       reason: 'root-mismatch',
       clearedPromptIds: [],
       clearedSelection: null,
-      clearedAssociation: false,
       notice: state.notice,
       target: state.target,
     };
@@ -983,7 +982,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
   let cleared = {
     clearedPromptIds: [],
     clearedSelection: { file: null, commit: null },
-    clearedAssociation: false,
     clearedReturnSnapshot: false,
   };
   let nextNotice = null;
@@ -1031,7 +1029,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
     cleared = {
       clearedPromptIds: reconciled.clearedPromptIds,
       clearedSelection: reconciled.clearedSelection,
-      clearedAssociation: reconciled.clearedAssociation,
       clearedReturnSnapshot: false,
     };
     nextNotice = reconciled.notice;
@@ -1042,7 +1039,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
       cleared = {
         clearedPromptIds,
         clearedSelection: { file: null, commit: null },
-        clearedAssociation: false,
         clearedReturnSnapshot: false,
       };
     }
@@ -1060,7 +1056,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
     mode,
     clearedPromptIds: [...cleared.clearedPromptIds],
     clearedSelection: cloneGitValue(cleared.clearedSelection),
-    clearedAssociation: Boolean(cleared.clearedAssociation),
     clearedReturnSnapshot: Boolean(cleared.clearedReturnSnapshot),
     notice: state.notice,
     target: state.target,
@@ -1075,25 +1070,6 @@ function cloneGitValue(value) {
     return copy;
   }
   return value;
-}
-
-function resetAssociation(state) {
-  state.association = createEmptyGitAssociation();
-  state.generations.association += 1;
-}
-
-function clearGitAssociationState(state) {
-  const active = Boolean(
-    state.association.key
-    || state.association.status !== 'idle'
-    || state.association.result
-    || state.association.error,
-  );
-  if (active) {
-    state.association = createEmptyGitAssociation();
-    state.generations.association += 1;
-  }
-  return active;
 }
 
 function clearPendingPrompts(state, predicate) {
@@ -1133,17 +1109,13 @@ function invalidateGitScopedState(state) {
     file: state.selection.file ? cloneGitValue(state.selection.file) : null,
     commit: state.selection.commit ?? null,
   };
-  const clearedReturnSnapshot = state.returnSnapshot !== null && state.returnSnapshot !== undefined;
   state.pendingPrompts = [];
   state.selection = { file: null, commit: null };
-  state.returnSnapshot = null;
-  resetAssociation(state);
   state.generations.selection += 1;
   return {
     clearedPromptIds,
     clearedSelection,
-    clearedAssociation: true,
-    clearedReturnSnapshot,
+    clearedReturnSnapshot: false,
   };
 }
 
@@ -1172,15 +1144,6 @@ function reconcileGitSnapshotState(state, snapshot) {
   }
   if (selectionCleared) state.generations.selection += 1;
 
-  let clearedAssociation = false;
-  const dependency = state.association.dependency;
-  if (dependency && dependency.kind === 'commit') {
-    const dependencyHash = String(dependency.hash || '').toLowerCase();
-    const dependencyMissing = snapshot.repoState !== 'ready'
-      || !gitCommitsContainHash(snapshot.commits, dependencyHash);
-    if (dependencyMissing) clearedAssociation = clearGitAssociationState(state);
-  }
-
   let notice = null;
   if (clearedPromptIds.length > 0) {
     notice = {
@@ -1196,16 +1159,8 @@ function reconcileGitSnapshotState(state, snapshot) {
       clearedPromptIds: [],
       clearedSelection: cloneGitValue(clearedSelection),
     };
-  } else if (clearedAssociation) {
-    notice = {
-      code: 'refresh-invalidated',
-      message: GIT_TARGET_ASSOCIATION_CLEARED_MESSAGE,
-      clearedPromptIds: [],
-      clearedSelection: { file: null, commit: null },
-      clearedAssociation: true,
-    };
   }
-  return { clearedPromptIds, clearedSelection, clearedAssociation, notice };
+  return { clearedPromptIds, clearedSelection, notice };
 }
 
 export function selectGitFile(state, fileSelection = null) {
@@ -1222,7 +1177,6 @@ export function selectGitFile(state, fileSelection = null) {
       accepted: false,
       reason: 'file-not-found',
       clearedPromptIds: [],
-      clearedAssociation: false,
       selection: { ...state.selection },
     };
   }
@@ -1233,7 +1187,6 @@ export function selectGitFile(state, fileSelection = null) {
       accepted: true,
       reason: '',
       clearedPromptIds: [],
-      clearedAssociation: false,
       selection: { ...state.selection },
     };
   }
@@ -1243,7 +1196,6 @@ export function selectGitFile(state, fileSelection = null) {
       accepted: true,
       reason: '',
       clearedPromptIds: [],
-      clearedAssociation: false,
       selection: { ...state.selection },
     };
   }
@@ -1261,7 +1213,6 @@ export function selectGitFile(state, fileSelection = null) {
     accepted: true,
     reason: '',
     clearedPromptIds,
-    clearedAssociation: false,
     selection: { ...state.selection },
   };
 }
@@ -1284,7 +1235,6 @@ export function selectGitCommit(state, commitHash = null) {
       accepted: false,
       reason: 'commit-not-found',
       clearedPromptIds: [],
-      clearedAssociation: false,
       selection: { ...state.selection },
     };
   }
@@ -1294,7 +1244,6 @@ export function selectGitCommit(state, commitHash = null) {
       accepted: true,
       reason: '',
       clearedPromptIds: [],
-      clearedAssociation: false,
       selection: { ...state.selection },
     };
   }
@@ -1303,15 +1252,11 @@ export function selectGitCommit(state, commitHash = null) {
   const clearedPromptIds = previous
     ? clearPendingPrompts(state, (prompt) => prompt.kind === 'commit' && prompt.hash === previous)
     : [];
-  const clearedAssociation = state.association.dependency?.kind === 'commit'
-    ? clearGitAssociationState(state)
-    : false;
   return {
     changed: true,
     accepted: true,
     reason: '',
     clearedPromptIds,
-    clearedAssociation,
     selection: { ...state.selection },
   };
 }
@@ -1332,73 +1277,6 @@ export function markGitPromptResultCopied(state, id) {
   if (index < 0) return { found: false, prompt: null };
   const [prompt] = state.pendingPrompts.splice(index, 1);
   return { found: true, prompt: cloneGitValue(prompt) };
-}
-
-export function beginGitAssociationRequest(state, key, options = {}) {
-  state.generations.association += 1;
-  let dependency;
-  if (options && typeof options.kind === 'string') {
-    dependency = { ...options };
-    if (dependency.kind === 'commit' && !dependency.hash && typeof key === 'string' && /^commit:/i.test(key)) {
-      dependency.hash = key.slice('commit:'.length).trim().toLowerCase();
-    }
-  } else if (typeof key === 'string' && /^commit:/i.test(key)) {
-    dependency = { kind: 'commit', hash: key.slice('commit:'.length).trim().toLowerCase() };
-  } else {
-    dependency = { kind: 'other' };
-  }
-  state.association = {
-    key: key ?? null,
-    status: 'loading',
-    result: null,
-    error: null,
-    dependency,
-  };
-  return state.generations.association;
-}
-
-export function applyGitAssociationResult(state, generation, key, result) {
-  if (generation !== state.generations.association) {
-    return {
-      applied: false,
-      stale: true,
-      reason: 'generation',
-      association: state.association,
-    };
-  }
-  if (state.association.key !== key) {
-    return {
-      applied: false,
-      stale: true,
-      reason: 'key-mismatch',
-      association: state.association,
-    };
-  }
-  state.association = {
-    ...state.association,
-    status: typeof result?.status === 'string' ? result.status : 'ready',
-    result: cloneGitValue(result ?? null),
-    error: result?.error ?? null,
-  };
-  return { applied: true, stale: false, association: state.association };
-}
-
-export function clearGitAssociation(state) {
-  const cleared = clearGitAssociationState(state);
-  return {
-    cleared,
-    association: cloneGitValue(state.association),
-    generation: state.generations.association,
-  };
-}
-
-export function saveGitReturnSnapshot(state, snapshot) {
-  state.returnSnapshot = snapshot && typeof snapshot === 'object' ? cloneGitValue(snapshot) : null;
-  return { saved: Boolean(state.returnSnapshot), snapshot: cloneGitValue(state.returnSnapshot) };
-}
-
-export function getGitReturnSnapshot(state) {
-  return cloneGitValue(state.returnSnapshot);
 }
 
 export function clearGitTargetNotice(state) {
@@ -1423,7 +1301,6 @@ export function switchGitWorktree(state, worktreeId) {
       worktreeId: next,
       clearedPromptIds: [],
       clearedSelection: { file: null, commit: null },
-      clearedAssociation: false,
       clearedReturnSnapshot: false,
       target: state.target,
     };
@@ -1440,7 +1317,6 @@ export function switchGitWorktree(state, worktreeId) {
     worktreeId: next,
     clearedPromptIds: cleared.clearedPromptIds,
     clearedSelection: cloneGitValue(cleared.clearedSelection),
-    clearedAssociation: cleared.clearedAssociation,
     clearedReturnSnapshot: cleared.clearedReturnSnapshot,
     generations: { ...state.generations },
     target: state.target,
@@ -1471,7 +1347,6 @@ export function fallbackGitWorktree(state, fallback) {
     worktreeId: null,
     clearedPromptIds: cleared.clearedPromptIds,
     clearedSelection: cloneGitValue(cleared.clearedSelection),
-    clearedAssociation: cleared.clearedAssociation,
     clearedReturnSnapshot: cleared.clearedReturnSnapshot,
     generations: { ...state.generations },
     notice: cloneGitValue(state.notice),
@@ -1486,7 +1361,6 @@ export function switchGitProject(state, nextProjectRoot) {
       changed: false,
       clearedPromptIds: [],
       clearedSelection: { file: null, commit: null },
-      clearedAssociation: false,
       clearedReturnSnapshot: false,
       generations: { ...state.generations },
       target: state.target,
@@ -1497,15 +1371,12 @@ export function switchGitProject(state, nextProjectRoot) {
     file: state.selection.file ? cloneGitValue(state.selection.file) : null,
     commit: state.selection.commit ?? null,
   };
-  const clearedReturnSnapshot = state.returnSnapshot !== null && state.returnSnapshot !== undefined;
   state.projectRoot = next;
   state.requestedWorktreeId = null;
   state.snapshot = createEmptyGitSnapshot();
   state.selection = { file: null, commit: null };
   state.pendingPrompts = [];
-  state.returnSnapshot = null;
   state.notice = null;
-  resetAssociation(state);
   state.generations.target += 1;
   state.generations.snapshot += 1;
   state.generations.selection += 1;
@@ -1514,9 +1385,147 @@ export function switchGitProject(state, nextProjectRoot) {
     changed: true,
     clearedPromptIds,
     clearedSelection,
-    clearedAssociation: true,
-    clearedReturnSnapshot,
+    clearedReturnSnapshot: false,
     generations: { ...state.generations },
     target: state.target,
+  };
+}
+
+// ── 共享目标生命周期：当前项目、观测工作树、宽窄栏与关联查询共用一套目标来源 ──
+// 关联浏览的 projectRoot / worktreeId 参数与目标可用性只从 targetContext.target 派生，
+// 两个方向的在途查询由各自 link state 的 generation 与共享 targetGeneration 共同约束。
+
+function sharedLinkedStates(shared) {
+  return {
+    targetContext: shared.targetContext,
+    gitLinkState: shared.gitLinkState,
+    ticketLinkState: shared.ticketLinkState,
+  };
+}
+
+export function getSharedGitTargetQuery(shared) {
+  const { targetContext } = sharedLinkedStates(shared);
+  const target = targetContext?.target ?? null;
+  const associations = target?.availability?.associations ?? null;
+  const projectRoot = target?.projectRoot ?? targetContext?.projectRoot ?? null;
+  const loaded = targetContext?.snapshot?.loaded === true;
+  const available = target?.available === true;
+  // 目标快照尚未加载时按项目根 + 服务端默认工作树解析关联；只有已加载且确实不可用才拒绝。
+  const associationsAvailable = Boolean(projectRoot) && (!loaded || (available && associations?.available !== false));
+  return {
+    projectRoot,
+    worktreeId: targetContext?.requestedWorktreeId ?? target?.requestedWorktreeId ?? null,
+    observedWorktreeId: target?.observedWorktreeId ?? null,
+    relativeSubdir: target?.relativeSubdir ?? '',
+    available,
+    targetLoaded: loaded,
+    associationsAvailable,
+    associationsReason: associationsAvailable
+      ? ''
+      : (associations?.reason || target?.message || '观测目标不可用，无法查找关联。'),
+    targetGeneration: targetContext?.generations?.target ?? 0,
+    target,
+  };
+}
+
+export function isSharedGitTargetRequestCurrent(shared, expected = {}) {
+  const query = getSharedGitTargetQuery(shared);
+  if (expected.targetGeneration !== undefined && query.targetGeneration !== expected.targetGeneration) return false;
+  if (expected.projectRoot !== undefined) {
+    if (!query.projectRoot || !sameGitFsPath(query.projectRoot, expected.projectRoot)) return false;
+  }
+  return true;
+}
+
+export function switchSharedGitProject(shared, nextProjectRoot) {
+  const { targetContext, gitLinkState, ticketLinkState } = sharedLinkedStates(shared);
+  const change = switchGitProject(targetContext, nextProjectRoot);
+  if (!change.changed) {
+    return {
+      ...change,
+      linkInvalidated: false,
+      linkClosedBrowse: false,
+      ticketLinkInvalidated: false,
+      ticketLinkClosedBrowse: false,
+    };
+  }
+  const projectRoot = targetContext.target?.projectRoot ?? null;
+  const linkChange = switchGitLinkProject(gitLinkState, projectRoot);
+  const ticketChange = switchGitTicketLinkProject(ticketLinkState, projectRoot);
+  return {
+    ...change,
+    linkInvalidated: linkChange.invalidated,
+    linkClosedBrowse: linkChange.closedBrowse,
+    ticketLinkInvalidated: ticketChange.invalidated,
+    ticketLinkClosedBrowse: ticketChange.closedBrowse,
+  };
+}
+
+export function applySharedGitWorktreeChange(shared, options = {}) {
+  const { gitLinkState, ticketLinkState } = sharedLinkedStates(shared);
+  const query = getSharedGitTargetQuery(shared);
+  const reason = options.reason === 'worktree-fallback' ? 'worktree-fallback' : 'worktree-changed';
+  const message = typeof options.message === 'string' ? options.message : '';
+  const hadTicketSource = Boolean(ticketLinkState.source || ticketLinkState.page === 'browse');
+  const linkChange = handleGitLinkWorktreeChange(gitLinkState, {
+    reason,
+    message,
+    worktreeId: query.worktreeId,
+  });
+  const ticketChange = handleGitTicketLinkWorktreeChange(ticketLinkState, {
+    reason,
+    message,
+    worktreeId: query.worktreeId,
+  });
+  return {
+    reason,
+    worktreeId: query.worktreeId,
+    target: query.target,
+    linkChange,
+    ticketChange,
+    hadTicketSource,
+  };
+}
+
+export function switchSharedGitWorktree(shared, worktreeId) {
+  const { targetContext } = sharedLinkedStates(shared);
+  const change = switchGitWorktree(targetContext, worktreeId);
+  if (!change.changed) {
+    return {
+      ...change,
+      linkChange: null,
+      ticketChange: null,
+      hadTicketSource: false,
+    };
+  }
+  return {
+    ...change,
+    ...applySharedGitWorktreeChange(shared, { reason: 'worktree-changed', message: '' }),
+  };
+}
+
+export function fallbackSharedGitWorktree(shared, fallback) {
+  const { targetContext } = sharedLinkedStates(shared);
+  const change = fallbackGitWorktree(targetContext, fallback);
+  return {
+    ...change,
+    ...applySharedGitWorktreeChange(shared, {
+      reason: 'worktree-fallback',
+      message: change.notice?.message || '',
+    }),
+  };
+}
+
+export function setSharedGitViewportWide(shared, isWide) {
+  const { gitLinkState, ticketLinkState } = sharedLinkedStates(shared);
+  const linkChange = setGitLinkViewportWide(gitLinkState, isWide);
+  const ticketChange = setGitTicketLinkViewportWide(ticketLinkState, isWide);
+  return {
+    changed: Boolean(linkChange.changed || ticketChange.changed),
+    isWide: Boolean(isWide),
+    linkInvalidated: Boolean(linkChange.invalidated),
+    linkClosedBrowse: Boolean(linkChange.closedBrowse),
+    ticketLinkInvalidated: Boolean(ticketChange.invalidated),
+    ticketLinkClosedBrowse: Boolean(ticketChange.closedBrowse),
   };
 }

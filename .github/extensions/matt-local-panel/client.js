@@ -27,9 +27,11 @@ import {
 import {
   DEFAULT_WORKTREE_FALLBACK_MESSAGE, GIT_DIFF_SCOPE_LABELS, GIT_NARROW_HINT_TEXT, GIT_STATUS_CODE_LABELS,
   GIT_TARGET_WORKTREE_CHANGED_MESSAGE,
-  applyGitSnapshot, applyGitWorktreeFallback, applyGitWorktreeSwitch, beginGitRequest, beginGitSnapshotRequest,
-  buildCommitSummaryCopyText, canOpenUncommittedEntry, clampGitSplit, createGitTargetContext, createGitViewState,
-  fallbackGitWorktree, filterUncommittedGroups,
+  applyGitSnapshot, applyGitWorktreeFallback, applyGitWorktreeSwitch,
+  applySharedGitWorktreeChange, beginGitRequest, beginGitSnapshotRequest,
+  buildCommitSummaryCopyText, canOpenUncommittedEntry, clampGitSplit,
+  createGitTargetContext, createGitViewState, fallbackSharedGitWorktree, filterUncommittedGroups,
+  getSharedGitTargetQuery, isSharedGitTargetRequestCurrent,
   findObservedWorktree, formatGitBranchLabel, formatGitFullTime, formatGitRelativeTime,
   formatGitScopeBadge, formatWorktreeLabel, getDefaultGitSplit, getEffectiveGitSubtab,
   getGitBranchCopyText, getOppositeUncommittedScope, getWorktreeBadges,
@@ -38,7 +40,7 @@ import {
   reconcileSelectedCommit, reconcileSelectedCommitFile, reconcileSelectedEntry,
   resetGitViewState, shouldLoadGitHistory, shouldLoadGitOnEnter, shouldShowWorktreeSwitcher, sliceCommitRefs,
   selectGitCommit as selectGitCommitTarget, selectGitFile, splitGitPath, stageGitPromptResult,
-  summarizeGitStatus, switchGitProject, switchGitWorktree,
+  setSharedGitViewportWide, summarizeGitStatus, switchSharedGitProject, switchSharedGitWorktree,
 } from './git-view-state.mjs';
 import {
   buildGitPromptFeedback, getGitPromptAction, getGitPromptModel, isGitPromptResultInvalidated,
@@ -56,7 +58,6 @@ import {
   failGitTicketLinkLookup,
   getGitTicketLinkLauncher,
   getGitTicketLinkView,
-  handleGitTicketLinkWorktreeChange,
   leaveGitTicketLinkView,
   openGitTicketLinkBrowse,
   openGitTicketLinkTarget,
@@ -64,8 +65,6 @@ import {
   selectGitTicketLinkCommit,
   selectGitTicketLinkFile,
   setGitTicketLinkSplit,
-  setGitTicketLinkViewportWide,
-  switchGitTicketLinkProject,
   toggleGitTicketLinkMeta,
   toggleGitTicketLinkWrap,
 } from './git-link-view-state.mjs';
@@ -79,13 +78,10 @@ import {
   failGitLinkTicketPreview,
   getGitLinkLauncher,
   getGitLinkView,
-  handleGitLinkWorktreeChange,
   leaveGitLinkView,
   openGitLinkBrowse,
   openGitLinkTarget,
   selectGitLinkTicket,
-  setGitLinkViewportWide,
-  switchGitLinkProject,
 } from './git-link-view-state.mjs';
 import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
 import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs.mjs';
@@ -328,6 +324,8 @@ let gitPromptSeq = 0;
 const gitLinkState = createGitLinkViewState({ projectRoot: null, isWide: !isNarrowCanvas() });
 let gitLinkAbortController = null;
 const gitTicketLinkState = createGitTicketLinkViewState({ projectRoot: null, isWide: !isNarrowCanvas() });
+// 提示词与双向关联共用同一个目标上下文实例；项目、工作树、刷新与宽窄栏生命周期都经它驱动。
+const gitSharedContext = { targetContext: gitTargetContext, gitLinkState, ticketLinkState: gitTicketLinkState };
 let ticketLinkAbortController = null;
 let ticketLinkDetailAbortController = null;
 let ticketLinkDiffAbortController = null;
@@ -2955,17 +2953,21 @@ function renderList() {
   refreshBackToParent();
 }
 
+function applySharedGitProjectSnapshot(nextRoot) {
+  const change = switchSharedGitProject(gitSharedContext, nextRoot);
+  if (!change.changed) return change;
+  clearGitPromptDisplay();
+  if (change.linkInvalidated) abortGitLinkRequests();
+  if (change.ticketLinkInvalidated) abortGitTicketLinkRequests();
+  if (change.linkClosedBrowse) hideGitLinkViewDom();
+  if (change.ticketLinkClosedBrowse) hideGitTicketLinkViewDom();
+  return change;
+}
+
 function renderSnapshot(nextSnapshot) {
   snapshot = nextSnapshot;
   promptConfiguration = nextSnapshot?.promptTemplates || promptConfiguration;
-  const promptProjectChange = switchGitProject(gitTargetContext, snapshot?.root ?? null);
-  if (promptProjectChange.changed) clearGitPromptDisplay();
-  const linkProjectChange = switchGitLinkProject(gitLinkState, snapshot?.root ?? null);
-  if (linkProjectChange.invalidated) abortGitLinkRequests();
-  if (linkProjectChange.closedBrowse) hideGitLinkViewDom();
-  const ticketLinkProjectChange = switchGitTicketLinkProject(gitTicketLinkState, snapshot?.root ?? null);
-  if (ticketLinkProjectChange.invalidated) abortGitTicketLinkRequests();
-  if (ticketLinkProjectChange.closedBrowse) hideGitTicketLinkViewDom();
+  applySharedGitProjectSnapshot(snapshot?.root ?? null);
   syncViewVisibility();
   updateDirectoryButton(snapshot);
   syncDocsWithSnapshot();
@@ -5902,10 +5904,6 @@ function selectGitCommitFile(relPath) {
 
 // ---- 票据预览 → 关联提交（仅宽栏）：入口状态、独立关联页、提交详情/Diff 与具名返回 ----
 
-function gitTicketLinkWorktreeId() {
-  return gitState.worktreeId || null;
-}
-
 function abortGitTicketLinkLookup() {
   if (ticketLinkAbortController) {
     ticketLinkAbortController.abort();
@@ -6556,8 +6554,11 @@ function buildGitTicketLinkSourceListSnapshot() {
 }
 
 async function loadGitTicketLinks(sourceRecord) {
-  if (!sourceRecord || sourceRecord.kind !== 'ticket' || isNarrowCanvas() || !snapshot?.root) return;
-  const expectedRoot = snapshot.root;
+  if (!sourceRecord || sourceRecord.kind !== 'ticket' || isNarrowCanvas()) return;
+  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
+  if (!targetQuery.projectRoot) return;
+  const expectedRoot = targetQuery.projectRoot;
+  const expectedTargetGeneration = targetQuery.targetGeneration;
   const source = {
     kind: 'ticket',
     id: sourceRecord.id,
@@ -6568,15 +6569,24 @@ async function loadGitTicketLinks(sourceRecord) {
   };
   if (sourceRecord.ticketType) source.ticketType = sourceRecord.ticketType;
   if (sourceRecord.status) source.status = sourceRecord.status;
-  const worktreeId = gitTicketLinkWorktreeId();
+  const worktreeId = targetQuery.worktreeId;
   const started = beginGitTicketLinkLookup(gitTicketLinkState, {
     source,
-    projectRoot: expectedRoot,
-    worktreeId,
+    target: targetQuery.target,
     // 查询范围覆盖当前项目全部票据缓存与观测工作树 HEAD 可达历史，不沿用列表筛选/预览范围。
     sourceList: buildGitTicketLinkSourceListSnapshot(),
   });
   if (!started.started) return;
+  if (!targetQuery.associationsAvailable) {
+    const failure = {
+      code: 'TARGET_UNAVAILABLE',
+      message: targetQuery.associationsReason || '观测目标不可用，无法查找关联提交。',
+    };
+    if (failGitTicketLinkLookup(gitTicketLinkState, started.generation, failure).applied) {
+      refreshGitTicketLinkAfterLookupChange();
+    }
+    return;
+  }
   refreshGitTicketLinkAfterLookupChange();
   abortGitTicketLinkLookup();
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -6589,7 +6599,7 @@ async function loadGitTicketLinks(sourceRecord) {
       },
       controller ? { signal: controller.signal } : {},
     );
-    if (snapshot?.root !== expectedRoot) return;
+    if (!isSharedGitTargetRequestCurrent(gitSharedContext, { targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot })) return;
     if (controller?.signal?.aborted) return;
     const applied = applyGitTicketLinkLookup(gitTicketLinkState, started.generation, result);
     if (!applied.applied) return;
@@ -6597,16 +6607,17 @@ async function loadGitTicketLinks(sourceRecord) {
     if (applied.detailGeneration) void runGitTicketLinkCommitDetail(applied.activeCommitHash, applied.detailGeneration);
   } catch (error) {
     if (error?.name === 'AbortError' || controller?.signal?.aborted) return;
-    if (snapshot?.root !== expectedRoot) return;
+    if (!isSharedGitTargetRequestCurrent(gitSharedContext, { targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot })) return;
     if (error?.status === 409 && error?.code === 'ROOT_CHANGED') return;
     if (isWorktreeUnavailableError(error)) {
       handleGitWorktreeUnavailable(error);
       return;
     }
-    const applied = failGitTicketLinkLookup(gitTicketLinkState, started.generation, {
+    const failure = {
       code: error?.code || 'TICKET_LINK_LOOKUP_FAILED',
       message: error instanceof Error ? error.message : String(error),
-    });
+    };
+    const applied = failGitTicketLinkLookup(gitTicketLinkState, started.generation, failure);
     if (!applied.applied) return;
     refreshGitTicketLinkAfterLookupChange();
   } finally {
@@ -6642,9 +6653,12 @@ function dropGitTicketLinkSourceForPreview() {
 }
 
 async function runGitTicketLinkCommitDetail(hash, generation) {
-  if (!hash || isNarrowCanvas() || !snapshot?.root) return;
-  const expectedRoot = snapshot.root;
-  const worktreeId = gitTicketLinkWorktreeId();
+  if (!hash || isNarrowCanvas()) return;
+  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
+  if (!targetQuery.projectRoot || !targetQuery.associationsAvailable) return;
+  const expectedRoot = targetQuery.projectRoot;
+  const expectedTargetGeneration = targetQuery.targetGeneration;
+  const worktreeId = gitTicketLinkState.worktreeId || targetQuery.worktreeId;
   abortGitTicketLinkDetail();
   abortGitTicketLinkDiff();
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -6660,7 +6674,7 @@ async function runGitTicketLinkCommitDetail(hash, generation) {
       },
       controller ? { signal: controller.signal } : {},
     );
-    if (snapshot?.root !== expectedRoot) return;
+    if (!isSharedGitTargetRequestCurrent(gitSharedContext, { targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot })) return;
     if (controller?.signal?.aborted) return;
     const applied = applyGitTicketLinkCommitDetail(gitTicketLinkState, generation, hash, result);
     if (!applied.applied) return;
@@ -6669,7 +6683,7 @@ async function runGitTicketLinkCommitDetail(hash, generation) {
     if (applied.selectedFile && applied.diffGeneration) void runGitTicketLinkFileDiff(hash, applied.selectedFile, applied.diffGeneration);
   } catch (error) {
     if (error?.name === 'AbortError' || controller?.signal?.aborted) return;
-    if (snapshot?.root !== expectedRoot) return;
+    if (!isSharedGitTargetRequestCurrent(gitSharedContext, { targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot })) return;
     if (error?.status === 409 && error?.code === 'ROOT_CHANGED') return;
     if (isWorktreeUnavailableError(error)) {
       handleGitWorktreeUnavailable(error);
@@ -6684,9 +6698,12 @@ async function runGitTicketLinkCommitDetail(hash, generation) {
 }
 
 async function runGitTicketLinkFileDiff(hash, path, generation) {
-  if (!hash || !path || isNarrowCanvas() || !snapshot?.root) return;
-  const expectedRoot = snapshot.root;
-  const worktreeId = gitTicketLinkWorktreeId();
+  if (!hash || !path || isNarrowCanvas()) return;
+  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
+  if (!targetQuery.projectRoot || !targetQuery.associationsAvailable) return;
+  const expectedRoot = targetQuery.projectRoot;
+  const expectedTargetGeneration = targetQuery.targetGeneration;
+  const worktreeId = gitTicketLinkState.worktreeId || targetQuery.worktreeId;
   const file = getGitTicketLinkView(gitTicketLinkState).detail.data?.files.find((item) => item.path === path) || null;
   abortGitTicketLinkDiff();
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -6703,7 +6720,7 @@ async function runGitTicketLinkFileDiff(hash, path, generation) {
       },
       controller ? { signal: controller.signal } : {},
     );
-    if (snapshot?.root !== expectedRoot) return;
+    if (!isSharedGitTargetRequestCurrent(gitSharedContext, { targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot })) return;
     if (controller?.signal?.aborted) return;
     const applied = applyGitTicketLinkFileDiff(gitTicketLinkState, generation, hash, path, result);
     if (!applied.applied) return;
@@ -6711,7 +6728,7 @@ async function runGitTicketLinkFileDiff(hash, path, generation) {
     restoreGitTicketLinkScroll(savedScroll);
   } catch (error) {
     if (error?.name === 'AbortError' || controller?.signal?.aborted) return;
-    if (snapshot?.root !== expectedRoot) return;
+    if (!isSharedGitTargetRequestCurrent(gitSharedContext, { targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot })) return;
     if (error?.status === 409 && error?.code === 'ROOT_CHANGED') return;
     if (isWorktreeUnavailableError(error)) {
       handleGitWorktreeUnavailable(error);
@@ -6744,9 +6761,13 @@ function leaveGitTicketLinkPage() {
   }
 }
 
-function syncGitTicketLinkViewport() {
-  const result = setGitTicketLinkViewportWide(gitTicketLinkState, !isNarrowCanvas());
-  if (result.closedBrowse || result.invalidated) {
+function syncGitSharedViewport() {
+  const result = setSharedGitViewportWide(gitSharedContext, !isNarrowCanvas());
+  if (result.linkInvalidated) {
+    abortGitLinkRequests();
+    hideGitLinkViewDom();
+  }
+  if (result.ticketLinkInvalidated) {
     abortGitTicketLinkRequests();
     hideGitTicketLinkViewDom();
     const slot = preview.querySelector('[data-git-ticket-link-slot]');
@@ -6988,15 +7009,6 @@ function hideGitLinkViewDom() {
   if (!gitLinkView) return;
   gitLinkView.hidden = true;
   gitLinkView.replaceChildren();
-}
-
-function syncGitLinkViewport() {
-  const result = setGitLinkViewportWide(gitLinkState, !isNarrowCanvas());
-  if (result.closedBrowse) {
-    abortGitLinkRequests();
-    hideGitLinkViewDom();
-  }
-  return result;
 }
 
 function describeTaskListSettingsForLink() {
@@ -7467,9 +7479,12 @@ async function runGitLinkTicketPreview(ticketId, generation) {
 }
 
 async function loadGitCommitLinks(detail) {
-  if (!detail?.hash || isNarrowCanvas() || !snapshot?.root) return;
-  const expectedRoot = snapshot.root;
-  const worktreeId = gitState.worktreeId || gitState.data?.observedWorktreeId || null;
+  if (!detail?.hash || isNarrowCanvas()) return;
+  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
+  if (!targetQuery.projectRoot) return;
+  const expectedRoot = targetQuery.projectRoot;
+  const expectedTargetGeneration = targetQuery.targetGeneration;
+  const worktreeId = targetQuery.worktreeId;
   const started = beginGitCommitLinkLookup(gitLinkState, {
     source: {
       hash: detail.hash,
@@ -7479,11 +7494,20 @@ async function loadGitCommitLinks(detail) {
       authorEmail: detail.authorEmail || '',
       authoredAt: detail.authoredAt ?? null,
     },
-    projectRoot: expectedRoot,
-    worktreeId,
+    target: targetQuery.target,
     sourceList: buildGitLinkSourceListSnapshot(),
   });
   if (!started.started) return;
+  if (!targetQuery.associationsAvailable) {
+    const failure = {
+      code: 'TARGET_UNAVAILABLE',
+      message: targetQuery.associationsReason || '观测目标不可用，无法查找关联票据。',
+    };
+    if (failGitCommitLinkLookup(gitLinkState, started.generation, failure).applied) {
+      refreshGitLinkAfterLookupChange();
+    }
+    return;
+  }
   refreshGitLinkAfterLookupChange();
   abortGitLinkRequests();
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -7496,23 +7520,24 @@ async function loadGitCommitLinks(detail) {
       },
       controller ? { signal: controller.signal } : {},
     );
-    if (snapshot?.root !== expectedRoot) return;
+    if (!isSharedGitTargetRequestCurrent(gitSharedContext, { targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot })) return;
     if (controller?.signal?.aborted) return;
     const applied = applyGitCommitLinkLookup(gitLinkState, started.generation, result);
     if (!applied.applied) return;
     refreshGitLinkAfterLookupChange();
   } catch (error) {
     if (error?.name === 'AbortError' || controller?.signal?.aborted) return;
-    if (snapshot?.root !== expectedRoot) return;
+    if (!isSharedGitTargetRequestCurrent(gitSharedContext, { targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot })) return;
     if (error?.status === 409 && error?.code === 'ROOT_CHANGED') return;
     if (isWorktreeUnavailableError(error)) {
       handleGitWorktreeUnavailable(error);
       return;
     }
-    const applied = failGitCommitLinkLookup(gitLinkState, started.generation, {
+    const failure = {
       code: error?.code || 'LINK_LOOKUP_FAILED',
       message: error instanceof Error ? error.message : String(error),
-    });
+    };
+    const applied = failGitCommitLinkLookup(gitLinkState, started.generation, failure);
     if (!applied.applied) return;
     refreshGitLinkAfterLookupChange();
   } finally {
@@ -7549,14 +7574,15 @@ function dropGitLinkSourceAndClose(reason, message) {
   return dropped;
 }
 
-function applyGitLinkWorktreeChange(reason, message, worktreeId) {
+// 共享目标生命周期 worker 切到新观测工作树后的统一呈现：提示词按 targetApplied 清理，
+// 关联浏览只按 target 描述符重新查询；目标已加载且确实不可用时不发请求，等状态快照就绪后重查。
+function presentSharedGitWorktreeChange(sharedChange) {
   abortGitLinkRequests();
-  const change = handleGitLinkWorktreeChange(gitLinkState, { reason, message, worktreeId });
-  // 票据 → 关联提交：保留当前票据及预览，作废旧提交/关联列表/在途结果/返回目标，并按新工作树重查。
-  const hadTicketSource = Boolean(gitTicketLinkState.source || gitTicketLinkState.page === 'browse');
   abortGitTicketLinkRequests();
-  const ticketChange = handleGitTicketLinkWorktreeChange(gitTicketLinkState, { reason, message, worktreeId });
-  if (ticketChange.invalidated || hadTicketSource) {
+  const change = sharedChange?.linkChange || {};
+  // 票据 → 关联提交：保留当前票据及预览，作废旧提交/关联列表/在途结果/返回目标，并按新工作树重查。
+  const ticketChange = sharedChange?.ticketChange || {};
+  if (ticketChange.invalidated || sharedChange?.hadTicketSource) {
     hideGitTicketLinkViewDom();
     const ticketSlot = preview.querySelector('[data-git-ticket-link-slot]');
     if (ticketSlot) fillGitTicketLinkLauncherSlot(ticketSlot);
@@ -7571,10 +7597,21 @@ function applyGitLinkWorktreeChange(reason, message, worktreeId) {
   } else {
     fillGitLinkLauncherSlot(gitView.querySelector('[data-git-link-slot]'));
   }
-  if (ticketChange.startLookup && ticketChange.source && snapshot?.root) {
+  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
+  if (ticketChange.startLookup && ticketChange.source && targetQuery.associationsAvailable) {
     void loadGitTicketLinks(ticketChange.source);
   }
   return change;
+}
+
+function resumeGitTicketLinkAfterTargetReady() {
+  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
+  if (!targetQuery.associationsAvailable || !gitTicketLinkState.isWide) return;
+  if (!gitTicketLinkState.source) return;
+  const { status, failure } = gitTicketLinkState.lookup;
+  const targetUnavailableFailure = status === 'failed' && failure?.code === 'TARGET_UNAVAILABLE';
+  if (status !== 'idle' && !targetUnavailableFailure) return;
+  void loadGitTicketLinks(gitTicketLinkState.source);
 }
 
 function leaveGitLinkPage() {
@@ -7594,7 +7631,7 @@ function leaveGitLinkPage() {
 }
 
 function renderGitView() {
-  syncGitLinkViewport();
+  syncGitSharedViewport();
   gitView.replaceChildren();
   const narrow = isNarrowCanvas();
   gitRenderedNarrow = narrow;
@@ -7796,7 +7833,7 @@ function handleGitWorktreeUnavailable(error) {
     gitState,
     fallbackMessage,
   );
-  const targetFallback = fallbackGitWorktree(gitTargetContext, fallbackMessage);
+  const targetFallback = fallbackSharedGitWorktree(gitSharedContext, fallbackMessage);
   if (targetFallback.changed) {
     clearGitPromptDisplay();
     setNotice(targetFallback.notice?.message || fallbackMessage, false, 'warning');
@@ -7808,14 +7845,12 @@ function handleGitWorktreeUnavailable(error) {
       commits: gitState.historyCommits || [],
     });
   }
-  applyGitLinkWorktreeChange(
-    'worktree-fallback',
-    fallbackMessage,
-    error?.worktreeId,
-  );
+  presentSharedGitWorktreeChange(targetFallback);
   renderGitView();
   if (shouldReload) {
     void loadGitStatus({ force: true });
+  } else {
+    resumeGitTicketLinkAfterTargetReady();
   }
   return true;
 }
@@ -7833,12 +7868,12 @@ function selectGitWorktree(nextWorktreeId) {
   }
   abortInFlightGitRequests();
   applyGitWorktreeSwitch(gitState, target.id);
-  const targetChange = switchGitWorktree(gitTargetContext, target.id);
+  const targetChange = switchSharedGitWorktree(gitSharedContext, target.id);
   if (targetChange.changed) {
     clearGitPromptDisplay();
     setNotice(GIT_TARGET_WORKTREE_CHANGED_MESSAGE, false, 'warning');
   }
-  applyGitLinkWorktreeChange('worktree-changed', '', target.id);
+  presentSharedGitWorktreeChange(targetChange);
   renderGitView();
   void loadGitStatus({ force: true });
 }
@@ -7848,8 +7883,7 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
   if (!expectedRoot) return;
   if (!force && !shouldLoadGitOnEnter(gitState) && gitState.root === expectedRoot) return;
 
-  const promptProjectChange = switchGitProject(gitTargetContext, expectedRoot);
-  if (promptProjectChange.changed) clearGitPromptDisplay();
+  applySharedGitProjectSnapshot(expectedRoot);
   abortInFlightGitRequests();
   const targetSnapshotGeneration = beginGitSnapshotRequest(gitTargetContext);
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -7884,19 +7918,18 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
       || ((previousRepoState === 'ready' || previousRepoState === 'unborn')
         && result.repoState !== 'ready' && result.repoState !== 'unborn'),
     );
-    if (observedWorktreeChanged) {
-      const fallbackReason = Boolean(result.worktreeFallback || gitState.fallbackNotice);
-      applyGitLinkWorktreeChange(
-        fallbackReason ? 'worktree-fallback' : 'worktree-changed',
-        result.worktreeFallback?.message || gitState.fallbackNotice || result.message || '',
-        result.observedWorktreeId || null,
-      );
-    }
-
     const targetApplied = applyGitSnapshot(gitTargetContext, targetSnapshotGeneration, {
       status: result,
       commits: gitState.historyCommits || [],
     });
+    const fallbackReason = Boolean(result.worktreeFallback || gitState.fallbackNotice);
+    let sharedWorktreeChange = null;
+    if (targetApplied.applied && observedWorktreeChanged) {
+      sharedWorktreeChange = applySharedGitWorktreeChange(gitSharedContext, {
+        reason: fallbackReason ? 'worktree-fallback' : 'worktree-changed',
+        message: result.worktreeFallback?.message || gitState.fallbackNotice || result.message || '',
+      });
+    }
     let targetResetSelection = false;
     let gitPromptInvalidationNotice = null;
     if (targetApplied.applied) {
@@ -7953,7 +7986,9 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
     }
 
     syncGitPromptSelection(gitState.selectedEntry);
+    if (sharedWorktreeChange) presentSharedGitWorktreeChange(sharedWorktreeChange);
     renderGitView();
+    resumeGitTicketLinkAfterTargetReady();
     if (gitPromptInvalidationNotice) {
       setNotice(gitPromptInvalidationNotice, false, 'warning');
     }
@@ -8518,10 +8553,11 @@ if (gitLinkView) {
 }
 
 window.matchMedia?.('(max-width: 800px)').addEventListener?.('change', () => {
-  const viewportChange = syncGitLinkViewport();
-  if (viewportChange.closedBrowse) syncViewVisibility();
-  const ticketViewportChange = syncGitTicketLinkViewport();
-  if (ticketViewportChange.closedBrowse || ticketViewportChange.invalidated) syncViewVisibility();
+  const viewportChange = syncGitSharedViewport();
+  if (viewportChange.linkClosedBrowse || viewportChange.linkInvalidated
+    || viewportChange.ticketLinkClosedBrowse || viewportChange.ticketLinkInvalidated) {
+    syncViewVisibility();
+  }
   if (gitTicketLinkState.page !== 'browse') {
     // 窄栏切换后旧来源/结果已作废；宽栏恢复时重新在可见预览里填充当前状态。
     if (!isNarrowCanvas()) {
