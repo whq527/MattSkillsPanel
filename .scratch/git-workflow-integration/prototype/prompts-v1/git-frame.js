@@ -1,4 +1,4 @@
-/* PROTOTYPE #04 v1 · 基于 git-status-view/prototype/prototype.js 的 D 版宿主快照，加入 Git 提示词挂载点。 */
+/* PROTOTYPE #04 v3 · 基于 git-status-view/prototype/prototype.js 的 D 版宿主快照，加入 Git 提示词挂载点。 */
 (function () {
   'use strict';
   var DATA = window.GX_DATA;

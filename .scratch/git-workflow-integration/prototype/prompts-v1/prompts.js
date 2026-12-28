@@ -1,4 +1,4 @@
-// PROTOTYPE #04 v1 · 三种复制入口，状态和模板仅在当前页面内有效。
+// PROTOTYPE #04 v3 · 原型 A 修订：文件行内两个图标动作，未提交工具栏四个按钮；提交类模板只请求提交并允许分批。状态和模板仅在当前页面内有效。
 function setupFixtures(data, q) {
   const demo = q.get('scenario');
   const { SCN, WT } = data;
@@ -35,14 +35,16 @@ function createPrompts({S, scn, cfg, curWt, entries, selEntry, selCommit, filesO
   $('.project-tab-name').title = project;
   $('.project-tab-name-text').textContent = scn.scope || main.short;
   const groups = {staged:'已暂存',unstaged:'未暂存',untracked:'未跟踪',unmerged:'合并冲突'};
-  const labels = {review:'审查当前改动',summary:'总结当前改动',message:'生成提交信息',commit:'审查指定提交'};
+  const labels = {review:'审查当前改动',summary:'总结当前改动',message:'提交',commit:'审查指定提交'};
   const defaults = {
     review:'请审查下面的改动，按严重程度列出有依据的问题、影响及文件位置。没有发现问题时说明剩余风险。',
     summary:'请按目的总结下面的改动，列出用户可见的变化、涉及的模块和待确认事项。',
-    message:'请根据下面的改动拟一条中文 Git 提交信息，给出简短标题和必要的正文。只输出建议文本。',
+    message:'请提交下面范围内的改动。如果包含多个独立主题，可以分成多批提交。',
     commit:'请审查下面指定提交在项目内的全部变更，按严重程度列出问题、证据和文件位置。不要混入工作区改动。'
   };
-  const fence = '执行时只读取上述范围的实际内容。若目标失效或范围为空，请说明并停止，不得扩大范围。只读，不修改文件、不提交、不推送、不建票。';
+  const fenceRead = '执行时只读取上述范围的实际内容。若目标失效或范围为空，请说明并停止，不得扩大范围。只读，不修改文件、不提交、不推送、不建票。';
+  const fenceCommit = '执行时只处理上述范围内的改动。若目标失效或范围为空，请说明并停止，不得扩大范围。不推送、不改动范围外内容、不建票。';
+  const fenceFor = key => key==='message' ? fenceCommit : fenceRead;
   const templates = {...defaults};
   const historyMode = () => S.tab==='history' && !isNarrow();
   const target = () => curWt() ? curWt().path + (scn.scope ? '/'+scn.scope : '') : '';
@@ -50,7 +52,9 @@ function createPrompts({S, scn, cfg, curWt, entries, selEntry, selCommit, filesO
   const displayTarget = () => `<div class="gp-target">${project!==target() ? `<span>当前项目　${esc(project)}</span>` : ''}
     <b>${pathError()?'目标不可用':'执行目录'}　${esc(target()||'—')}</b></div>`;
   function action(id) {
-    const fileOnly = id.startsWith('file-'), key = id.replace('file-','');
+    const fileOnly = id.startsWith('file-');
+    const messageAll = id === 'message-all', messageStaged = id === 'message-staged';
+    const key = fileOnly ? id.slice(5) : (messageAll || messageStaged ? 'message' : id);
     const file = selEntry(), commit = selCommit();
     const conflict = entries().some(f=>f.group==='unmerged');
     const staged = entries().some(f=>f.group==='staged');
@@ -69,15 +73,26 @@ function createPrompts({S, scn, cfg, curWt, entries, selEntry, selCommit, filesO
       detail = file ? groups[file.group]+' · '+file.path : '未选文件';
       scope = file ? '仅限下列文件的'+groups[file.group]+'部分' : '';
       if(file) extra = '\n相对路径：'+file.path+(file.orig?'\n原路径：'+file.orig:'');
+    } else if (messageAll) {
+      name = '提交';
+      if(conflict) error ||= '有未解决的冲突，无法提交';
+      detail = '全部未提交';
+      scope = '全部未提交改动（含已暂存、未暂存及未跟踪）';
+    } else if (messageStaged) {
+      name = '提交已暂存';
+      if(conflict) error ||= '有未解决的冲突，无法提交';
+      else if(!staged) error ||= entries().length ? '没有已暂存改动' : '没有未提交改动';
+      detail = '仅已暂存';
+      scope = '仅此目录内已暂存的部分（不含未暂存和未跟踪）';
     } else if (key==='message') {
-      if(conflict) error ||= '有未解决的冲突，无法生成提交信息';
+      if(conflict) error ||= '有未解决的冲突，无法提交';
       detail = staged?'仅已暂存':'未暂存 + 未跟踪';
       scope = staged?'仅此目录内已暂存的部分':'此目录内全部未暂存及未跟踪改动';
     }
     if (key!=='commit' && !entries().length) error ||= '没有未提交改动';
     const warn = conflict && ['review','summary'].includes(key) && (!fileOnly || file?.group==='unmerged');
     const context = `执行目录：${target()}\n范围：${scope}${extra}${warn?'\n存在合并冲突，请重点关注冲突内容。':''}`;
-    const text = error ? '' : templates[key]+'\n\n'+context+'\n'+fence;
+    const text = error ? '' : templates[key]+'\n\n'+context+'\n'+fenceFor(key);
     return {id,key,name,detail,error,text};
   }
   const actions = () => historyMode()?['commit']:['review','summary','message','file-review','file-summary'];
@@ -85,6 +100,14 @@ function createPrompts({S, scn, cfg, curWt, entries, selEntry, selCommit, filesO
   const copyButton = (id, short) => {
     const a = action(id);
     return btn('copy:'+id, short || a.name, '', a.error || (busy?'复制中':''));
+  };
+  const icons = {
+    review:'<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3 3"/><path d="m5.2 7.2 1.2 1.2 2.2-2.5"/></svg>',
+    summary:'<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4h10M3 8h10M3 12h7"/><circle cx="12.2" cy="12" r=".7"/></svg>'
+  };
+  const iconButton = id => {
+    const a = action(id), error = a.error || (busy?'复制中':'');
+    return `<button type="button" class="gx-b gx-act gx-sm gp-icon-btn" data-gp="copy:${id}" aria-label="${esc(a.name)}" ${error?'disabled ':''}title="${esc(error || a.name+' · '+a.detail)}">${icons[id.slice(5)]}</button>`;
   };
   const dialog = document.createElement('dialog');
   dialog.className = 'gp-dialog';
@@ -133,10 +156,12 @@ function createPrompts({S, scn, cfg, curWt, entries, selEntry, selCommit, filesO
       ($('.gx-csum')||bar).insertAdjacentHTML('beforeend',copyButton('commit','复制审查提示词'));
       return;
     }
-    bar.insertAdjacentHTML('beforeend',`<div class="gp-group"><b>复制提示词</b>${copyButton('review','审查全部')}${copyButton('summary','总结全部')}${copyButton('message','提交信息 · '+action('message').detail)}</div>`);
+    bar.insertAdjacentHTML('beforeend',`<div class="gp-group gp-a-actions"><b>复制提示词</b>${copyButton('review','审查全部')}${copyButton('summary','总结全部')}${copyButton('message-all','提交')}${copyButton('message-staged','提交已暂存')}</div>`);
     const row = $('.gx-row.is-sel');
-    if(row && selEntry()) row.insertAdjacentHTML('afterend',`<div class="gp-file"><span>${esc(action('file-review').detail)}</span>${copyButton('file-review')}${copyButton('file-summary')}</div>`);
-    else bar.insertAdjacentHTML('beforeend','<small>选中文件后可单独审查或总结。</small>');
+    if(row && selEntry()){
+      row.classList.add('gp-row-has-icons');
+      row.insertAdjacentHTML('beforeend',`<span class="gp-rowacts" role="group" aria-label="当前文件的提示词">${iconButton('file-review')}${iconButton('file-summary')}</span>`);
+    }
   }
   function VariantB(bar) {
     bar.insertAdjacentHTML('beforeend',btn('toggle',menu?'收起菜单 ▴':'Git 提示词 ▾','gp-green'));
@@ -200,7 +225,7 @@ function createPrompts({S, scn, cfg, curWt, entries, selEntry, selCommit, filesO
     if(demo==='stale' && S.wtId===main.id) {
       scn.status[S.wtId]=entries().filter(x=>x.group!=='staged').map(x=>({...x,peer:null}));
       if(S.sel && !selEntry()){ S.sel=null; S.noAutoFile=true; }
-      info='已刷新，暂存区为空。请按新范围重新生成提交信息。';
+      info='已刷新，暂存区为空。请按新范围重新复制提交提示词。';
     }
     if(demo==='vanish'){
       if(historyMode() && S.hSel){
@@ -222,7 +247,7 @@ function createPrompts({S, scn, cfg, curWt, entries, selEntry, selCommit, filesO
       commit:'执行目录：D:/work/app\n范围：指定提交在此目录内的全部变更\n完整 SHA：'+GX_DATA.commits[0].hash
     };
     show('提示词模板 · Git',`<div class="gp-group">${Object.keys(labels).map(k=>btn('template:'+k,labels[k],k===key?'gp-green':'')).join('')}</div>
-      <p>可编辑任务要求和输出格式。执行目录、范围、适用的相对路径或完整 SHA 及只读约束由面板追加。</p>
+      <p>可编辑任务要求。执行目录、范围、适用的相对路径或完整 SHA 及固定边界由面板追加；提交类提示词允许按独立主题分成多批提交。</p>
       <textarea aria-label="模板正文" rows="4">${esc(templates[key])}</textarea>
       <div class="gp-group">${btn('default','恢复默认草稿') }${btn('sample','预览示例') }${btn('save','保存到本次演示','gp-green','请先预览')}</div>
       <p role="status">示例数据仅用于预览。切换场景或重载后恢复默认。</p><pre hidden></pre>`);
@@ -232,7 +257,7 @@ function createPrompts({S, scn, cfg, curWt, entries, selEntry, selCommit, filesO
     dialog.querySelector('[data-gp=default]').onclick=()=>{input.value=defaults[key];input.oninput()};
     dialog.querySelector('[data-gp=sample]').onclick=()=>{
       if(!input.value.trim()){status.textContent='正文不能为空。';return}
-      output.textContent=input.value.trim()+'\n\n'+sample[key]+'\n'+fence;
+      output.textContent=input.value.trim()+'\n\n'+sample[key]+'\n'+fenceFor(key);
       output.hidden=false;save.disabled=false;save.title='';status.textContent='示例展开结果';
     };
     save.onclick=()=>{

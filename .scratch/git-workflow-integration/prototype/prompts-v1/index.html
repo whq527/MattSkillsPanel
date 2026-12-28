@@ -1,8 +1,8 @@
 <!doctype html>
-<!-- PROTOTYPE 04 v1 · 在同一个 Git 视图中比较 A 就地复制、B 统一菜单、C 预览确认。 -->
+<!-- PROTOTYPE 04 v3 · 沿用 A 就地复制、B 统一菜单、C 预览确认；v3 修订提交类模板与固定边界。 -->
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Git 提示词 · 原型 04 / v1</title>
+<title>Git 提示词 · 原型 04 / v3</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#e7ebe9;color:#203732;font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;height:100dvh;display:flex;flex-direction:column}
@@ -23,7 +23,7 @@ nav button[aria-pressed=true]{background:#c6f5d8;color:#143832}
 </style></head>
 <body>
 <header>
-<strong>Git 提示词　<small>04 / V1</small></strong>
+<strong>Git 提示词　<small>04 / V3</small></strong>
 <label>宽度<select id="width"><option value="fit">随窗口</option><option>1100</option><option>801</option><option>800</option><option>480</option><option>360</option></select></label>
 <label>场景<select id="scenario">
 <option value="mixed">双状态文件</option><option value="history">指定提交</option>
@@ -58,7 +58,7 @@ function update(reload=false){
   const width=params.get('width');
   frame.style.width=width==='fit'?'100%':width+'px';
   document.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===variant));
-  document.querySelector('#hint').textContent=({A:'在目标旁直接复制',B:'打开 Git 提示词，按范围选择',C:'先核对全文，再复制'})[variant]+' · 切场景重置草稿和配置';
+  document.querySelector('#hint').textContent=({A:'在目标旁直接复制 · 文件行内两个图标动作',B:'打开 Git 提示词，按范围选择',C:'先核对全文，再复制'})[variant]+' · 切场景重置草稿和配置';
   try { history.replaceState(null,'','?'+params); } catch { location.hash=params.toString(); }
   if(reload) frame.src='frame.html?'+params;
   else frame.contentWindow.postMessage({type:'options',variant,clip:params.get('clip'),host:params.get('host')},'*');

@@ -1,4 +1,4 @@
-// PROTOTYPE #04 v1 · 只服务原型及复用的三项静态资源。
+// PROTOTYPE #04 v3 · 只服务原型及复用的三项静态资源。
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
