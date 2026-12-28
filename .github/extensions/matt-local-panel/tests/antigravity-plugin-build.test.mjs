@@ -543,7 +543,8 @@ test('syncAntigravityPlugin cleanly mirrors to temp target, removes stale files,
     targetDir,
   ], { cwd: REPO_ROOT });
 
-  assert.match(stdout, /Synced Antigravity plugin "matt-panel"/);
+  assert.match(stdout, /\[OK\] Matt Panel 已安装\/更新到 Antigravity（v/);
+  assert.match(stdout, /OK: antigravity/);
   assert.equal(await exists(path.join(targetDir, 'stale-obsolete.txt')), false);
   assert.equal(await exists(path.join(targetDir, 'skills')), false);
   assert.equal(await exists(path.join(targetDir, 'server', 'obsolete-helper.mjs')), false);
@@ -611,14 +612,14 @@ test('sync-antigravity-plugin.bat builds and syncs cleanly to a custom target di
 
   const { stdout } = await execFileAsync(
     'cmd.exe',
-    ['/d', '/c', batPath, '--out', buildDir, '--target', targetDir],
+    ['/d', '/c', batPath, '--quiet', '--out', buildDir, '--target', targetDir],
     {
       cwd: REPO_ROOT,
-      env: { ...process.env, MATT_SYNC_NO_PAUSE: '1' },
     },
   );
 
-  assert.match(stdout, /Synced Antigravity plugin "matt-panel"/);
+  assert.match(stdout, /\[OK\] Matt Panel 已安装\/更新到 Antigravity（v/);
+  assert.match(stdout, /\[OK\] Matt Panel sync to Antigravity completed successfully\./);
   const verifiedTarget = await verifyBuiltPluginDirectory(targetDir);
   assert.equal(verifiedTarget.manifest.name, 'matt-panel');
   assert.equal(await exists(path.join(targetDir, 'app.html')), true);

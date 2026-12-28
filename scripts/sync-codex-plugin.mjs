@@ -319,14 +319,32 @@ export async function syncAndInstallCodexPlugin({
   }
 }
 
+function printSuccessBanner(title, details) {
+  const border = '='.repeat(64);
+  const lines = [
+    '',
+    border,
+    `[OK] ${title}`,
+    ...details.map((line) => `  ${line}`),
+    border,
+  ];
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   try {
     const home = process.env.HOME;
     const profile = process.env.USERPROFILE;
     if (!profile) throw new Error('USERPROFILE is not set.');
     const result = await syncAndInstallCodexPlugin({ homeDir: home, userProfileDir: profile });
-    process.stdout.write(`Verified personal source: Matt Panel ${result.manifest.version} at ${result.targetDir}.\n`);
-    process.stdout.write(`Codex installation verified: Matt Panel ${result.manifest.version} is enabled at ${result.installedPath}.\n`);
-    process.stdout.write('Codex desktop load: pending verification. Fully quit and reopen Codex to load this installation.\n');
+    const displayName = result.manifest.extensions?.['com.openai']?.interface?.displayName || 'Matt Panel';
+    printSuccessBanner(`${displayName} 已安装/更新到 Codex（v${result.manifest.version}）`, [
+      `插件位置：${result.installedPath}`,
+      `个人市场：${result.targetDir}`,
+      `市场清单：${result.marketplaceFile}`,
+      '校验结果：个人市场与插件缓存逐文件一致，插件已启用。',
+      '下一步：完全退出并重开 Codex；已打开的会话不会自动生效。',
+    ]);
+    process.stdout.write('OK: codex\n');
   } catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; }
 }

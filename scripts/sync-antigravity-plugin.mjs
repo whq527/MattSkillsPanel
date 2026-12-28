@@ -165,6 +165,9 @@ function parseCliArgs(argv) {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === '--quiet') {
+      continue;
+    }
     if (arg === '--no-minify') {
       minify = false;
       continue;
@@ -201,12 +204,35 @@ function parseCliArgs(argv) {
   return { targetDir, outDir, minify };
 }
 
+function printSuccessBanner(title, details) {
+  const border = '='.repeat(64);
+  const lines = [
+    '',
+    border,
+    `[OK] ${title}`,
+    ...details.map((line) => `  ${line}`),
+    border,
+  ];
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
 const currentEntry = entryUrl(process.argv[1]);
 if (currentEntry && import.meta.url === currentEntry) {
-  const options = parseCliArgs(process.argv.slice(2));
-  const result = await syncAntigravityPlugin(options);
-  const kib = (result.buildResult.appHtmlBytes / 1024).toFixed(1);
-  process.stdout.write(
-    `Synced Antigravity plugin "${result.verified.manifest.name}" (${result.writtenFiles} files written, ${result.removedEntries} stale removed, app.html ${kib} KiB) -> ${result.targetDir}\n`,
-  );
+  try {
+    const options = parseCliArgs(process.argv.slice(2));
+    const result = await syncAntigravityPlugin(options);
+    const kib = (result.buildResult.appHtmlBytes / 1024).toFixed(1);
+    const { displayName, version } = result.verified.manifest;
+    printSuccessBanner(`${displayName} 已安装/更新到 Antigravity（v${version}）`, [
+      `插件位置：${result.targetDir}`,
+      `规则文件：${path.join(result.targetDir, 'rules', 'AGENTS.md')}`,
+      `构建产物：写入 ${result.writtenFiles} 个文件，清理 ${result.removedEntries} 个旧项，app.html ${kib} KiB`,
+      '校验结果：安装文件与构建产物校验通过。',
+      '下一步：刷新 Antigravity 插件或重开会话。',
+    ]);
+    process.stdout.write('OK: antigravity\n');
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
 }
