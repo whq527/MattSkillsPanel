@@ -32,24 +32,67 @@ async function git(cwd, args, extraEnv = {}) {
 }
 
 async function gitWithInput(cwd, args, input) {
-  await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const child = spawn('git', args, {
       cwd,
       shell: false,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    let stdout = '';
     let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString('utf8');
     });
     child.once('error', reject);
     child.once('close', (code) => {
-      if (code === 0) resolve();
+      if (code === 0) resolve(stdout);
       else reject(new Error(`git ${args.join(' ')} failed (${code}): ${stderr}`));
     });
     child.stdin.end(input);
   });
+}
+
+// 写入两个真实的 commit 对象（不挂到任何分支），让同一个 7 位短 SHA 对应两个提交。
+// 只计算并写入对象，不替换任何 Git 解析逻辑；git rev-parse --disambiguate 会从对象库中真实列出它们。
+async function craftAmbiguousCommits(repo, parentHash) {
+  const blobHash = (await gitWithInput(repo, ['hash-object', '-w', '--stdin'], 'crafted ambiguous file\n')).trim();
+  const treeHash = (await gitWithInput(repo, ['mktree'], `100644 blob ${blobHash}\tcrafted.txt\n`)).trim();
+  const seen = new Map();
+  const baseTimestamp = 1_767_225_600;
+  for (let index = 0; index < 300_000; index += 1) {
+    const timestamp = baseTimestamp + index;
+    const message = `crafted ambiguous commit ${index}`;
+    const content = [
+      `tree ${treeHash}`,
+      `parent ${parentHash}`,
+      `author Crafted Author <crafted@example.com> ${timestamp} +0000`,
+      `committer Crafted Author <crafted@example.com> ${timestamp} +0000`,
+      '',
+      message,
+      '',
+    ].join('\n');
+    const bytes = Buffer.from(content, 'utf8');
+    const hash = createHash('sha1').update(`commit ${bytes.length}\0`).update(bytes).digest('hex');
+    const prefix = hash.slice(0, 7);
+    const previous = seen.get(prefix);
+    if (previous) {
+      await gitWithInput(repo, ['hash-object', '-t', 'commit', '-w', '--stdin'], previous.content);
+      await gitWithInput(repo, ['hash-object', '-t', 'commit', '-w', '--stdin'], content);
+      assert.equal((await git(repo, ['cat-file', '-t', previous.hash])).trim(), 'commit');
+      assert.equal((await git(repo, ['cat-file', '-t', hash])).trim(), 'commit');
+      return {
+        short: prefix,
+        older: { hash: previous.hash, subject: previous.subject },
+        newer: { hash, subject: message },
+      };
+    }
+    seen.set(prefix, { hash, content, subject: message });
+  }
+  throw new Error('未能构造 7 位短 SHA 相同的两个提交');
 }
 
 async function createTempDir(t, prefix = 'matt-git-links-') {
@@ -559,4 +602,76 @@ test('POST /api/git/ticket-links resolves direct SHAs from body and comments and
   assert.equal(result.scanned.historyScanLimit, 5000);
   assert.equal(result.scanned.historyByteLimit, 4 * 1024 * 1024);
   assert.equal(result.scanned.ticketShaReferences, 3);
+});
+
+test('short SHA ambiguity lists every matching real commit as candidates last, while a full 40-char SHA resolves its own target and is never duplicated', async (t) => {
+  const workspace = await initRepo(t);
+  await putParent(workspace, 'alpha');
+  await putParent(workspace, 'beta');
+  const base = await commitFile(workspace, 'work.txt', 'base\n', 'chore: base commit\n');
+  const { short, older, newer } = await craftAmbiguousCommits(workspace, base);
+  // Sanity: real Git itself reports exactly these two commits for the ambiguous short prefix.
+  const disambiguated = (await git(workspace, ['rev-parse', `--disambiguate=${short}`])).trim().split(/\r?\n/).sort();
+  assert.deepEqual(disambiguated, [older.hash, newer.hash].sort());
+
+  const alphaTicket = await putTicket(workspace, 'alpha', '01-a.md', {
+    title: '1: Alpha has both explicit and ambiguous references',
+    body: `Short prefix ${short} plus full ${older.hash} in body.`,
+    comments: [{
+      author: 'Alice',
+      timestamp: '2026-01-02T00:00:00.000Z',
+      text: `Another full ${newer.hash.toUpperCase()} and repeat ${older.hash}.`,
+    }],
+  });
+  const betaTicket = await putTicket(workspace, 'beta', '02-b.md', {
+    title: '2: Beta has only the ambiguous short prefix',
+    body: `Only short ${short} here.`,
+  });
+
+  const panel = await openPanel(t, workspace);
+  const alpha = await ticketLinks(panel, { id: `ticket:${alphaTicket}` });
+  assert.equal(alpha.status, 'found');
+  assert.equal(alpha.complete, true);
+  assert.deepEqual(alpha.targets.map((target) => target.hash), [newer.hash, older.hash]);
+  assert.ok(alpha.targets.every((target) => target.ambiguous === false));
+  assert.equal(alpha.targets[0].subject, newer.subject);
+  assert.equal(alpha.targets[1].subject, older.subject);
+  const olderTarget = alpha.targets.find((target) => target.hash === older.hash);
+  assert.equal(olderTarget.sources.length, 2);
+  assert.deepEqual(olderTarget.sources.map((source) => source.reference), [older.hash, older.hash]);
+  const newerTarget = alpha.targets.find((target) => target.hash === newer.hash);
+  assert.deepEqual(newerTarget.sources.map((source) => source.reference), [newer.hash.toUpperCase()]);
+  // Both commits are already definite targets, so the ambiguous prefix does not duplicate them as candidates.
+  assert.deepEqual(alpha.candidates, []);
+  assert.deepEqual(alpha.unresolved, []);
+
+  const beta = await ticketLinks(panel, { id: `ticket:${betaTicket}` });
+  assert.equal(beta.status, 'found');
+  assert.equal(beta.complete, true);
+  assert.deepEqual(beta.targets, []);
+  assert.deepEqual(beta.candidates.map((target) => target.hash), [newer.hash, older.hash]);
+  assert.ok(beta.candidates.every((target) => target.ambiguous === true));
+  assert.ok(beta.candidates.every((target) => target.ambiguity.code === 'ambiguous-short-sha'));
+  assert.ok(beta.candidates.every((target) => target.sortKey[0] === 1));
+  assert.deepEqual(beta.candidates[0].sources.map((source) => source.reference), [short]);
+  assert.equal(beta.unresolved.length, 0);
+
+  // From the commit side, the full-SHA reference makes alpha a definite target;
+  // beta's ambiguous short prefix that happens to include this commit is only a candidate.
+  const fromCommit = await commitLinks(panel, { hash: older.hash });
+  assert.equal(fromCommit.status, 'found');
+  assert.deepEqual(fromCommit.targets.map((target) => target.id), [`ticket:${alphaTicket}`]);
+  assert.deepEqual(fromCommit.targets[0].sources.map((source) => source.reference), [older.hash, older.hash]);
+  assert.deepEqual(fromCommit.candidates.map((target) => target.id), [`ticket:${betaTicket}`]);
+  assert.equal(fromCommit.candidates[0].ambiguity.code, 'ambiguous-short-sha');
+
+  // A full 40-char SHA of a commit whose short prefix is ambiguous resolves uniquely.
+  const newerTicket = await putTicket(workspace, 'alpha', '03-newer.md', {
+    title: '3: Full SHA only',
+    body: `Exact ${newer.hash}.`,
+  });
+  assert.equal((await postJson(panel, '/api/refresh', {})).status, 200);
+  const exact = await ticketLinks(panel, { id: `ticket:${newerTicket}` });
+  assert.deepEqual(exact.targets.map((target) => target.hash), [newer.hash]);
+  assert.deepEqual(exact.candidates, []);
 });
