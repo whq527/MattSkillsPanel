@@ -3717,3 +3717,41 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 .link-preview-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; }
 .link-preview-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .link-empty { margin: 4px 0; color: var(--muted); font-size: .84rem; }
+
+/* 票据 → 关联提交：票据预览启动条与独立关联提交浏览页（仅宽栏；窄栏不建槽位、不留占位） */
+.ticket-link-slot { margin: 0 0 8px; }
+.ticket-link-launch { margin: 0; }
+.ticket-link-source { flex: none; }
+.ticket-link-source .link-head { margin-bottom: 4px; }
+.ticket-link-source-label { color: var(--accent); }
+.ticket-link-source-title { font-weight: 700; overflow-wrap: anywhere; }
+.ticket-link-source .link-reason-list { max-height: 96px; overflow: auto; }
+.ticket-link-gx { min-height: 0; }
+.ticket-link-list-head { flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.ticket-link-list-head strong { flex: none; font-size: .84rem; }
+.ticket-link-list-scroll { overflow: auto; }
+.ticket-link-row { border-left-style: solid; }
+.ticket-link-row.is-ambiguous { border-left-style: dashed; border-left-color: var(--warning-line); }
+.ticket-link-row.is-ambiguous.is-sel { border-left-style: solid; border-left-color: var(--accent); }
+.ticket-link-row-note {
+  grid-column: 1 / -1;
+  display: block;
+  color: var(--muted);
+  font-size: .74rem;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ticket-link-row-note.is-hidden-note { color: var(--warning); }
+.ticket-link-detail-slot { min-height: 0; overflow: hidden; }
+.ticket-link-detail-slot > .gx-empty,
+.ticket-link-detail-slot > .gx-ph { flex: 1; }
+.ticket-link-detail-slot .gx-csum { flex: none; flex-wrap: wrap; align-items: center; }
+.ticket-link-detail-slot > .link-badge-ambig,
+.ticket-link-detail-slot > .link-hidden-note { flex: none; margin: 4px 8px; }
+.ticket-link-detail-slot .gx-cmetapanel { flex: none; }
+.ticket-link-detail-slot .gx-cfiles { min-height: 0; }
+.ticket-link-detail-slot .gx-diffscroll { min-height: 0; }
+.ticket-link-view .gx-diffscroll:focus-visible,
+.ticket-link-view .gx-cfiles:focus-visible,
+.ticket-link-list-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
