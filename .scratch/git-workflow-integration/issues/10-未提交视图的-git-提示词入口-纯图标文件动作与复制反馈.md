@@ -1,10 +1,11 @@
 # 10: 未提交视图的 Git 提示词入口、纯图标文件动作与复制反馈
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: in-progress
+Label: enhancement
 Blocked by: 09
-Updated: 2026-12-28 16:52:45
+Assignees: lead
+Updated: 2026-12-28 19:22:37
 
 **What to build:**
 
