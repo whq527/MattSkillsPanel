@@ -2,7 +2,7 @@
 
 - 依据：[Git 视图与任务工作流联动规格](../.scratch/git-workflow-integration/spec.md)、[实施票 #12](../.scratch/git-workflow-integration/issues/12-四端单源码构建同步与真实宿主-真实剪贴板验收.md)、已交付的 #07、#08、#10、#11 实施记录。
 - 更新日期：2026-12-28（Asia/Shanghai）。
-- 自动化所基于的代码提交：`d1342b2acdd430b05df96283f386c09f8bdaea97`，分支 `feat/ticket-12-build-acceptance`。
+- 自动化所基于的代码提交：`9972f0353fd9fe10c850e1654af05ee41c2278a4`，分支 `feat/git-workflow-integration`（已含代码评审修复）。
 - 范围：独立浏览器、VS Code Copilot Canvas、Antigravity App、Codex 桌面端四端同一套源码的构建、同步与真实宿主、真实剪贴板人工验收。
 
 > **自动化结果不能替代人工实机结果。** 本文件顶部“自动化结果”记录的是本次实际执行的构建、构建完整性、全量测试与临时目录同步验证；第 4–6 节全部是待维护者执行的实机清单，当前一律保持未勾选、未验证。不得把构建成功、单元测试成功、应用内模拟通道、仅显示生成原文或写入错误通道当作真实宿主复制成功。
@@ -19,12 +19,12 @@ $env:GIT_CONFIG_KEY_1='safe.bareRepository'; $env:GIT_CONFIG_VALUE_1='all'
 
 | 项目 | 命令 | 结果 |
 | --- | --- | --- |
-| 单文件 MCP App 构建 | `npm run build:app` | 通过；输出 `dist/antigravity-plugin/app.html`，922.4 KiB |
-| Antigravity 插件构建 | `npm run build:plugin` | 通过；输出 `dist/antigravity-plugin`，89 个文件，`app.html` 922.4 KiB |
+| 单文件 MCP App 构建 | `npm run build:app` | 通过；输出 `dist/antigravity-plugin/app.html`，924.9 KiB |
+| Antigravity 插件构建 | `npm run build:plugin` | 通过；输出 `dist/antigravity-plugin`，89 个文件，`app.html` 924.9 KiB |
 | Codex 插件构建 | `npm run build:codex-plugin` | 通过；输出 `dist/codex-plugin` |
 | Codex 插件校验 | `npm run verify:codex-plugin` | 通过；Verified Codex plugin |
 | 构建/同步定向测试 | `node --test --test-concurrency=1 .github/extensions/matt-local-panel/tests/antigravity-plugin-build.test.mjs`、`.../codex-plugin-build.test.mjs`、`scripts/sync-codex-plugin.test.mjs` | Antigravity 12/12、Codex 构建 1/1、Codex 同步/安装 8/8 通过 |
-| 全量 panel 测试（顺序） | `node --test --test-concurrency=1 .github/extensions/matt-local-panel/tests/*.test.mjs` | **899 项：898 通过，0 失败，1 跳过**（跳过项见下）；耗时约 217.5 秒 |
+| 全量 panel 测试（顺序） | `node --test --test-concurrency=1 .github/extensions/matt-local-panel/tests/*.test.mjs` | **914 项：913 通过，0 失败，1 跳过**（跳过项见下）；耗时约 225 秒 |
 | scripts 测试（顺序） | `node --test --test-concurrency=1 scripts/*.test.mjs` | **8 项：8 通过，0 失败，0 跳过** |
 
 跳过明细：`markdown-server.test.mjs` 的 `reports an unreadable .scratch directory when filesystem permissions enforce it`（Windows 上 POSIX mode bits 不表达 ACL 行为，既有平台跳过）；非本次改动引入，无失败项。
@@ -32,7 +32,7 @@ $env:GIT_CONFIG_KEY_1='safe.bareRepository'; $env:GIT_CONFIG_VALUE_1='all'
 ### 1.1 构建与同步完整性结论（自动化）
 
 - 四端同源：独立浏览器/VS Code Copilot Canvas 由 `.github/extensions/matt-local-panel` 直接服务；Antigravity 与 Codex 插件都由同一 `scripts/build-mcp-app.mjs#buildSingleFileHtml` 生成 `app.html`，并由 `collectRuntimeModules` 从同一 `mcp-server.mjs` 入口收集服务端模块。
-- 本次构建的 Antigravity 与 Codex 两份 `app.html` 的 SHA-256 相同：`E325EFAF56D942DCFF850BBDD289FEAF14772644B4BB1535EFE8C0A146405C62`。构建测试另行断言插件 `app.html` 与从当前源码重建的单源码 HTML 逐字一致。
+- 本次构建的 Antigravity 与 Codex 两份 `app.html` 的 SHA-256 相同：`ae76af1f19c80c49dcd86a1aed229582d4d3fd38b770829457e653c757b25e5d`。构建测试另行断言插件 `app.html` 与从当前源码重建的单源码 HTML 逐字一致。
 - 新增/相关模块归类已进入两套插件构建：
   - 服务端/前后端共用模块自动进入 Antigravity `server/` 与 Codex `dist/`：`git-prompt-model.mjs`、`commit-ticket-links.mjs`、`prompt-templates.mjs`、`action-templates.mjs`、`prompts.mjs`、`prompt-overrides.mjs`、`git-readonly.mjs` 等。
   - 纯前端模块不进入插件服务端产物：`git-link-view-state.mjs`、`git-view-state.mjs` 不在 Antigravity `server/` 或 Codex `dist/` 中；`git-link-view-state.mjs` 已在 `FORBIDDEN_PLUGIN_FILES` 中；`git-prompt-model.mjs` 因被服务端模板预览复用而属于共用模块，不在禁止清单。
@@ -45,6 +45,14 @@ $env:GIT_CONFIG_KEY_1='safe.bareRepository'; $env:GIT_CONFIG_VALUE_1='all'
 - 浏览器模块登记已核对一致：`module-preflight.mjs`、`server.mjs` 的静态资产表、`tests/search-endpoint.test.mjs` 的模块表都包含 `git-link-view-state.mjs` 与 `git-prompt-model.mjs`；`http-host-adapter.mjs`、`client.js` 等直接服务模块齐全。
 - **产物提交范围**：`/dist/` 在 `.gitignore` 中，仓库没有已跟踪的构建产物；本次构建生成的 `dist/antigravity-plugin`、`dist/codex-plugin` 与 `dist/antigravity-plugin/app.html` 仅留在本地工作树用于校验，不进入本分支提交。没有手工修改任何构建产物。
 - **同步验证边界**：只通过仓库测试在临时目录验证同步逻辑（Antigravity：`tests/antigravity-plugin-build.test.mjs` 的临时目标目录与 `.bat`；Codex：`scripts/sync-codex-plugin.test.mjs` 的临时 profile、个人市场/插件目录与假 Codex CLI 安装）。**未运行部署到用户主目录的 `npm run sync:plugin` / `npm run sync:codex-plugin` 默认目标**，未修改 `~/.gemini`、`~/.codex` 或任何真实宿主配置，未安装插件到真实宿主。
+
+### 1.2 代码评审修复（合并提交 `9972f03`）
+
+- 统一只读 Git 子进程执行核：`runGit` 与 `streamGitOutput` 共用固定只读参数、环境、超时、字节与 stderr 上限及子进程终止逻辑；提交/票据关联的历史反查不再直接 `spawn`，`git show` 调用补齐 `GIT_DIFF_CONFIG_ARGS` 与 `GIT_DIFF_COMMAND_ARGS`。
+- 纯 Git 提示词上下文不再附带票据归属项目目录；文件级提示词的 `scopeText` 与复制结果条写明实际选中文件路径；跨仓夹具改用明确的 `other/repo#01` 写法，带连字符的本地特性目录仍按特性引用解析。
+- 关联浏览与 Git 提示词共用共享目标描述符和生命周期；目标快照尚未加载时，票据关联仍可按当前项目发起并由服务端解析默认工作树；两个关联方向各自维护查询世代，交错响应不会互相覆盖。
+- 评审修复后定向回归 **197 项全部通过**（含新增 `git-readonly.test.mjs` 7 项与 `git-shared-target-lifecycle.test.mjs` 8 项）；上述全量 914 项与 scripts 8 项为最终集成树结果。
+- 重复渲染/状态机与 `GitLink*` 命名重复属于不影响本规格正确性的后续整理项；`git-prompt-model.mjs` 的未知通道回退没有复用 `panel-host.mjs`，因为后者会被 Antigravity 插件构建的禁止文件清单拦截。
 
 ## 2. 实机验收环境与前置
 
