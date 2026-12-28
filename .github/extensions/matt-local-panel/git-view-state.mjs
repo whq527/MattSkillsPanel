@@ -623,17 +623,6 @@ export function getWorktreePopoverItemOptions(isNarrow) {
   };
 }
 
-export function getNarrowRowActionState(entry, isSelected, isNarrow, hostCanOpenGitFile, options = {}) {
-  if (!isNarrow || !isSelected || !entry) return null;
-  return {
-    showCopyPath: true,
-    copyPathLabel: '复制路径',
-    copyPathTitle: `复制相对路径：${entry.path}`,
-    openLabel: '打开',
-    open: canOpenUncommittedEntry(entry, hostCanOpenGitFile, options),
-  };
-}
-
 // ── 共享目标上下文：顶栏当前项目、观测工作树、已加载 Git 快照与作废规则 ──
 // 无 DOM、无 Node 依赖；关联浏览与 Git 提示词共用这一份上下文模型。
 

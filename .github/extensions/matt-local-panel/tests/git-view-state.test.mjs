@@ -30,7 +30,6 @@ import {
   getDefaultGitSplit,
   getEffectiveGitSubtab,
   getGitBranchCopyText,
-  getNarrowRowActionState,
   getOppositeUncommittedScope,
   getWorktreeBadges,
   getWorktreePopoverItemOptions,
@@ -605,26 +604,12 @@ test('narrow mode presentation helpers preserve subtab memory, compact subdir ba
   assert.deepEqual(getWorktreePopoverItemOptions(true), { showShortPath: false, showCopyPath: false });
   assert.deepEqual(getWorktreePopoverItemOptions(false), { showShortPath: true, showCopyPath: true });
 
-  // Narrow selected-row inline actions (复制路径 + 打开)
+  // 窄栏选中行旧的「复制路径 + 打开」文字快捷动作已由两枚纯图标提示词动作替代；
+  // 宽栏 Diff 头部的原文件动作继续由 canOpenUncommittedEntry 守卫。
   const modifiedEntry = { group: 'unstaged', code: 'M', path: 'src/deep/file.mjs', isSubmodule: false };
+  assert.equal(canOpenUncommittedEntry(modifiedEntry, true).enabled, true);
   const deletedEntry = { group: 'staged', code: 'D', path: 'src/old.mjs', isSubmodule: false };
-  assert.equal(getNarrowRowActionState(modifiedEntry, false, true, true), null);
-  assert.equal(getNarrowRowActionState(modifiedEntry, true, false, true), null);
-
-  const httpNarrow = getNarrowRowActionState(modifiedEntry, true, true, true);
-  assert.equal(httpNarrow.showCopyPath, true);
-  assert.equal(httpNarrow.copyPathLabel, '复制路径');
-  assert.match(httpNarrow.copyPathTitle, /src\/deep\/file\.mjs/);
-  assert.equal(httpNarrow.openLabel, '打开');
-  assert.equal(httpNarrow.open.enabled, true);
-
-  const mcpNarrow = getNarrowRowActionState(modifiedEntry, true, true, false);
-  assert.equal(mcpNarrow.open.enabled, false);
-  assert.match(mcpNarrow.open.reason, /复制/);
-
-  const deletedNarrow = getNarrowRowActionState(deletedEntry, true, true, true);
-  assert.equal(deletedNarrow.open.enabled, false);
-  assert.match(deletedNarrow.open.reason, /已删除/);
+  assert.equal(canOpenUncommittedEntry(deletedEntry, true).enabled, false);
 });
 
 test('styles.css and client.js satisfy narrow-mode, forced-colors, reduced-motion, splitter focus, and long-filename Diff header contracts', async () => {
