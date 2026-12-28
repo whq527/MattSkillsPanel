@@ -42,7 +42,7 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
     'selectGitLinkTicket', 'applyGitLinkTicketPreview', 'failGitLinkTicketPreview',
     'leaveGitLinkView', 'dropGitLinkSource', 'getSharedGitTargetQuery',
     'switchSharedGitProject', 'applySharedGitWorktreeChange', 'setSharedGitViewportWide',
-    'beginGitAssociationRequest', 'applyGitAssociationResult', 'clearGitAssociation',
+    'isSharedGitTargetRequestCurrent',
   ]) {
     assert.match(clientSource, new RegExp(`\\b${name}\\b`), `client.js 应使用纯模型 ${name}`);
   }
@@ -57,8 +57,10 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
     clientSource.indexOf('function openGitLinkFromLauncher(', clientSource.indexOf('async function loadGitCommitLinks(')),
   );
   assert.match(loadLinks, /if \(!detail\?\.hash \|\| isNarrowCanvas\(\)\) return;\s*const targetQuery = getSharedGitTargetQuery\(gitSharedContext\);/);
+  assert.match(loadLinks, /if \(!targetQuery\.associationsAvailable\) \{[\s\S]{0,160}TARGET_UNAVAILABLE/);
+  assert.doesNotMatch(loadLinks, /targetQuery\.available/);
   assert.match(loadLinks, /target: targetQuery\.target,/);
-  assert.doesNotMatch(loadLinks, /projectRoot: expectedRoot|gitState\.worktreeId|gitTicketLinkWorktreeId|snapshot\?\.root/);
+  assert.doesNotMatch(loadLinks, /gitTargetContext|gitState\.worktreeId|gitTicketLinkWorktreeId|snapshot\?\.root/);
   const openLauncher = clientSource.slice(
     clientSource.indexOf('function openGitLinkFromLauncher('),
     clientSource.indexOf('function dropGitLinkSourceAndClose(', clientSource.indexOf('function openGitLinkFromLauncher(')),
@@ -125,10 +127,10 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
   assert.match(clientSource, /const targetFallback = fallbackSharedGitWorktree\(gitSharedContext, fallbackMessage\);/);
   assert.match(clientSource, /presentSharedGitWorktreeChange\(targetChange\);/);
   assert.match(clientSource, /presentSharedGitWorktreeChange\(targetFallback\);/);
-  assert.match(loadLinks, /if \(gitTargetContext\.generations\.target !== expectedTargetGeneration \|\| gitTargetContext\.projectRoot !== expectedRoot\) return;/);
+  assert.match(loadLinks, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
   assert.match(loadLinks, /if \(controller\?\.signal\?\.aborted\) return;/);
-  assert.match(loadLinks, /beginGitAssociationRequest\(gitTargetContext, associationKey/);
-  assert.match(loadLinks, /applyGitAssociationResult\(gitTargetContext, associationGeneration, associationKey, result\)/);
+  assert.doesNotMatch(loadLinks, /GitAssociation|applyGitAssociationResult|beginGitAssociationRequest|clearGitAssociation/);
+  assert.doesNotMatch(loadLinks, /gitTargetContext\.generations\.target|gitTargetContext\.projectRoot/);
   assert.match(loadLinks, /applyGitCommitLinkLookup\(gitLinkState, started\.generation, result\)/);
   assert.match(clientSource, /isWorktreeUnavailableError\(error\)/);
   const sectionForTarget = associationSection(clientSource);

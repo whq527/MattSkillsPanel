@@ -52,6 +52,7 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
     'resetGitTicketLinkSplit', 'dropGitTicketLinkSource', 'getSharedGitTargetQuery',
     'switchSharedGitProject', 'switchSharedGitWorktree', 'fallbackSharedGitWorktree',
     'applySharedGitWorktreeChange', 'setSharedGitViewportWide', 'presentSharedGitWorktreeChange',
+    'isSharedGitTargetRequestCurrent',
   ]) {
     assert.match(clientSource, new RegExp(`\\b${name}\\b`), `client.js 应使用纯模型 ${name}`);
   }
@@ -78,12 +79,13 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(loadLinks, /const worktreeId = targetQuery\.worktreeId;/);
   assert.match(loadLinks, /target: targetQuery\.target,/);
   assert.match(loadLinks, /beginGitTicketLinkLookup\(gitTicketLinkState, \{/);
-  assert.doesNotMatch(loadLinks, /projectRoot: expectedRoot|snapshot\?\.root|gitTicketLinkWorktreeId|gitState\.worktreeId/);
+  assert.doesNotMatch(loadLinks, /gitTargetContext|snapshot\?\.root|gitTicketLinkWorktreeId|gitState\.worktreeId/);
   assert.match(loadLinks, /sourceList: buildGitTicketLinkSourceListSnapshot\(\)/);
   assert.match(loadLinks, /host\.transport\.getGitTicketLinks\(\s*\{[\s\S]{0,140}id: source\.id/);
-  assert.match(loadLinks, /beginGitAssociationRequest\(gitTargetContext, associationKey/);
-  assert.match(loadLinks, /if \(!applyGitAssociationResult\(gitTargetContext, associationGeneration, associationKey, result\)\.applied\) return;/);
-  assert.match(loadLinks, /if \(gitTargetContext\.generations\.target !== expectedTargetGeneration \|\| gitTargetContext\.projectRoot !== expectedRoot\) return;/);
+  assert.match(loadLinks, /if \(!targetQuery\.associationsAvailable\) \{[\s\S]{0,160}TARGET_UNAVAILABLE/);
+  assert.doesNotMatch(loadLinks, /targetQuery\.available/);
+  assert.doesNotMatch(loadLinks, /GitAssociation|applyGitAssociationResult|beginGitAssociationRequest|clearGitAssociation/);
+  assert.match(loadLinks, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
   assert.match(loadLinks, /if \(controller\?\.signal\?\.aborted\) return;/);
   assert.match(loadLinks, /applyGitTicketLinkLookup\(gitTicketLinkState, started\.generation, result\)/);
   assert.match(loadLinks, /failGitTicketLinkLookup\(gitTicketLinkState, started\.generation/);
@@ -170,11 +172,13 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   // 详情/文件 Diff 通过 #07 已有只读服务读取；连续改选与晚到响应按纯模型世代丢弃。
   const loadDetail = functionBlock(clientSource, 'async function runGitTicketLinkCommitDetail(', 'async function runGitTicketLinkFileDiff(');
   assert.match(loadDetail, /const targetQuery = getSharedGitTargetQuery\(gitSharedContext\);/);
-  assert.match(loadDetail, /const worktreeId = targetQuery\.worktreeId;/);
+  assert.match(loadDetail, /if \(!targetQuery\.projectRoot \|\| !targetQuery\.associationsAvailable\) return;/);
+  assert.doesNotMatch(loadDetail, /targetQuery\.available/);
+  assert.match(loadDetail, /const worktreeId = gitTicketLinkState\.worktreeId \|\| targetQuery\.worktreeId;/);
   assert.match(loadDetail, /abortGitTicketLinkDetail\(\);/);
   assert.match(loadDetail, /abortGitTicketLinkDiff\(\);/);
   assert.match(loadDetail, /host\.transport\.getGitCommitDetail\(/);
-  assert.match(loadDetail, /if \(gitTargetContext\.generations\.target !== expectedTargetGeneration \|\| gitTargetContext\.projectRoot !== expectedRoot\) return;/);
+  assert.match(loadDetail, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
   assert.doesNotMatch(loadDetail, /snapshot\?\.root|gitState\.worktreeId|gitTicketLinkWorktreeId/);
   assert.match(loadDetail, /if \(controller\?\.signal\?\.aborted\) return;/);
   assert.match(loadDetail, /applyGitTicketLinkCommitDetail\(gitTicketLinkState, generation, hash, result\)/);
@@ -183,12 +187,15 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(loadDetail, /isWorktreeUnavailableError\(error\)/);
   const loadDiff = functionBlock(clientSource, 'async function runGitTicketLinkFileDiff(', 'function leaveGitTicketLinkPage(');
   assert.match(loadDiff, /const targetQuery = getSharedGitTargetQuery\(gitSharedContext\);/);
+  assert.match(loadDiff, /if \(!targetQuery\.projectRoot \|\| !targetQuery\.associationsAvailable\) return;/);
+  assert.doesNotMatch(loadDiff, /targetQuery\.available/);
+  assert.match(loadDiff, /const worktreeId = gitTicketLinkState\.worktreeId \|\| targetQuery\.worktreeId;/);
   assert.match(loadDiff, /host\.transport\.getGitCommitFileDiff\(/);
   assert.match(loadDiff, /path,/);
   assert.match(loadDiff, /file\.oldPath \? \{ oldPath: file\.oldPath \} : \{\}/);
   assert.match(loadDiff, /applyGitTicketLinkFileDiff\(gitTicketLinkState, generation, hash, path, result\)/);
   assert.match(loadDiff, /failGitTicketLinkFileDiff\(gitTicketLinkState, generation, hash, path, error\)/);
-  assert.match(loadDiff, /if \(gitTargetContext\.generations\.target !== expectedTargetGeneration \|\| gitTargetContext\.projectRoot !== expectedRoot\) return;/);
+  assert.match(loadDiff, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
   assert.doesNotMatch(loadDiff, /snapshot\?\.root|gitState\.worktreeId|gitTicketLinkWorktreeId/);
   assert.match(loadDiff, /if \(controller\?\.signal\?\.aborted\) return;/);
   assert.match(loadDiff, /isWorktreeUnavailableError\(error\)/);
