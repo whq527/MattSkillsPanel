@@ -464,3 +464,99 @@ test('commit-links marks results incomplete when a ticket is unreadable and neve
   assert.deepEqual(found.targets.map((target) => target.id), ['ticket:.scratch/alpha/issues/01-ok.md']);
   assert.ok(found.reasons.some((reason) => reason.code === 'ticket-unreadable'));
 });
+
+test('POST /api/git/ticket-links resolves direct SHAs from body and comments and reverse-scans HEAD history in newest-first order', async (t) => {
+  const workspace = await initRepo(t);
+  await putParent(workspace, 'alpha');
+  await putParent(workspace, 'beta');
+  await putTicket(workspace, 'beta', '02-other.md', { title: '2: Other ticket' });
+  const date = (second) => `2026-01-01T00:00:0${second}Z`;
+  const c1 = await commitFile(workspace, 'work.txt', '1\n', 'chore: oldest alpha#01 reference\n', { GIT_AUTHOR_DATE: date(1), GIT_COMMITTER_DATE: date(1) });
+  await commitFile(workspace, 'work.txt', '2\n', 'chore: no references in this middle commit\n', { GIT_AUTHOR_DATE: date(2), GIT_COMMITTER_DATE: date(2) });
+  const c5 = await commitFile(workspace, 'work.txt', '3\n', 'fix: follow-up (#01)\n', { GIT_AUTHOR_DATE: date(3), GIT_COMMITTER_DATE: date(3) });
+  const c4 = await commitFile(workspace, 'work.txt', '4\n', 'perf: direct sha target\n', { GIT_AUTHOR_DATE: date(4), GIT_COMMITTER_DATE: date(4) });
+  const c3 = await commitFile(workspace, 'work.txt', '5\n', 'feat: mentions alpha#01 newest\n', { GIT_AUTHOR_DATE: date(5), GIT_COMMITTER_DATE: date(5) });
+
+  const ticketPath = await putTicket(workspace, 'alpha', '01-a.md', {
+    title: '1: Alpha links commits',
+    body: `Baseline ${c4} recorded here.`,
+    comments: [
+      {
+        author: 'Alice',
+        timestamp: '2026-01-02T00:00:00.000Z',
+        text: `Short ${c4.slice(0, 7).toUpperCase()} repeat full ${c4}.`,
+      },
+      { author: 'Bob', timestamp: '2026-01-03T00:00:00.000Z', text: 'Unrelated comment without hashes.' },
+    ],
+  });
+
+  const panel = await openPanel(t, workspace);
+  const result = await ticketLinks(panel, { id: `ticket:${ticketPath}` });
+  assert.equal(result.direction, 'ticket-to-commits');
+  assert.equal(result.status, 'found');
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.reasons, []);
+  assert.deepEqual(result.candidates, []);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.source, {
+    kind: 'ticket',
+    id: `ticket:${ticketPath}`,
+    relativePath: ticketPath,
+    featureName: 'alpha',
+    ticketNumber: '01',
+    title: 'Alpha links commits',
+    ticketType: 'task',
+    status: 'ready-for-agent',
+  });
+  assert.equal(typeof result.worktreeId, 'string');
+  assert.equal(result.scopePrefix, '');
+  assert.deepEqual(result.targets.map((target) => target.hash), [c3, c4, c5, c1]);
+
+  const direct = result.targets.find((target) => target.hash === c4);
+  assert.equal(direct.kind, 'commit');
+  assert.equal(direct.shortHash, c4.slice(0, 7));
+  assert.equal(direct.subject, 'perf: direct sha target');
+  assert.equal(direct.authorName, 'Default Author');
+  assert.equal(direct.authorEmail, 'default@example.com');
+  assert.equal(typeof direct.authoredAt, 'number');
+  assert.equal(direct.ambiguous, false);
+  assert.ok(Array.isArray(direct.sortKey));
+  assert.equal(direct.sources.length, 3);
+  assert.deepEqual(direct.sources.map((source) => [source.sourceSide, source.origin, source.referenceType]), [
+    ['ticket', 'direct', 'commit-sha'],
+    ['ticket', 'direct', 'commit-sha'],
+    ['ticket', 'direct', 'commit-sha'],
+  ]);
+  assert.deepEqual(direct.sources.map((source) => source.reference), [
+    c4,
+    c4.slice(0, 7).toUpperCase(),
+    c4,
+  ]);
+  assert.deepEqual(
+    direct.sources.map((source) => [source.location.field, source.location.commentIndex ?? null]),
+    [['ticket-body', null], ['ticket-comment', 1], ['ticket-comment', 1]],
+  );
+  assert.equal(direct.sources[0].location.line, 7);
+  assert.equal(direct.sources[1].location.author, 'Alice');
+
+  const newest = result.targets[0];
+  assert.equal(newest.sources.length, 1);
+  assert.deepEqual(
+    [newest.sources[0].sourceSide, newest.sources[0].origin, newest.sources[0].referenceType, newest.sources[0].reference],
+    ['commit', 'reverse', 'feature-ticket', 'alpha#01'],
+  );
+  assert.equal(newest.sources[0].location.field, 'subject');
+  assert.equal(newest.sources[0].location.line, 1);
+
+  const bare = result.targets.find((target) => target.hash === c5);
+  assert.deepEqual(bare.sources.map((source) => [source.origin, source.referenceType, source.reference]), [
+    ['reverse', 'bare-ticket', '#01'],
+  ]);
+  assert.equal(result.targets[3].hash, c1);
+  assert.equal(result.targets[3].sources[0].location.field, 'subject');
+
+  assert.equal(result.scanned.historyCommits, 5);
+  assert.equal(result.scanned.historyScanLimit, 5000);
+  assert.equal(result.scanned.historyByteLimit, 4 * 1024 * 1024);
+  assert.equal(result.scanned.ticketShaReferences, 3);
+});

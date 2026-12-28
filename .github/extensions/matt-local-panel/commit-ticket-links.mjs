@@ -1,9 +1,13 @@
 // 提交与票据的双向只读关联查询。
 // 组合面板实例当前已加载的票据快照/正文缓存与既有 Git 只读执行器；不建立索引、缓存或写权限。
+import { spawn } from 'node:child_process';
 import {
   COMMIT_HASH_PATTERN,
+  GIT_FIXED_PREFIX_ARGS,
   GIT_HISTORY_SEARCH_TIMEOUT_MS,
   GIT_LIST_MAX_BYTES,
+  GitExecutionError,
+  buildGitEnv,
   normalizeLineEndings,
   resolveGitTarget,
   runGit,
@@ -668,6 +672,522 @@ export async function getCommitLinks(confirmedRoot, {
   };
 }
 
-export async function getTicketLinks() {
-  throw new RequestError(501, '尚未实现。');
+const HISTORY_FIELD_COUNT = 9;
+const MAX_STDERR_BYTES = 64 * 1024;
+
+function killGitChild(child) {
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    try {
+      child.kill();
+    } catch {
+      // 进程已退出时忽略。
+    }
+  }
+}
+
+function isUnbornHistoryStderr(stderr) {
+  return /does not have any commits yet|bad default revision|your current branch .* does not have any commits/i.test(stderr || '');
+}
+
+function evaluateCommitForTicket(metadata, ticket, snapshot) {
+  const occurrences = scanCommitTicketReferences(metadata.fullMessage);
+  const definiteSources = [];
+  const ambiguousSources = [];
+  for (const occurrence of occurrences) {
+    if (occurrence.kind !== 'feature' && occurrence.kind !== 'bare') continue;
+    const matches = ticketsForReference(occurrence, snapshot);
+    if (!matches.some((item) => item.id === ticket.id)) continue;
+    const source = {
+      sourceSide: 'commit',
+      origin: 'reverse',
+      referenceType: occurrence.kind === 'feature' ? 'feature-ticket' : 'bare-ticket',
+      reference: occurrence.raw,
+      location: occurrence.location,
+      context: occurrence.context,
+    };
+    if (matches.length === 1) definiteSources.push(source);
+    else ambiguousSources.push(source);
+  }
+  if (definiteSources.length > 0) {
+    return { definite: true, sources: definiteSources };
+  }
+  if (ambiguousSources.length > 0) {
+    return {
+      definite: false,
+      sources: ambiguousSources,
+      ambiguity: {
+        code: 'ambiguous-ticket-reference',
+        message: `提交信息中的票号引用 ${ambiguousSources[0].reference} 同时指向多张票据，无法唯一确定当前票据。`,
+      },
+    };
+  }
+  return null;
+}
+
+function collectHistoryHits(records, { ticket, snapshot, maxScan }) {
+  const hits = [];
+  let scannedCount = 0;
+  let hitCommitLimit = false;
+  for (const record of records) {
+    if (scannedCount >= maxScan) {
+      hitCommitLimit = true;
+      break;
+    }
+    scannedCount += 1;
+    const hit = evaluateCommitForTicket(record, ticket, snapshot);
+    if (hit) hits.push({ historyIndex: scannedCount - 1, metadata: record, ...hit });
+  }
+  return { hits, scannedCount, hitCommitLimit };
+}
+
+async function scanHistoryForTicket(target, { ticket, snapshot, gitOptions }) {
+  const timeoutMs = gitOptions.historyTimeoutMs ?? GIT_LINK_HISTORY_TIMEOUT_MS;
+  const maxBytes = gitOptions.historyMaxBytes ?? GIT_LINK_HISTORY_MAX_BYTES;
+  const maxScan = gitOptions.historyMaxScan ?? GIT_LINK_HISTORY_MAX_SCAN;
+  const limits = { timeoutMs, maxBytes, maxScan };
+  if (target.targetWorktree.unborn === true) {
+    return { hits: [], scannedCount: 0, bytesRead: 0, ...limits, timeout: false, byteLimit: false, commitLimit: false, error: null };
+  }
+  const scopeArgs = target.scopePrefix ? ['--', target.scopePrefix] : [];
+  const args = ['log', '-z', `--format=tformat:${COMMIT_METADATA_FORMAT}`, ...scopeArgs];
+  const cwd = target.targetWorktree.realPath;
+
+  if (typeof gitOptions.gitRunner === 'function') {
+    let result;
+    try {
+      result = await runGit(args, {
+        cwd,
+        timeoutMs,
+        maxBytes,
+        allowTruncate: true,
+        env: gitOptions.env,
+        gitRunner: gitOptions.gitRunner,
+      });
+    } catch (error) {
+      if (error instanceof GitExecutionError && error.gitCode === 'TIMEOUT') {
+        return { hits: [], scannedCount: 0, bytesRead: 0, ...limits, timeout: true, byteLimit: false, commitLimit: false, error: null };
+      }
+      if (error instanceof GitExecutionError && error.gitCode === 'BYTE_LIMIT') {
+        return { hits: [], scannedCount: 0, bytesRead: maxBytes, ...limits, timeout: false, byteLimit: true, commitLimit: false, error: null };
+      }
+      return {
+        hits: [],
+        scannedCount: 0,
+        bytesRead: 0,
+        ...limits,
+        timeout: false,
+        byteLimit: false,
+        commitLimit: false,
+        error: { code: error?.gitCode === 'GIT_UNAVAILABLE' ? 'GIT_UNAVAILABLE' : 'HISTORY_READ_FAILED', message: error instanceof Error ? error.message : String(error) },
+      };
+    }
+    if (result.exitCode !== 0 && !result.truncated) {
+      if (isUnbornHistoryStderr(result.stderr)) {
+        return { hits: [], scannedCount: 0, bytesRead: 0, ...limits, timeout: false, byteLimit: false, commitLimit: false, error: null };
+      }
+      return {
+        hits: [],
+        scannedCount: 0,
+        bytesRead: 0,
+        ...limits,
+        timeout: false,
+        byteLimit: false,
+        commitLimit: false,
+        error: { code: 'HISTORY_READ_FAILED', message: result.stderr || 'Git 历史读取失败。' },
+      };
+    }
+    const records = [];
+    let fields = [];
+    let offset = 0;
+    while (offset < result.stdoutBuffer.length) {
+      const nulIndex = result.stdoutBuffer.indexOf(0, offset);
+      if (nulIndex < 0) break;
+      fields.push(result.stdoutBuffer.subarray(offset, nulIndex).toString('utf8'));
+      offset = nulIndex + 1;
+      if (fields.length === HISTORY_FIELD_COUNT) {
+        const metadata = buildCommitMetadata(fields);
+        fields = [];
+        if (metadata) records.push(metadata);
+      }
+    }
+    const collected = collectHistoryHits(records, { ticket, snapshot, maxScan });
+    return {
+      hits: collected.hits,
+      scannedCount: collected.scannedCount,
+      bytesRead: result.stdoutBuffer.length,
+      ...limits,
+      timeout: false,
+      byteLimit: Boolean(result.truncated),
+      commitLimit: collected.hitCommitLimit,
+      error: null,
+    };
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let hitByteLimit = false;
+    let hitCommitLimit = false;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let scannedCount = 0;
+    let pending = Buffer.alloc(0);
+    let fields = [];
+    const hits = [];
+    const stderrChunks = [];
+    let child;
+
+    const finish = (error = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        hits,
+        scannedCount,
+        bytesRead: stdoutBytes,
+        ...limits,
+        timeout: timedOut,
+        byteLimit: hitByteLimit,
+        commitLimit: hitCommitLimit,
+        error,
+      });
+    };
+
+    try {
+      child = spawn('git', [...GIT_FIXED_PREFIX_ARGS, ...args], {
+        shell: false,
+        windowsHide: true,
+        cwd,
+        env: buildGitEnv(gitOptions.env ?? process.env),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      resolve({
+        hits: [],
+        scannedCount: 0,
+        bytesRead: 0,
+        ...limits,
+        timeout: false,
+        byteLimit: false,
+        commitLimit: false,
+        error: { code: error?.code === 'ENOENT' ? 'GIT_UNAVAILABLE' : 'HISTORY_READ_FAILED', message: error instanceof Error ? error.message : String(error) },
+      });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killGitChild(child);
+      finish();
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.once('error', (error) => {
+      finish({
+        code: error?.code === 'ENOENT' ? 'GIT_UNAVAILABLE' : 'HISTORY_READ_FAILED',
+        message: error instanceof Error ? error.message : String(error),
+      });
+    });
+
+    child.stdout?.on('data', (chunk) => {
+      if (settled || hitByteLimit || hitCommitLimit || timedOut) return;
+      let slice = chunk;
+      let hitBytes = false;
+      if (stdoutBytes + chunk.length > maxBytes) {
+        const remaining = Math.max(0, maxBytes - stdoutBytes);
+        slice = remaining > 0 ? chunk.subarray(0, remaining) : Buffer.alloc(0);
+        stdoutBytes = maxBytes;
+        hitBytes = true;
+      } else {
+        stdoutBytes += chunk.length;
+      }
+      if (slice.length > 0) {
+        pending = pending.length > 0 ? Buffer.concat([pending, slice]) : slice;
+        let offset = 0;
+        let stop = false;
+        while (offset < pending.length) {
+          const nulIndex = pending.indexOf(0, offset);
+          if (nulIndex < 0) break;
+          fields.push(pending.subarray(offset, nulIndex).toString('utf8'));
+          offset = nulIndex + 1;
+          if (fields.length === HISTORY_FIELD_COUNT) {
+            if (scannedCount >= maxScan) {
+              hitCommitLimit = true;
+              killGitChild(child);
+              pending = Buffer.alloc(0);
+              stop = true;
+              break;
+            }
+            const metadata = buildCommitMetadata(fields);
+            fields = [];
+            scannedCount += 1;
+            if (metadata) {
+              const hit = evaluateCommitForTicket(metadata, ticket, snapshot);
+              if (hit) hits.push({ historyIndex: scannedCount - 1, metadata, ...hit });
+            }
+          }
+        }
+        if (!stop) pending = offset > 0 ? pending.subarray(offset) : pending;
+      }
+      if (hitBytes && !hitCommitLimit) {
+        hitByteLimit = true;
+        killGitChild(child);
+      }
+    });
+
+    child.stderr?.on('data', (chunk) => {
+      if (settled || stderrBytes >= MAX_STDERR_BYTES) return;
+      const remaining = MAX_STDERR_BYTES - stderrBytes;
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      stderrBytes += slice.length;
+      stderrChunks.push(slice);
+    });
+
+    child.once('close', (code) => {
+      if (settled) return;
+      if (timedOut || hitByteLimit || hitCommitLimit) {
+        finish();
+        return;
+      }
+      if (code !== 0) {
+        const stderr = normalizeLineEndings(Buffer.concat(stderrChunks).toString('utf8')).trim();
+        if (isUnbornHistoryStderr(stderr)) {
+          finish();
+          return;
+        }
+        finish({
+          code: 'HISTORY_READ_FAILED',
+          message: stderr || `Git 历史读取失败（退出码 ${code}）。`,
+        });
+        return;
+      }
+      finish();
+    });
+  });
+}
+
+function addCommitSource(map, hash, metadata, source) {
+  let entry = map.get(hash);
+  if (!entry) {
+    entry = { hash, metadata: metadata || null, sources: [], historyIndex: null, ambiguity: null };
+    map.set(hash, entry);
+  }
+  if (metadata && !entry.metadata) entry.metadata = metadata;
+  entry.sources.push(source);
+  return entry;
+}
+
+function compareCommitEntries(left, right) {
+  const committedAtLeft = left.metadata?.committedAt ?? 0;
+  const committedAtRight = right.metadata?.committedAt ?? 0;
+  if (committedAtLeft !== committedAtRight) return committedAtRight - committedAtLeft;
+  const orderLeft = left.historyIndex ?? Number.MAX_SAFE_INTEGER;
+  const orderRight = right.historyIndex ?? Number.MAX_SAFE_INTEGER;
+  if (orderLeft !== orderRight) return orderLeft - orderRight;
+  return left.hash < right.hash ? -1 : left.hash > right.hash ? 1 : 0;
+}
+
+function commitTarget(entry, { ambiguous }) {
+  const metadata = entry.metadata;
+  return {
+    kind: 'commit',
+    hash: entry.hash,
+    shortHash: metadata.shortHash,
+    subject: metadata.subject,
+    authorName: metadata.authorName,
+    authorEmail: metadata.authorEmail,
+    authoredAt: metadata.authoredAt,
+    authoredIso: metadata.authoredIso,
+    committedAt: metadata.committedAt,
+    parents: metadata.parents,
+    isMerge: metadata.parents.length > 1,
+    ambiguous,
+    ...(ambiguous && entry.ambiguity ? { ambiguity: entry.ambiguity } : {}),
+    sortKey: [
+      ambiguous ? 1 : 0,
+      -(metadata.committedAt ?? 0),
+      entry.historyIndex ?? Number.MAX_SAFE_INTEGER,
+      entry.hash,
+    ],
+    sources: entry.sources,
+  };
+}
+
+function commitUnresolvedReason(reason, reference) {
+  if (reason === 'outside-project-directory') {
+    return {
+      code: 'outside-project-directory',
+      message: `提交 ${reference} 不在当前项目目录范围内，未建立关联。`,
+    };
+  }
+  return {
+    code: 'commit-not-found',
+    message: `本地 Git 无法解析提交引用 ${reference}。`,
+  };
+}
+
+export async function getTicketLinks(confirmedRoot, {
+  snapshot,
+  bodies,
+  worktreeId,
+  id,
+} = {}, gitOptions = {}) {
+  if (typeof id !== 'string' || !id.trim()) {
+    throw new RequestError(400, '票据标识（id）无效。');
+  }
+  const target = await resolveGitTarget(confirmedRoot, { worktreeId, allowFallback: false }, gitOptions);
+  assertReadyLinkTarget(target);
+  if (!snapshot || typeof snapshot !== 'object') {
+    throw new RequestError(409, '当前票据快照不可用；请先加载工作区。');
+  }
+  const ticket = (Array.isArray(snapshot.tickets) ? snapshot.tickets : []).find((item) => item.id === id);
+  if (!ticket) {
+    const error = new RequestError(404, '票据不在当前工作区快照中；可能已移动或缺失。');
+    error.code = 'TICKET_NOT_FOUND';
+    throw error;
+  }
+
+  const reasons = ticketSnapshotReasons(snapshot, bodies);
+  const resolver = createCommitReferenceResolver(target, gitOptions);
+  const definite = new Map();
+  const candidates = new Map();
+  const unresolved = [];
+  let ticketShaReferences = 0;
+
+  const cached = bodies && typeof bodies.get === 'function' ? bodies.get(ticket.id) : null;
+  if (cached && typeof cached.markdown === 'string') {
+    for (const occurrence of scanTicketShaReferences(cached.markdown)) {
+      ticketShaReferences += 1;
+      const source = {
+        sourceSide: 'ticket',
+        origin: 'direct',
+        referenceType: occurrence.crossRepo ? 'cross-repo-commit-sha' : 'commit-sha',
+        reference: occurrence.raw,
+        location: occurrence.location,
+        context: occurrence.context,
+      };
+      if (occurrence.crossRepo) {
+        unresolved.push({
+          ...source,
+          reason: {
+            code: 'out-of-local-scope',
+            message: '该提交引用带其他仓库限定（或位于其他仓库链接中），超出当前项目范围，未匹配本地提交。',
+          },
+        });
+        continue;
+      }
+      const resolution = await resolver.resolve(occurrence.raw);
+      if (resolution.kind === 'commit') {
+        addCommitSource(definite, resolution.hash, null, source);
+      } else if (resolution.kind === 'ambiguous') {
+        for (const hash of resolution.hashes) {
+          const entry = addCommitSource(candidates, hash, null, source);
+          if (!entry.ambiguity) {
+            entry.ambiguity = {
+              code: 'ambiguous-short-sha',
+              message: `短 SHA ${occurrence.raw} 对应多个提交，无法唯一确定。`,
+            };
+          }
+        }
+      } else {
+        unresolved.push({ ...source, reason: commitUnresolvedReason(resolution.reason, occurrence.raw) });
+      }
+    }
+  }
+
+  const history = await scanHistoryForTicket(target, {
+    ticket,
+    snapshot: { tickets: Array.isArray(snapshot.tickets) ? snapshot.tickets : [] },
+    gitOptions,
+  });
+  if (history.timeout) {
+    reasons.push({
+      code: 'history-timeout',
+      message: `历史反查超过 ${history.timeoutMs} 毫秒，已停止；结果可能不完整。`,
+    });
+  }
+  if (history.byteLimit) {
+    reasons.push({
+      code: 'history-byte-limit',
+      message: `历史反查原始读取量达到 ${history.maxBytes} 字节上限，已停止；结果可能不完整。`,
+    });
+  }
+  if (history.commitLimit) {
+    reasons.push({
+      code: 'history-commit-limit',
+      message: `历史反查已扫描最近 ${history.maxScan} 条提交，达到上限；结果可能不完整。`,
+    });
+  }
+  if (history.error) {
+    reasons.push({
+      code: history.error.code === 'GIT_UNAVAILABLE' ? 'git-unavailable' : 'history-read-failed',
+      message: `历史反查读取失败：${history.error.message}`,
+    });
+  }
+  for (const hit of history.hits) {
+    const hash = hit.metadata.hash;
+    if (hit.definite) {
+      const entry = addCommitSource(definite, hash, hit.metadata, hit.sources[0]);
+      if (entry.historyIndex === null) entry.historyIndex = hit.historyIndex;
+      entry.sources.push(...hit.sources.slice(1));
+    } else {
+      const entry = addCommitSource(candidates, hash, hit.metadata, hit.sources[0]);
+      if (entry.historyIndex === null) entry.historyIndex = hit.historyIndex;
+      entry.sources.push(...hit.sources.slice(1));
+      if (!entry.ambiguity) entry.ambiguity = hit.ambiguity;
+    }
+  }
+
+  const definiteEntries = [...definite.values()];
+  for (const entry of definiteEntries) {
+    if (!entry.metadata) entry.metadata = await resolver.readMetadata(entry.hash);
+  }
+  const candidateEntries = [...candidates.values()].filter((entry) => !definite.has(entry.hash));
+  for (const entry of candidateEntries) {
+    if (!entry.metadata) entry.metadata = await resolver.readMetadata(entry.hash);
+  }
+  definiteEntries.sort(compareCommitEntries);
+  candidateEntries.sort(compareCommitEntries);
+
+  const targets = definiteEntries.map((entry) => commitTarget(entry, { ambiguous: false }));
+  const candidateTargets = candidateEntries.map((entry) => commitTarget(entry, { ambiguous: true }));
+
+  let status;
+  if (reasons.length > 0) status = 'partial';
+  else if (targets.length > 0 || candidateTargets.length > 0) status = 'found';
+  else if (unresolved.length > 0) status = 'failed';
+  else status = 'none';
+
+  return {
+    direction: 'ticket-to-commits',
+    status,
+    complete: reasons.length === 0,
+    reasons,
+    worktreeId: target.targetWorktree.id,
+    scopePrefix: target.scopePrefix,
+    source: {
+      kind: 'ticket',
+      id: ticket.id,
+      relativePath: ticket.relativePath,
+      featureName: ticket.featureName,
+      ticketNumber: ticket.ticketNumber,
+      title: ticket.title,
+      ...(ticket.ticketType ? { ticketType: ticket.ticketType } : {}),
+      ...(ticket.status ? { status: ticket.status } : {}),
+    },
+    targets,
+    candidates: candidateTargets,
+    unresolved,
+    scanned: {
+      historyCommits: history.scannedCount,
+      historyScanLimit: history.maxScan,
+      historyBytesRead: history.bytesRead,
+      historyByteLimit: history.maxBytes,
+      historyTimeoutMs: history.timeoutMs,
+      ticketShaReferences,
+    },
+  };
 }
