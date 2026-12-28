@@ -1333,3 +1333,23 @@ test('commit-links reports missing feature directories and missing numbers insid
   assert.deepEqual(clean.targets.map((target) => target.id), [`ticket:${alphaTicket}`]);
   assert.deepEqual(clean.unresolved, []);
 });
+
+test('link endpoints classify Git unavailable as an explicit failed read without falling back to another repository', async (t) => {
+  const repo = await initRepo(t);
+  await putParent(repo, 'alpha');
+  const commit = await commitFile(repo, 'work.txt', 'one\n', 'feat: alpha#01\n');
+  const ticket = await putTicket(repo, 'alpha', '01-a.md', { title: '1: Git unavailable' });
+  const enoentRunner = async () => {
+    const error = new Error('spawn git ENOENT');
+    error.code = 'ENOENT';
+    throw error;
+  };
+  const panel = await openPanel(t, repo, { gitRunner: enoentRunner });
+  const ticketRes = await postJson(panel, '/api/git/ticket-links', { id: `ticket:${ticket}` });
+  assert.equal(ticketRes.status, 500, ticketRes.text);
+  assert.equal(ticketRes.json.code, 'GIT_UNAVAILABLE');
+  assert.match(ticketRes.json.error, /git/i);
+  const commitRes = await postJson(panel, '/api/git/commit-links', { hash: commit });
+  assert.equal(commitRes.status, 500, commitRes.text);
+  assert.equal(commitRes.json.code, 'GIT_UNAVAILABLE');
+});
