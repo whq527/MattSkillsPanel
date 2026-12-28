@@ -1140,3 +1140,96 @@ test('link endpoints read the requested observed worktree HEAD and reject unavai
   const stillMain = await ticketLinks(panel, { id: `ticket:${ticketPath}` });
   assert.deepEqual(stillMain.targets.map((target) => target.hash), [mainCommit]);
 });
+
+test('MCP Apps session exposes symmetric app-only link query tools whose results and error mapping match HTTP', async (t) => {
+  const repo = await initRepo(t);
+  await putParent(repo, 'alpha');
+  await putParent(repo, 'beta');
+  const commit = await commitFile(repo, 'work.txt', 'one\n', 'feat: alpha#01 with body reference\n\nBody mentions alpha#01 again.\n');
+  const ticketPath = await putTicket(repo, 'alpha', '01-a.md', {
+    title: '1: MCP links ticket',
+    body: `Direct ${commit}`,
+    comments: [{ author: 'Alice', timestamp: '2026-01-02T00:00:00.000Z', text: `Review ${commit.slice(0, 8)} done.` }],
+  });
+  await putTicket(repo, 'beta', '01-b.md', { title: '1: Same number other feature' });
+
+  const panel = await openPanel(t, repo);
+  const httpCommit = await commitLinks(panel, { hash: commit });
+  const httpTicket = await ticketLinks(panel, { id: `ticket:${ticketPath}` });
+  assert.equal(httpCommit.status, 'found');
+  assert.equal(httpTicket.status, 'found');
+  assert.equal(httpCommit.targets.length, 1);
+  assert.equal(httpTicket.targets.length, 1);
+
+  const session = createMcpSession({ root: repo, dataDirectory: suiteDataDirectory, enableUi: true, env: {} });
+  t.after(() => session.dispose());
+  let rpcId = 1;
+  await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: rpcId++,
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {} },
+  });
+  const call = async (name, args = {}) => (await session.dispatchMessage({
+    jsonrpc: '2.0',
+    id: rpcId++,
+    method: 'tools/call',
+    params: { name, arguments: args },
+  })).result;
+  const selected = await call('panel_select_root', { instanceId: 'view-links', root: repo });
+  assert.equal(selected.isError, false);
+
+  const mcpCommit = await call('panel_git_commit_links', { instanceId: 'view-links', hash: commit });
+  assert.equal(mcpCommit.isError, false, mcpCommit.content?.[0]?.text);
+  assert.deepEqual(mcpCommit.structuredContent, httpCommit);
+  const mcpTicket = await call('panel_git_ticket_links', { instanceId: 'view-links', id: `ticket:${ticketPath}` });
+  assert.equal(mcpTicket.isError, false, mcpTicket.content?.[0]?.text);
+  assert.deepEqual(mcpTicket.structuredContent, httpTicket);
+
+  // Input validation and error classification match the HTTP endpoints.
+  for (const [name, args] of [
+    ['panel_git_commit_links', {}],
+    ['panel_git_commit_links', { instanceId: 'view-links' }],
+    ['panel_git_ticket_links', { instanceId: 'view-links' }],
+    ['panel_git_ticket_links', { id: `ticket:${ticketPath}` }],
+  ]) {
+    const missing = await call(name, args);
+    assert.equal(missing.isError, true);
+    assert.equal(missing.structuredContent.status, 400);
+  }
+  const mcpBad = await call('panel_git_commit_links', { instanceId: 'view-links', hash: '--all' });
+  assert.equal(mcpBad.isError, true);
+  assert.equal(mcpBad.structuredContent.status, 400);
+  const httpBad = await postJson(panel, '/api/git/commit-links', { hash: '--all' });
+  assert.equal(httpBad.status, 400);
+  assert.equal(mcpBad.structuredContent.error, httpBad.json.error);
+
+  const expired = await call('panel_git_ticket_links', { instanceId: 'expired-view', id: `ticket:${ticketPath}` });
+  assert.equal(expired.isError, true);
+  assert.equal(expired.structuredContent.status, 409);
+  assert.equal(expired.structuredContent.code, 'INSTANCE_EXPIRED');
+
+  const list = await session.dispatchMessage({ jsonrpc: '2.0', id: rpcId++, method: 'tools/list' });
+  const tools = list.result.tools;
+  const commitTool = tools.find((tool) => tool.name === 'panel_git_commit_links');
+  const ticketTool = tools.find((tool) => tool.name === 'panel_git_ticket_links');
+  assert.ok(commitTool, 'panel_git_commit_links 应注册');
+  assert.ok(ticketTool, 'panel_git_ticket_links 应注册');
+  assert.deepEqual(commitTool._meta.ui.visibility, ['app']);
+  assert.deepEqual(ticketTool._meta.ui.visibility, ['app']);
+  assert.deepEqual(commitTool.inputSchema.required, ['instanceId', 'hash']);
+  assert.deepEqual(ticketTool.inputSchema.required, ['instanceId', 'id']);
+  assert.ok(commitTool.inputSchema.properties.worktreeId);
+  assert.ok(ticketTool.inputSchema.properties.worktreeId);
+  const modelVisible = tools
+    .filter((tool) => {
+      const visibility = tool._meta?.ui?.visibility;
+      return !Array.isArray(visibility) || visibility.includes('model');
+    })
+    .map((tool) => tool.name);
+  assert.equal(modelVisible.includes('panel_git_commit_links'), false);
+  assert.equal(modelVisible.includes('panel_git_ticket_links'), false);
+  assert.deepEqual(modelVisible, [
+    'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many', 'open_panel',
+  ]);
+});

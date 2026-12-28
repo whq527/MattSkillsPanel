@@ -234,6 +234,22 @@ export function createHttpHostAdapter(options = {}) {
         },
         requestOptions,
       ),
+      getGitCommitLinks: (params = {}, requestOptions = {}) => postJson(
+        '/api/git/commit-links',
+        {
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          hash: params?.hash,
+        },
+        requestOptions,
+      ),
+      getGitTicketLinks: (params = {}, requestOptions = {}) => postJson(
+        '/api/git/ticket-links',
+        {
+          ...(params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {}),
+          id: params?.id,
+        },
+        requestOptions,
+      ),
       listRecentWorkspaces: () => getJson('/api/recent-workspaces'),
       removeRecentWorkspace: (root) => postJson('/api/recent-workspaces/remove', { root }),
       saveProjectOrder: (projectOrder) => postJson(

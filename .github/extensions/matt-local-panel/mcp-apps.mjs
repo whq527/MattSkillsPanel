@@ -1090,5 +1090,55 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
         }, instanceId);
       }),
     },
+    {
+      name: 'panel_git_commit_links',
+      title: '只读查询提交关联的票据',
+      description: '仅应用内部调用：只读解析提交说明中的票据引用，并反查当前项目全部票据缓存正文/评论中指向该提交的 SHA 引用。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'hash'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          worktreeId: { type: 'string', description: '可选：不透明观测工作树标识（wt_<16hex>）。' },
+          hash: { type: 'string', description: '7–40 位提交十六进制哈希。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.getCommitLinks({
+          worktreeId: args.worktreeId,
+          hash: args.hash,
+        }, instanceId);
+      }),
+    },
+    {
+      name: 'panel_git_ticket_links',
+      title: '只读查询票据关联的提交',
+      description: '仅应用内部调用：只读解析票据正文/评论中的提交 SHA，并反查观测工作树 HEAD 可达、项目目录范围内的历史提交。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'id'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          worktreeId: { type: 'string', description: '可选：不透明观测工作树标识（wt_<16hex>）。' },
+          id: { type: 'string', description: '当前项目票据快照中的对象身份（ticket:<relativePath>）。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.getTicketLinks({
+          worktreeId: args.worktreeId,
+          id: args.id,
+        }, instanceId);
+      }),
+    },
   ];
 }
