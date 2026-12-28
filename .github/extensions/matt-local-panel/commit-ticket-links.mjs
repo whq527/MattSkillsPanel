@@ -9,6 +9,8 @@ import {
   runGit,
   validateCommitHash,
 } from './git-readonly.mjs';
+import { splitHeaderAndBody } from './document.mjs';
+import { withoutFencedCode } from './markdown.mjs';
 import { RequestError } from './workspace.mjs';
 
 export const GIT_LINK_HISTORY_MAX_SCAN = 5000;
@@ -253,6 +255,191 @@ async function resolveCommitForSource(target, hashInput, gitOptions) {
   return readCommitMetadata(target, resolved, gitOptions, null);
 }
 
+function isCrossRepoSha(line, index, length) {
+  let start = index;
+  let end = index + length;
+  const boundary = /[\s()[\]{}<>"'`]/;
+  while (start > 0 && !boundary.test(line[start - 1])) start -= 1;
+  while (end < line.length && !boundary.test(line[end])) end += 1;
+  const token = line.slice(start, end);
+  if (token.includes('://')) return true;
+  if (/\/(?:commit|commits|blob|tree)\//i.test(token)) return true;
+  const at = token.indexOf('@');
+  return at > 0 && token.slice(0, at).includes('/');
+}
+
+function collectShaReferences(lines, { field, startLine, commentMeta = null }) {
+  const occurrences = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    for (const match of line.matchAll(SHA_PATTERN)) {
+      occurrences.push({
+        raw: match[0],
+        index: match.index,
+        length: match[0].length,
+        crossRepo: isCrossRepoSha(line, match.index, match[0].length),
+        location: {
+          field,
+          line: startLine + index,
+          ...(commentMeta
+            ? {
+              commentIndex: commentMeta.commentIndex,
+              author: commentMeta.author,
+              timestamp: commentMeta.timestamp,
+            }
+            : {}),
+        },
+        context: contextWindow(line, match.index, match[0].length),
+      });
+    }
+  }
+  return occurrences;
+}
+
+function splitTicketSections(markdown) {
+  const text = normalizeText(markdown);
+  const lines = text.split('\n');
+  const { headerText } = splitHeaderAndBody(text);
+  const headerLineCount = headerText ? headerText.split('\n').length - 1 : 0;
+  const bodyLines = lines.slice(headerLineCount);
+  const visible = withoutFencedCode(bodyLines.join('\n'));
+  let commentsIndex = -1;
+  for (let index = 0; index < visible.length; index += 1) {
+    if (/^[ \t]*##[ \t]+Comments[ \t]*$/i.test(visible[index])) commentsIndex = index;
+  }
+  return {
+    bodyLines: commentsIndex >= 0 ? bodyLines.slice(0, commentsIndex) : bodyLines,
+    bodyStartLine: headerLineCount + 1,
+    commentLines: commentsIndex >= 0 ? bodyLines.slice(commentsIndex + 1) : [],
+    commentStartLine: commentsIndex >= 0 ? headerLineCount + commentsIndex + 2 : null,
+  };
+}
+
+function scanTicketShaReferences(markdown) {
+  const { bodyLines, bodyStartLine, commentLines, commentStartLine } = splitTicketSections(markdown);
+  const occurrences = collectShaReferences(bodyLines, { field: 'ticket-body', startLine: bodyStartLine });
+  const blocks = [];
+  let current = null;
+  for (let index = 0; index < commentLines.length; index += 1) {
+    const line = commentLines[index];
+    const heading = /^###[ \t]+(.+?)[ \t]*$/.exec(line);
+    if (heading) {
+      if (current) blocks.push(current);
+      let title = heading[1];
+      let author = title.trim();
+      let timestamp = null;
+      const separator = title.lastIndexOf(' — ');
+      if (separator >= 0) {
+        author = title.slice(0, separator).trim();
+        timestamp = title.slice(separator + 3).trim() || null;
+      }
+      current = { author, timestamp, lines: [], startLine: commentStartLine + index + 1 };
+      continue;
+    }
+    if (!current) {
+      if (line.trim() === '') continue;
+      current = { author: null, timestamp: null, lines: [], startLine: commentStartLine + index };
+    }
+    current.lines.push(line);
+  }
+  if (current) blocks.push(current);
+  blocks.forEach((block, index) => {
+    occurrences.push(...collectShaReferences(block.lines, {
+      field: 'ticket-comment',
+      startLine: block.startLine,
+      commentMeta: {
+        commentIndex: index + 1,
+        author: block.author,
+        timestamp: block.timestamp,
+      },
+    }));
+  });
+  return occurrences;
+}
+
+function createCommitReferenceResolver(target, gitOptions) {
+  const cwd = target.targetWorktree.realPath;
+  const scopePrefix = target.scopePrefix;
+  const referenceCache = new Map();
+  const typeCache = new Map();
+  const scopeCache = new Map();
+  const metadataCache = new Map();
+
+  const catFileType = async (oid) => {
+    if (typeCache.has(oid)) return typeCache.get(oid);
+    let result;
+    try {
+      result = await runGit(['cat-file', '-t', oid], { cwd, ...gitOptions });
+    } catch (error) {
+      throw new RequestError(500, error instanceof Error ? error.message : String(error));
+    }
+    const type = result.exitCode === 0 ? result.stdout.trim() : null;
+    typeCache.set(oid, type);
+    return type;
+  };
+
+  const touchesScope = async (hash) => {
+    if (!scopePrefix) return true;
+    if (scopeCache.has(hash)) return scopeCache.get(hash);
+    let result;
+    try {
+      result = await runGit(
+        ['show', '--first-parent', '-m', '--raw', '--format=', '-z', hash, '--', scopePrefix],
+        { cwd, maxBytes: 4 * 1024 * 1024, allowTruncate: true, ...gitOptions },
+      );
+    } catch (error) {
+      throw new RequestError(500, error instanceof Error ? error.message : String(error));
+    }
+    const inScope = result.exitCode === 0 && result.stdoutBuffer.length > 0;
+    scopeCache.set(hash, inScope);
+    return inScope;
+  };
+
+  const resolve = (rawReference) => {
+    const reference = String(rawReference).toLowerCase();
+    if (referenceCache.has(reference)) return referenceCache.get(reference);
+    const promise = (async () => {
+      if (reference.length === 40) {
+        const type = await catFileType(reference);
+        if (type !== 'commit') return { kind: 'unresolved', reason: 'commit-not-found' };
+        if (!(await touchesScope(reference))) return { kind: 'unresolved', reason: 'outside-project-directory' };
+        return { kind: 'commit', hash: reference };
+      }
+      let disambiguated;
+      try {
+        disambiguated = await runGit(['rev-parse', `--disambiguate=${reference}`], { cwd, ...gitOptions });
+      } catch (error) {
+        throw new RequestError(500, error instanceof Error ? error.message : String(error));
+      }
+      if (disambiguated.exitCode !== 0) return { kind: 'unresolved', reason: 'commit-not-found' };
+      const objectIds = [...new Set(
+        disambiguated.stdout
+          .split('\n')
+          .map((line) => line.trim().toLowerCase())
+          .filter((line) => /^[0-9a-f]{40}$/.test(line)),
+      )];
+      const commitIds = [];
+      for (const oid of objectIds) {
+        if (await catFileType(oid) === 'commit') commitIds.push(oid);
+      }
+      if (commitIds.length === 0) return { kind: 'unresolved', reason: 'commit-not-found' };
+      const scoped = [];
+      for (const oid of commitIds) {
+        if (await touchesScope(oid)) scoped.push(oid);
+      }
+      if (scoped.length === 0) return { kind: 'unresolved', reason: 'outside-project-directory' };
+      if (scoped.length === 1) return { kind: 'commit', hash: scoped[0] };
+      return { kind: 'ambiguous', hashes: scoped.sort() };
+    })();
+    referenceCache.set(reference, promise);
+    return promise;
+  };
+
+  const readMetadata = (hash) => readCommitMetadata(target, hash, gitOptions, metadataCache);
+
+  return { resolve, readMetadata, cwd };
+}
+
 function commitSourceEntry(reference, sourceSide, origin, referenceType) {
   return {
     sourceSide,
@@ -324,7 +511,8 @@ export async function getCommitLinks(confirmedRoot, {
   const reasons = ticketSnapshotReasons(snapshot, bodies);
   const occurrences = scanCommitTicketReferences(commit.fullMessage);
 
-  const definite = new Map();
+  const forwardDefinite = new Map();
+  const reverseDefinite = new Map();
   const candidates = new Map();
   const unresolved = [];
 
@@ -370,7 +558,7 @@ export async function getCommitLinks(confirmedRoot, {
       continue;
     }
     if (matches.length === 1) {
-      addTicketSource(definite, matches[0], source, occurrence.order);
+      addTicketSource(forwardDefinite, matches[0], source, occurrence.order);
       continue;
     }
     const ambiguity = {
@@ -385,12 +573,67 @@ export async function getCommitLinks(confirmedRoot, {
     }
   }
 
-  const targets = [...definite.values()]
-    .map((entry) => ticketTarget(entry, { ambiguous: false, sortKey: [0, 0, entry.firstOrder, entry.ticket.relativePath] }))
+  // 反查当前项目快照中全部票据的缓存正文与评论：找出指向本次提交的 SHA 引用。
+  const resolver = createCommitReferenceResolver(target, gitOptions);
+  for (const ticket of Array.isArray(snapshot.tickets) ? snapshot.tickets : []) {
+    const cached = bodies && typeof bodies.get === 'function' ? bodies.get(ticket.id) : null;
+    if (!cached || typeof cached.markdown !== 'string') continue;
+    for (const occurrence of scanTicketShaReferences(cached.markdown)) {
+      if (occurrence.crossRepo) continue;
+      const resolution = await resolver.resolve(occurrence.raw);
+      const source = {
+        sourceSide: 'ticket',
+        origin: 'reverse',
+        referenceType: 'commit-sha',
+        reference: occurrence.raw,
+        location: occurrence.location,
+        context: occurrence.context,
+      };
+      if (resolution.kind === 'commit' && resolution.hash === commit.hash) {
+        const forwardEntry = forwardDefinite.get(ticket.id);
+        if (forwardEntry) {
+          forwardEntry.sources.push(source);
+        } else {
+          addTicketSource(reverseDefinite, ticket, source, 0);
+        }
+      } else if (resolution.kind === 'ambiguous' && resolution.hashes.includes(commit.hash)) {
+        let entry = candidates.get(ticket.id);
+        if (!entry) {
+          entry = {
+            ticket,
+            sources: [],
+            firstOrder: Number.MAX_SAFE_INTEGER,
+            reverseOnly: true,
+            ambiguity: {
+              code: 'ambiguous-short-sha',
+              message: `短 SHA ${occurrence.raw} 同时指向多个提交，其中包含当前提交。`,
+            },
+          };
+          candidates.set(ticket.id, entry);
+        }
+        entry.sources.push(source);
+      }
+    }
+  }
+
+  const isDefinite = (ticketId) => forwardDefinite.has(ticketId) || reverseDefinite.has(ticketId);
+  const forwardTargets = [...forwardDefinite.values()]
+    .map((entry) => ticketTarget(entry, { ambiguous: false, sortKey: [0, 0, entry.firstOrder, entry.ticket.relativePath] }));
+  const reverseTargets = [...reverseDefinite.values()]
+    .map((entry) => ticketTarget(entry, {
+      ambiguous: false,
+      sortKey: [0, 1, entry.ticket.featureName, ticketNumberValue(entry.ticket) ?? Number.MAX_SAFE_INTEGER, entry.ticket.relativePath],
+    }));
+  const targets = [...forwardTargets, ...reverseTargets]
     .sort((left, right) => compareSortKeys(left.sortKey, right.sortKey));
   const candidateTargets = [...candidates.values()]
-    .filter((entry) => !definite.has(entry.ticket.id))
-    .map((entry) => ticketTarget(entry, { ambiguous: true, sortKey: [1, 0, entry.firstOrder, entry.ticket.relativePath] }))
+    .filter((entry) => !isDefinite(entry.ticket.id))
+    .map((entry) => ticketTarget(entry, {
+      ambiguous: true,
+      sortKey: entry.reverseOnly
+        ? [1, 1, entry.ticket.featureName, ticketNumberValue(entry.ticket) ?? Number.MAX_SAFE_INTEGER, entry.ticket.relativePath]
+        : [1, 0, entry.firstOrder, entry.ticket.relativePath],
+    }))
     .sort((left, right) => compareSortKeys(left.sortKey, right.sortKey));
 
   let status;

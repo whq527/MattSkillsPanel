@@ -356,3 +356,111 @@ test('commit-links reports a moved or missing ticket as an invalid original refe
   assert.deepEqual(plain.unresolved, []);
   assert.deepEqual(plain.reasons, []);
 });
+
+test('commit-links reverse lookup scans all cached ticket bodies and comments, includes completed tickets, merges SHA sources, and sorts reverse targets after forward targets', async (t) => {
+  const workspace = await initRepo(t);
+  for (const feature of ['alpha', 'beta', 'gamma', 'zeta']) await putParent(workspace, feature);
+  // A first commit to have a distinct unrelated SHA.
+  const unrelatedCommit = await commitFile(workspace, 'work.txt', 'zero\n', 'chore: unrelated baseline\n');
+  const mixedCommit = await commitFile(workspace, 'work.txt', 'one\n', 'chore: referenced by tests zeta#01\n');
+  assert.notEqual(unrelatedCommit, mixedCommit);
+
+  const alphaTicket = await putTicket(workspace, 'alpha', '01-a.md', {
+    title: '1: Alpha references mixed',
+    body: `Reviewed baseline \`${mixedCommit.slice(0, 7).toUpperCase()}\` and unrelated ${unrelatedCommit.slice(0, 8)}.`,
+    comments: [{
+      author: 'Alice',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      text: `Full sha ${mixedCommit.toUpperCase()} confirmed here.`,
+    }],
+  });
+  const betaTicket = await putTicket(workspace, 'beta', '02-b.md', {
+    title: '2: Completed beta references mixed',
+    status: 'resolved',
+    body: `Completed ticket references ${mixedCommit}.`,
+  });
+  const gammaTicket = await putTicket(workspace, 'gamma', '01-c.md', {
+    title: '1: Gamma references another commit only',
+    body: `Only ${unrelatedCommit} is relevant here.`,
+  });
+  const zetaTicket = await putTicket(workspace, 'zeta', '01-z.md', {
+    title: '1: Zeta is the forward hit',
+    body: `Unrelated body ${unrelatedCommit}.`,
+  });
+
+  const panel = await openPanel(t, workspace);
+  const result = await commitLinks(panel, { hash: mixedCommit });
+  assert.equal(result.status, 'found');
+  assert.equal(result.complete, true);
+  assert.deepEqual(
+    result.targets.map((target) => target.id),
+    [`ticket:${zetaTicket}`, `ticket:${alphaTicket}`, `ticket:${betaTicket}`],
+  );
+  assert.equal(result.targets.some((target) => target.id === `ticket:${gammaTicket}`), false);
+
+  const forward = result.targets[0];
+  assert.equal(forward.sources.length, 1);
+  assert.equal(forward.sources[0].sourceSide, 'commit');
+  assert.equal(forward.sources[0].origin, 'direct');
+
+  const alpha = result.targets[1];
+  assert.equal(alpha.sources.length, 2);
+  assert.deepEqual(alpha.sources.map((source) => [source.sourceSide, source.origin, source.referenceType]), [
+    ['ticket', 'reverse', 'commit-sha'],
+    ['ticket', 'reverse', 'commit-sha'],
+  ]);
+  assert.deepEqual(alpha.sources.map((source) => source.reference), [
+    mixedCommit.slice(0, 7).toUpperCase(),
+    mixedCommit.toUpperCase(),
+  ]);
+  assert.equal(alpha.sources[0].location.field, 'ticket-body');
+  assert.equal(alpha.sources[0].location.line, 7);
+  assert.match(alpha.sources[0].context, /Reviewed baseline/);
+  assert.equal(alpha.sources[1].location.field, 'ticket-comment');
+  assert.equal(alpha.sources[1].location.commentIndex, 1);
+  assert.equal(alpha.sources[1].location.author, 'Alice');
+  assert.equal(alpha.sources[1].location.timestamp, '2026-01-01T00:00:00.000Z');
+  assert.equal(alpha.sources[1].location.line, 13);
+  assert.match(alpha.sources[1].context, /Full sha/);
+  assert.equal(alpha.sortKey[0], 0);
+  assert.equal(alpha.sortKey[1], 1);
+  assert.deepEqual(alpha.sortKey.slice(2), ['alpha', 1, alphaTicket]);
+
+  const beta = result.targets[2];
+  assert.equal(beta.status, 'resolved');
+  assert.equal(beta.sources.length, 1);
+  assert.equal(beta.sources[0].location.field, 'ticket-body');
+  assert.equal(beta.sources[0].location.line, 7);
+  assert.deepEqual(beta.sortKey.slice(2), ['beta', 2, betaTicket]);
+  assert.deepEqual(result.candidates, []);
+  assert.deepEqual(result.unresolved, []);
+});
+
+test('commit-links marks results incomplete when a ticket is unreadable and never reports none in that case', async (t) => {
+  const workspace = await initRepo(t);
+  await putParent(workspace, 'alpha');
+  await putParent(workspace, 'beta');
+  await putTicket(workspace, 'alpha', '01-ok.md', { title: '1: Readable ticket' });
+  // A directory where a Markdown ticket file is expected is a real unreadable ticket fixture.
+  await mkdir(path.join(workspace, '.scratch', 'beta', 'issues', '02-broken.md'), { recursive: true });
+  const plainCommit = await commitFile(workspace, 'work.txt', 'one\n', 'chore: plain commit with no references\n');
+  const refCommit = await commitFile(workspace, 'work.txt', 'two\n', 'feat: alpha#01\n');
+
+  const panel = await openPanel(t, workspace);
+  const plain = await commitLinks(panel, { hash: plainCommit });
+  assert.equal(plain.status, 'partial');
+  assert.equal(plain.complete, false);
+  assert.deepEqual(plain.targets, []);
+  assert.deepEqual(plain.candidates, []);
+  assert.deepEqual(plain.unresolved, []);
+  const unreadable = plain.reasons.find((reason) => reason.code === 'ticket-unreadable');
+  assert.ok(unreadable);
+  assert.equal(unreadable.relativePath, '.scratch/beta/issues/02-broken.md');
+  assert.match(unreadable.message, /不可读/);
+
+  const found = await commitLinks(panel, { hash: refCommit });
+  assert.equal(found.status, 'partial');
+  assert.equal(found.complete, false);
+  assert.deepEqual(found.targets.map((target) => target.id), ['ticket:.scratch/alpha/issues/01-ok.md']);
+  assert.ok(found.reasons.some((reason) => reason.code === 'ticket-unreadable'));
+});
