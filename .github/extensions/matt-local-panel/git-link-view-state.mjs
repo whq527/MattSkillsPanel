@@ -70,15 +70,23 @@ function normalizeSharedLinkTarget(rawTarget, options = {}) {
     ? options.associationsReason
     : (rawTarget.availability?.associations?.reason
       || (typeof rawTarget.message === 'string' ? rawTarget.message : ''));
+  const executionDir = typeof rawTarget.executionDir === 'string' && rawTarget.executionDir ? rawTarget.executionDir : null;
+  const sameTarget = typeof rawTarget.sameTarget === 'boolean'
+    ? rawTarget.sameTarget
+    : Boolean(projectRoot && executionDir && sameProjectRoot(projectRoot, executionDir));
   return {
     projectRoot,
     worktreeId,
     observedWorktreeId,
+    observedWorktreeRoot: typeof rawTarget.observedWorktreeRoot === 'string' && rawTarget.observedWorktreeRoot
+      ? rawTarget.observedWorktreeRoot
+      : null,
     relativeSubdir: typeof rawTarget.relativeSubdir === 'string' ? rawTarget.relativeSubdir : '',
     available: rawTarget.available !== false,
     associationsAvailable,
     associationsReason,
-    executionDir: typeof rawTarget.executionDir === 'string' && rawTarget.executionDir ? rawTarget.executionDir : null,
+    executionDir,
+    sameTarget,
   };
 }
 
@@ -1962,6 +1970,13 @@ export function getGitTicketLinkView(state) {
   const visible = Boolean(state.page === GIT_LINK_PAGE.browse && state.isWide);
   const source = state.source ? cloneValue(state.source) : null;
   const sourceLabel = formatGitTicketLinkSourceLabel(source);
+  const projectRoot = state.targetContext?.projectRoot || state.projectRoot || '';
+  const observedWorktreeRoot = state.targetContext?.observedWorktreeRoot || '';
+  const observedWorktreeLabel = observedWorktreeRoot
+    || (state.targetContext?.sameTarget ? projectRoot : '')
+    || state.targetContext?.observedWorktreeId
+    || state.worktreeId
+    || '当前工作树';
   const returnBar = visible && source
     ? { label: `← 返回 ${sourceLabel}`, sourceLabel }
     : null;
@@ -1977,8 +1992,15 @@ export function getGitTicketLinkView(state) {
     lookupLabel: canLookup ? GIT_TICKET_LINK_RETRY_BUTTON : null,
     source,
     sourceLabel,
+    sourcePath: typeof source?.relativePath === 'string' ? source.relativePath : '',
+    sourceTitle: typeof source?.title === 'string' ? source.title : '',
     worktreeId: state.worktreeId || state.targetContext?.worktreeId || null,
     scopePrefix: state.scopePrefix || '',
+    projectRoot,
+    executionDir: state.targetContext?.executionDir || '',
+    observedWorktreeRoot,
+    observedWorktreeLabel,
+    sameTarget: state.targetContext?.sameTarget === true,
     returnBar,
     lookup,
     entries,

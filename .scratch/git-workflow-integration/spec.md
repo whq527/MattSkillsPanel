@@ -1,7 +1,7 @@
 # Git 视图与任务工作流联动
 
-Status: ready-for-agent
-Updated: 2026-12-29 13:45:53
+Status: closed
+Updated: 2026-12-29 22:17:41
 
 ## Problem Statement
 
@@ -229,6 +229,7 @@ Updated: 2026-12-29 13:45:53
 ## 实施基线
 
 - 首次记录：2026-12-29，记录增量实施票 [#13 双向关联改为手动触发并优化反查性能](./issues/13-双向关联改为手动触发并优化反查性能.md) 的首次实施基线。原规格未记录 #05–#12 的实施基线，且历史起点无法核实，本次不补猜历史起点、不覆盖原基线。
+- 补充确认（2026-12-29 收口核对）：经维护者确认，首期实施票 #05–#12 的实施基线为提交 `619086fc041e45e68999e68d7ac1478198d5410d`（提交说明「固化 Git 工作流集成规格实施基线」）；该提交可解析、为当前 HEAD 的祖先，并位于首个实施提交之前。前述“未记录”保留为历史说明，不再表示基线缺失。
 - 当前 HEAD：`c2fdcbec783ab9c0b2eb7a2ac03d806041adfbf0`。
 - 首票链接：本记录为 #13 首次实施前记录。
 - 已有工作区改动（2026-12-29，`git status --short -uall`）：已暂存 0 项；未暂存 25 项：`.github/extensions/matt-local-panel/client.js`、`git-link-view-state.mjs`、`git-prompt-model.mjs`、`git-readonly.mjs`、`git-view-state.mjs`、`index.html`、`styles.css`，`tests/` 下 `antigravity-plugin-build.test.mjs`、`codex-plugin-build.test.mjs`、`git-diff-endpoint.test.mjs`、`git-history-endpoint.test.mjs`、`git-history-prompt-ui.test.mjs`、`git-link-client.test.mjs`、`git-link-view-state.test.mjs`、`git-links-endpoint.test.mjs`、`git-prompt-feedback.test.mjs`、`git-prompt-state-matrix.test.mjs`、`git-prompt-ui.test.mjs`、`git-status-endpoint.test.mjs`、`git-ticket-link-client.test.mjs`、`git-worktree-endpoint.test.mjs`、`mcp-app-adapter.test.mjs`，以及 `.scratch/git-workflow-integration/issues/12-四端单源码构建同步与真实宿主-真实剪贴板验收.md`、`.scratch/git-workflow-integration/spec.md`、`docs/git-workflow-acceptance.md`；未跟踪 2 项：`.scratch/git-workflow-integration/issues/13-双向关联改为手动触发并优化反查性能.md`、`.scratch/git-workflow-integration/issues/14-收紧未提交视图-git-提示词四按钮工具栏并合入顶部栏布局.md`。其中多数改动不属于本票范围，实施时保留不动。
@@ -260,9 +261,117 @@ Updated: 2026-12-29 13:45:53
   - **取消验收**：四按钮下方常驻显示范围/禁用描述文本、底部逐按钮重复列举禁用原因列表、以及当前项目与观测工作树相同时常驻显示「执行目录」行不再验收。
   - **新增验收**：正常状态下未提交四按钮紧凑合入既有顶部布局，无按钮下常驻描述、无重复禁用列表、无冗余执行目录行；悬停 `title` 与 `aria-description` 完整保留各按钮的范围与禁用原因；仅全局异常/截断或观测目标与当前项目不同时才呈现精简提示/目标行；宽窄栏均自然换行无横向溢出。
 
+### 2026-12-29：Git 提示词复制反馈改为复用浮动提示（本次收口确认）
+
+- **原要求**：Solution「安全与反馈」、用户故事 39、Implementation Decisions 第 7 节及 Testing Decisions 约定，复制成功显示可关闭的结果条并提供「核对全文」逐字查看，失败时可查看原文；Codex 复制失败时可打开原文手动复制。
+- **用户明确决定**：Git 提示词复制成功与失败均复用面板既有浮动提示（`setNotice`）。成功提示写明动作、范围与实际复制通道；失败只显示真实原因，不谎称已复制。不再要求内联结果条、独立「核对全文」按钮或弹窗；复制失败不再要求提供查看原文入口或手动复制对话框，既有 Codex 手动复制回退可保留但不作为本次验收要求。
+- **影响与验收调整**：
+  - **取消验收**：Git 提示词复制后的内联结果条、「核对全文」逐字查看界面；复制失败时查看原文及手动复制对话框。
+  - **新增验收**：成功与失败均通过既有浮动提示反馈；成功提示包含动作、范围与实际复制通道，失败提示包含真实原因且不出现成功文案或成功通道；实际剪贴板内容可通过独立临时文本编辑器与预期提示词全文逐字比较。
+
+### 2026-12-29：收口主体验证范围收窄为默认浏览器（本次收口确认）
+
+- **原要求**：用户故事 40、Testing Decisions 第 3 节及 #12 要求独立浏览器、VS Code Copilot Canvas、Antigravity App、Codex 桌面端四端分别执行真实宿主与真实剪贴板验收。
+- **用户明确决定**：本次收口的主机判定只验默认浏览器（独立 Edge）；VS Code Copilot Canvas、Antigravity App、Codex 桌面端本轮不再作为规格关闭前置条件。保留四端同源、既有构建/同步自动化和原文兼容目标，不把其他三端记为已验收。
+- **影响与验收调整**：本轮关闭证据采用默认浏览器实机结果、既有自动化测试与构建校验；其他三端及清单中的未执行场景如实列为未验证。
+
+### 2026-12-29：未解析引用区块改为可折叠（收口补充确认）
+
+- **原要求与现状**：规格要求对无法解析的引用保留原因与来源上下文；既有实现与验收记录把「未解析引用（N）」作为常驻展开区块展示全部条目。
+- **用户明确决定**：维护者在收口提交确认阶段要求将关联浏览页的「未解析引用」改为可折叠。采用原生 `<details>` / `<summary>`，默认收起，点击标题或键盘操作可展开；保留引用数量、引用原文、原因与来源上下文。
+- **影响与验收调整**：新增验收——存在未解析引用时默认只显示标题与数量，展开后内容完整；无未解析引用时不渲染该区块；未解析引用的发现、分类与完整性规则不变。原「常驻展开显示全部未解析引用」的呈现方式不再验收。
+
 ## 规格当前状态与增量进展
 
-- **首期实施票现状**：原有 8 张实施票（#05–#12）均已标记 `done`（其中 #12 的四端真实宿主与真实剪贴板人工实机验收仍待维护者执行），本次不对已有票 #05–#12 重切或重编号。
-- **本次补充内容（2026-12-29）**：新增两项实施期间需求变更——① 双向关联改为两侧统一手动触发（就地更新启动条）并优化提交/票据反查性能；② 收紧未提交视图四按钮工具栏空间，移除常驻描述与重复禁用列表、相同时隐藏执行目录行，并将四按钮合入既有 Git 顶部布局。
+- **首期实施票现状**：原有 8 张实施票（#05–#12）均已标记 `done`；人工实机与真实剪贴板验收状态见 [验收清单](../../docs/git-workflow-acceptance.md) 与 #12 票面，本次不对已有票 #05–#12 重切或重编号。
+- **本次补充内容（2026-12-29）**：实施期间与收口确认共记录五项需求/验收调整——① 双向关联改为两侧统一手动触发（就地更新启动条）并优化提交/票据反查性能；② 收紧未提交视图四按钮工具栏空间，移除常驻描述与重复禁用列表、相同时隐藏执行目录行，并将四按钮合入既有 Git 顶部布局；③ Git 提示词复制反馈改用浮动提示，失败不要求查看原文；④ 收口主机判定收窄为默认浏览器，其他三端本轮不作为关闭前置条件；⑤ 关联浏览页的「未解析引用」改为默认折叠、可展开的 details 区块。
 - **未改动内容**：原规格 Problem Statement、Solution、User Stories（1–40 原文）、Implementation Decisions、Testing Decisions、Out of Scope、Further Notes、既有拆票记录（#05–#12）均完整保留；仅在「实施期间需求变更」中明确替换与取消的验收口径。
-- **增量实施票与下一步**：已创建 2 张并行可启动的增量实施票 [#13](./issues/13-双向关联改为手动触发并优化反查性能.md)（前置 #06、#07、#08）与 [#14](./issues/14-收紧未提交视图-git-提示词四按钮工具栏并合入顶部栏布局.md)（前置 #10），累计实施票 10 张（8 张 `done`，2 张 `ready-for-agent`）。下一步在规格详情中逐票推进 #13、#14（以及 #12 尚未执行的四端真实宿主与真实剪贴板人工实机验收）；全部实施票关闭后（或需中途终止时）点击「收口」进行规格收口核对。
+- **收口完成（2026-12-29）**：增量实施票 [#13](./issues/13-双向关联改为手动触发并优化反查性能.md) 与 [#14](./issues/14-收紧未提交视图-git-提示词四按钮工具栏并合入顶部栏布局.md) 均已 `done` 并附实施记录；累计实施票 10 张（#05–#14 全部 `done`，#01–#04 决策/原型票 resolved）。默认浏览器端已取得关键实机证据（真实剪贴板、浮动提示成功/失败、手动触发、宽窄布局、文件级与提交级提示词、模板与预览，详见 [验收清单](../../docs/git-workflow-acceptance.md)）；其他三端按本轮决定不要求。收口核对发现的三项实现缺陷已修复：① 历史反查失败、非零退出或 unborn 时保留已找到的命中与扫描信息并标记 `partial`；② 票据→提交关联浏览页展示来源票据名称/路径与观测工作树（项目不同时另示当前项目）；③ 提交→票据与票据→提交两侧去重时把歧义候选来源并入确定目标且保持来源顺序。对应修复、新增测试、ADR 0014 修订（只读接口 5→7）与复验结果见 [验收清单 1.4 节](../../docs/git-workflow-acceptance.md) 和收口评论；另按维护者收口补充要求将「未解析引用」改为默认折叠、可展开的原生 details 区块。追加该用例后全量 `test:panel` 为 929 项：928 通过、0 失败、1 既有 Windows 权限跳过，四个构建与 `verify:codex-plugin` 复跑通过。修复后由两个全新独立上下文完成 Standards/Spec 双轴复审：无硬违规、三项缺陷均关闭、无新的规格缺口。规格正常完成收口。
+
+## 后续建议
+
+### S1 收敛提交↔票据两套平行状态机（待决策）
+
+- 状态：待决策
+- 来源：#13 代码评审建议 S1（原记录于 #13 后续建议）
+- 背景：提交→票据与票据→提交各有一套入口、返回快照和浏览页状态机，结构重复，后续扩展关联能力时容易分叉。
+- 建议：在后续迭代中评估收敛为共享实现，至少共享状态转换与作废规则；本轮验收范围不变。
+- 收益：降低两侧行为漂移与维护成本。
+- 未纳入原因：属范围外架构优化，非本轮缺陷，不影响现有验收。
+- 日期：2026-12-29
+
+### S2 抽取有序来源收集器，消除关联查询两侧重复（待决策）
+
+- 状态：待决策
+- 来源：2026-12-29 收口 Standards 轴复审（judgement call）
+- 背景：`commit-ticket-links.mjs` 中票据侧与提交侧各有一套几乎逐行的来源追加/合并函数（`pushTicketSource`/`mergeTicketSourceEntries` 与 `pushCommitSource`/`mergeCommitSourceEntries`），并以平行数组 `sources`+`sourceOrders` 按下标对齐；`git-link-view-state.mjs` 的 `sameProjectRoot` 与 `git-view-state.mjs` 的 `sameGitFsPath` 重复；视图返回的 `sourceTitle`、`executionDir`、`observedWorktreeRoot` 目前仅有测试消费。
+- 建议：抽共享的有序来源收集器（或成对 `{ source, order }` 元素），复用路径归一化，并清理无生产消费者的视图字段；同时把界面「来源票据：票据 demo#02」的重复前缀文案统一。
+- 收益：去掉重复与平行数组不变式负担，减少死输出字段。
+- 未纳入原因：均属判断项/代码异味，非功能缺陷或强制违规；按“修复后冻结并复审”原则不在收口时再扩大改动。
+- 日期：2026-12-29
+
+## Comments
+
+### agent — 2026-12-29T14:10:27.989Z
+
+## 收口核对记录（2026-12-29）
+
+**收口类型**：正常完成（非中途终止）。10 张实施票 #05–#14 均为 done；决策/原型票 #01–#04 为 resolved。
+
+**核对范围与事实依据**
+- 实施基线 619086fc041e45e68999e68d7ac1478198d5410d 可解析且为 HEAD 祖先；基线..HEAD 共 62 个提交、差异非空。HEAD 7cf4031 仅改 .scratch/project-todo-list/map.md 及其 4 张决策票、GLOSSARY.md（+108 行），与本特性无关，已从审查与提交范围排除。逐张 issue_get 核对 14 张票的正文与评论；#05–#12 的实施提交、#13/#14 的增量记录均已合入 feat/git-workflow-integration。
+- 收口前还发现规格内验收清单链接误写为 ../git-workflow-acceptance.md，已修正为 ../../docs/git-workflow-acceptance.md。
+
+**需求变化与出处**（完整原文见本规格「实施期间需求变更」）
+1. 2026-12-29：双向关联两侧统一改为手动触发、启动条就地更新，并优化提交/票据反查性能（#13）。
+2. 2026-12-29：未提交视图四按钮紧凑合入既有 Git 顶部布局，范围与禁用原因移入 title/aria-description，观测目标与项目相同时隐藏执行目录行（#14）。
+3. 2026-12-29：Git 提示词复制反馈改用既有浮动提示 setNotice，不再要求内联结果条、「核对全文」及失败查看原文入口（收口确认）。
+4. 2026-12-29：收口主体验证范围收窄为默认浏览器（独立 Edge），其他三端不再作为关闭前置条件（收口确认，见 #12 与验收清单）。
+
+**对照初版验收清单的技术核对与修复**
+- 缺陷 1：历史反查失败丢弃已找到命中。commit-ticket-links.mjs 的 scanHistoryForTicket 在 outcome.error、非零退出与 unborn 分支改为保留已收集的 hits/scannedCount/bytesRead；getTicketLinks 仍并入命中并附 history-read-failed，状态为 partial。
+- 缺陷 2：票据→提交浏览页未显示来源票据与观测工作树。git-link-view-state.mjs 的 getGitTicketLinkView 输出 sourceLabel/sourcePath/observedWorktreeLabel/projectRoot/sameTarget 等字段；client.js 在返回条下渲染「来源票据：<label> · <path>」与「观测工作树：…」，项目与观测目标不同时追加「当前项目：…」，宽窄栏条件未变。
+- 缺陷 3（复审新发现）：去重时丢失歧义候选来源。commit-ticket-links.mjs 的 getCommitLinks 与 getTicketLinks 在过滤候选前把候选来源并入同对象/同完整 SHA 的确定目标，按文本直接引用在前、反查所得在后的稳定顺序排列，不改变歧义码与排序键。
+- 文档/标准：ADR 0014 决策 4 的只读接口数由 5 修订为 7，并补 2026-12-29 修订记录；docs/git-workflow-acceptance.md 新增 1.4 节记录修复与复验，并标注 1.3 节实机画面基于修复前源码。
+
+**双轴复审结论**（修复后各由全新独立上下文完成，分轴并列不重排）
+- Standards：无强制违规。ADR 0014 原有硬违规已消除，7 个只读接口与 panel-host/server/mcp-apps 一致。判断项 5 项，最重为来源收集函数与平行数组的重复/原语执念；均非阻塞，已记入 S2。
+- Spec：无缺失、无部分实现、无越界。三项历史缺陷全部修复并通过定向测试；最严重项为已关闭的缺陷 2。仅提示文案「来源票据：票据 demo#02」前缀重复等非阻塞打磨，已记入 S2。
+
+**交付与验证证据**
+- 定向：tests/git-links-endpoint.test.mjs 26/26 通过；tests/git-ticket-link-view-state.test.mjs + tests/git-ticket-link-client.test.mjs 合计 16/16 通过；node --check 对 commit-ticket-links.mjs、git-link-view-state.mjs、client.js 全部通过。
+- 全量：npm run test:panel -- --test-concurrency=1（core.fsmonitor=false、safe.bareRepository=all）928 项：927 通过、0 失败、1 项既有 Windows POSIX 权限跳过。
+- 构建：npm run build:app / build:plugin / build:codex-plugin / verify:codex-plugin 全部通过；两份 app.html 均 932.1 KiB（954446 字节），SHA-256 e6669491779bfd64054f55eb4e30170908cd1f5043af2a780bb84dad8c856238。
+- 默认浏览器实机证据见 docs/git-workflow-acceptance.md 第 1.3 节（真实剪贴板逐字比对、浮动提示成功/失败、手动触发、宽窄布局、文件级与提交级提示词、模板预览）；约束：修复后未重新截取实机画面，修复由自动化与静态测试覆盖。其他三端及清单中未执行的实机场景未验证，按维护者决定不作为本轮关闭前置条件。
+- 清理：已移除 9 个已合入且干净的临时工作树（05–12 与 fix-review），相关分支保留；工作区无临时文件。
+
+**规格与来源地图结果**
+- 规格：本票状态置 closed。累积实施票 10/10 均 done，剩余缺陷均已修复并复审通过。
+- 来源地图 .scratch/git-workflow-integration/map.md：Decisions so far 已收录全部 4 张决策票；Not yet specified 无未决项；#05–#14 均已合入；交棒规格仅本规格一份且已完成。按规则先写本规格并读回确认后，再联动关闭地图（关闭结果见地图票面）。
+
+**后续建议**（详见本规格「后续建议」，均状态待决策，不改变验收范围）
+- S1：收敛提交↔票据两套平行状态机（承接 #13 建议）。
+- S2：抽取有序来源收集器/成对元素、复用路径归一化、清理无生产消费者的视图字段并统一重复前缀文案。
+
+**遗留去向**
+- 无未关闭实施票。其他三端与验收清单中未执行的实机场景未验证，保留为已声明的验证边界；技术债记入 S1/S2；既有 1 项 Windows POSIX 权限跳过为既有平台限制。
+
+**拟提交范围（待用户确认后执行，不推送）**
+- 仓库 E:/ai/MattSkillsPanel，分支 feat/git-workflow-integration；拟一次提交本次相关文件：.github/extensions/matt-local-panel/{client.js,commit-ticket-links.mjs,git-link-view-state.mjs,styles.css}、tests/{git-links-endpoint.test.mjs,git-ticket-link-client.test.mjs,git-ticket-link-view-state.test.mjs}、docs/adr/0014-git-readonly-execution-and-worktree-boundary.md、docs/git-workflow-acceptance.md、.scratch/git-workflow-integration/{spec.md,map.md}，以及本次 MCP 写回的票面文件。排除 7cf4031 等无关改动；不包含忽略目录构建产物。建议提交说明（中文）：收口 Git 工作流集成规格：修复关联缺陷并记录验收。
+
+### agent — 2026-12-29T14:17:41.565Z
+
+## 收口补充记录（2026-12-29）
+
+**补充原因**：维护者在收口提交确认阶段追加要求——关联浏览页的「未解析引用」改为可折叠。规格与地图状态保持 closed，仅补充需求变更、实现与复验证据。
+
+**实现**：client.js 的 buildGitLinkUnresolvedPanel 改为原生 `<details class="link-panel link-unresolved">`，默认不带 open；标题为 `<summary class="link-unresolved-summary">未解析引用（N）</summary>`，条目放入 `.link-unresolved-body`，数量、引用原文、原因与来源上下文保持不变；styles.css 增加 summary 指针与焦点样式、body 间距。提交→票据与票据→提交两处共用该函数，均生效；无未解析引用时仍不渲染。
+
+**测试与验证**：tests/git-link-client.test.mjs 新增用例，断言 details/summary 结构、默认不设置 open、焦点/间距样式；定向测试 tests/git-link-client.test.mjs + tests/git-ticket-link-client.test.mjs + tests/git-ticket-link-view-state.test.mjs 共 20 项全部通过；`node --check client.js` 通过；全量 `npm run test:panel -- --test-concurrency=1` 为 929 项：928 通过、0 失败、1 项既有 Windows POSIX 权限跳过；`build:app`、`build:plugin`、`build:codex-plugin`、`verify:codex-plugin` 全部通过，两份 app.html 均 954690 字节，SHA-256 均为 4cf6383d5efee58b745bbd20f942157c7a582f028e2f2675fd3862e2e3917bf1。首次复跑 3 个构建测试失败是因 node_modules 为空、esbuild 缺失；已用 `npm ci --no-audit --no-fund` 从 package-lock.json 恢复依赖（100 个包）后重跑通过，未改 package 文件。
+
+**需求变化与出处**：见规格「实施期间需求变更」新增「2026-12-29：未解析引用区块改为可折叠（收口补充确认）」；验收清单 1.4 节追加补充记录。本次变化不涉及来源地图目标与四项决策，地图无需改写。
+
+**验证边界**：折叠交互尚未重新截取默认浏览器实机画面，由自动化与静态测试覆盖；其他三端与未执行的实机场景仍按原决定记为未验证。
+
+**拟提交范围**：在上一轮拟提交范围基础上追加本次修改：client.js、styles.css、tests/git-link-client.test.mjs、docs/git-workflow-acceptance.md、spec.md；提交说明仍建议 `收口 Git 工作流集成规格：修复关联缺陷并记录验收`，等待用户确认后一次提交，不推送。
+

@@ -26,6 +26,8 @@ const CONTEXT_MAX_LENGTH = 400;
 const TICKET_PREFIX_CHAR = /[A-Za-z0-9_./-]/;
 const SHA_PATTERN = /(?<![0-9A-Za-z_])[0-9a-fA-F]{7,40}(?![0-9A-Za-z_])/g;
 const REFERENCE_DISAMBIGUATE_BATCH_SIZE = 64;
+// 文本内直接引用的来源排在前，反查所得来源按扫描顺序排在其后。
+const SOURCE_ORDER_AFTER_TEXT = 1_000_000_000;
 
 function assertReadyLinkTarget(target) {
   if (!target.ok) {
@@ -518,15 +520,31 @@ function commitSourceEntry(reference, sourceSide, origin, referenceType) {
   };
 }
 
-function addTicketSource(map, ticket, source, order) {
+function pushTicketSource(entry, source, sourceOrder) {
+  entry.sources.push(source);
+  entry.sourceOrders.push(sourceOrder);
+}
+
+function addTicketSource(map, ticket, source, order, sourceOrder = order) {
   let entry = map.get(ticket.id);
   if (!entry) {
-    entry = { ticket, sources: [], firstOrder: order, ambiguity: null };
+    entry = { ticket, sources: [], sourceOrders: [], firstOrder: order, ambiguity: null };
     map.set(ticket.id, entry);
   }
   if (order < entry.firstOrder) entry.firstOrder = order;
-  entry.sources.push(source);
+  pushTicketSource(entry, source, sourceOrder);
   return entry;
+}
+
+function mergeTicketSourceEntries(target, incoming) {
+  const pairs = [
+    ...target.sources.map((source, index) => [target.sourceOrders[index] ?? SOURCE_ORDER_AFTER_TEXT, source]),
+    ...incoming.sources.map((source, index) => [incoming.sourceOrders[index] ?? SOURCE_ORDER_AFTER_TEXT, source]),
+  ];
+  pairs.sort((left, right) => left[0] - right[0]);
+  target.sources = pairs.map(([, source]) => source);
+  target.sourceOrders = pairs.map(([order]) => order);
+  if (incoming.firstOrder < target.firstOrder) target.firstOrder = incoming.firstOrder;
 }
 
 function ticketTarget(entry, { ambiguous, sortKey }) {
@@ -649,6 +667,7 @@ export async function getCommitLinks(confirmedRoot, {
 
   // 反查当前项目快照中全部票据的缓存正文与评论：找出指向本次提交的 SHA 引用。
   const targetHash = commit.hash.toLowerCase();
+  let reverseSourceOrder = 0;
   for (const ticket of Array.isArray(snapshot.tickets) ? snapshot.tickets : []) {
     const cached = bodies && typeof bodies.get === 'function' ? bodies.get(ticket.id) : null;
     if (!cached || typeof cached.markdown !== 'string') continue;
@@ -667,16 +686,18 @@ export async function getCommitLinks(confirmedRoot, {
       if (resolution.kind === 'commit' && resolution.hash === commit.hash) {
         const forwardEntry = forwardDefinite.get(ticket.id);
         if (forwardEntry) {
-          forwardEntry.sources.push(source);
+          pushTicketSource(forwardEntry, source, SOURCE_ORDER_AFTER_TEXT + reverseSourceOrder);
         } else {
-          addTicketSource(reverseDefinite, ticket, source, 0);
+          addTicketSource(reverseDefinite, ticket, source, 0, SOURCE_ORDER_AFTER_TEXT + reverseSourceOrder);
         }
+        reverseSourceOrder += 1;
       } else if (resolution.kind === 'ambiguous' && resolution.hashes.includes(commit.hash)) {
         let entry = candidates.get(ticket.id);
         if (!entry) {
           entry = {
             ticket,
             sources: [],
+            sourceOrders: [],
             firstOrder: Number.MAX_SAFE_INTEGER,
             reverseOnly: true,
             ambiguity: {
@@ -686,9 +707,16 @@ export async function getCommitLinks(confirmedRoot, {
           };
           candidates.set(ticket.id, entry);
         }
-        entry.sources.push(source);
+        pushTicketSource(entry, source, SOURCE_ORDER_AFTER_TEXT + reverseSourceOrder);
+        reverseSourceOrder += 1;
       }
     }
+  }
+
+  // 同一票据既被明确命中又出现在歧义引用中时，保留歧义引用的来源并合并到确定目标。
+  for (const [ticketId, candidateEntry] of candidates) {
+    const definiteEntry = forwardDefinite.get(ticketId) || reverseDefinite.get(ticketId);
+    if (definiteEntry) mergeTicketSourceEntries(definiteEntry, candidateEntry);
   }
 
   const isDefinite = (ticketId) => forwardDefinite.has(ticketId) || reverseDefinite.has(ticketId);
@@ -859,10 +887,7 @@ async function scanHistoryForTicket(target, { ticket, snapshot, gitOptions }) {
   }
   if (outcome.error) {
     return {
-      hits: [],
-      scannedCount: 0,
-      bytesRead: 0,
-      ...limits,
+      ...base,
       timeout: false,
       byteLimit: false,
       commitLimit: false,
@@ -875,14 +900,11 @@ async function scanHistoryForTicket(target, { ticket, snapshot, gitOptions }) {
   if (outcome.exitCode !== 0 && !hitCommitLimit && !outcome.stopped) {
     if (isUnbornHistoryStderr(outcome.stderr)) {
       return {
-        hits: [], scannedCount: 0, bytesRead: 0, ...limits, timeout: false, byteLimit: false, commitLimit: false, error: null,
+        ...base, timeout: false, byteLimit: false, commitLimit: false, error: null,
       };
     }
     return {
-      hits: [],
-      scannedCount: 0,
-      bytesRead: 0,
-      ...limits,
+      ...base,
       timeout: false,
       byteLimit: false,
       commitLimit: false,
@@ -892,15 +914,30 @@ async function scanHistoryForTicket(target, { ticket, snapshot, gitOptions }) {
   return { ...base, timeout: false, byteLimit: false, commitLimit: hitCommitLimit, error: null };
 }
 
-function addCommitSource(map, hash, metadata, source) {
+function pushCommitSource(entry, source, sourceOrder) {
+  entry.sources.push(source);
+  entry.sourceOrders.push(sourceOrder);
+}
+
+function addCommitSource(map, hash, metadata, source, sourceOrder = 0) {
   let entry = map.get(hash);
   if (!entry) {
-    entry = { hash, metadata: metadata || null, sources: [], historyIndex: null, ambiguity: null };
+    entry = { hash, metadata: metadata || null, sources: [], sourceOrders: [], historyIndex: null, ambiguity: null };
     map.set(hash, entry);
   }
   if (metadata && !entry.metadata) entry.metadata = metadata;
-  entry.sources.push(source);
+  pushCommitSource(entry, source, sourceOrder);
   return entry;
+}
+
+function mergeCommitSourceEntries(target, incoming) {
+  const pairs = [
+    ...target.sources.map((source, index) => [target.sourceOrders[index] ?? SOURCE_ORDER_AFTER_TEXT, source]),
+    ...incoming.sources.map((source, index) => [incoming.sourceOrders[index] ?? SOURCE_ORDER_AFTER_TEXT, source]),
+  ];
+  pairs.sort((left, right) => left[0] - right[0]);
+  target.sources = pairs.map(([, source]) => source);
+  target.sourceOrders = pairs.map(([order]) => order);
 }
 
 function compareCommitEntries(left, right) {
@@ -984,7 +1021,10 @@ export async function getTicketLinks(confirmedRoot, {
   if (cached && typeof cached.markdown === 'string') {
     const occurrences = scanTicketShaReferences(cached.markdown);
     await resolver.resolveMany(occurrences.filter((occurrence) => !occurrence.crossRepo).map((occurrence) => occurrence.raw));
+    let sourceOrder = 0;
     for (const occurrence of occurrences) {
+      const directSourceOrder = sourceOrder;
+      sourceOrder += 1;
       ticketShaReferences += 1;
       const source = {
         sourceSide: 'ticket',
@@ -1006,10 +1046,10 @@ export async function getTicketLinks(confirmedRoot, {
       }
       const resolution = await resolver.resolve(occurrence.raw);
       if (resolution.kind === 'commit') {
-        addCommitSource(definite, resolution.hash, null, source);
+        addCommitSource(definite, resolution.hash, null, source, directSourceOrder);
       } else if (resolution.kind === 'ambiguous') {
         for (const hash of resolution.hashes) {
-          const entry = addCommitSource(candidates, hash, null, source);
+          const entry = addCommitSource(candidates, hash, null, source, directSourceOrder);
           if (!entry.ambiguity) {
             entry.ambiguity = {
               code: 'ambiguous-short-sha',
@@ -1052,18 +1092,45 @@ export async function getTicketLinks(confirmedRoot, {
       message: `历史反查读取失败：${history.error.message}`,
     });
   }
+  let historySourceOrder = 0;
   for (const hit of history.hits) {
     const hash = hit.metadata.hash;
     if (hit.definite) {
-      const entry = addCommitSource(definite, hash, hit.metadata, hit.sources[0]);
+      const entry = addCommitSource(
+        definite,
+        hash,
+        hit.metadata,
+        hit.sources[0],
+        SOURCE_ORDER_AFTER_TEXT + historySourceOrder,
+      );
       if (entry.historyIndex === null) entry.historyIndex = hit.historyIndex;
-      entry.sources.push(...hit.sources.slice(1));
+      historySourceOrder += 1;
+      for (const source of hit.sources.slice(1)) {
+        pushCommitSource(entry, source, SOURCE_ORDER_AFTER_TEXT + historySourceOrder);
+        historySourceOrder += 1;
+      }
     } else {
-      const entry = addCommitSource(candidates, hash, hit.metadata, hit.sources[0]);
+      const entry = addCommitSource(
+        candidates,
+        hash,
+        hit.metadata,
+        hit.sources[0],
+        SOURCE_ORDER_AFTER_TEXT + historySourceOrder,
+      );
       if (entry.historyIndex === null) entry.historyIndex = hit.historyIndex;
-      entry.sources.push(...hit.sources.slice(1));
+      historySourceOrder += 1;
+      for (const source of hit.sources.slice(1)) {
+        pushCommitSource(entry, source, SOURCE_ORDER_AFTER_TEXT + historySourceOrder);
+        historySourceOrder += 1;
+      }
       if (!entry.ambiguity) entry.ambiguity = hit.ambiguity;
     }
+  }
+
+  // 同一提交既被直接 SHA 确定又被歧义短 SHA 命中时，保留歧义来源并合并到确定目标。
+  for (const [hash, candidateEntry] of candidates) {
+    const definiteEntry = definite.get(hash);
+    if (definiteEntry) mergeCommitSourceEntries(definiteEntry, candidateEntry);
   }
 
   const definiteEntries = [...definite.values()];

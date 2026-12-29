@@ -3778,6 +3778,9 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 .link-hidden-note { color: var(--warning) !important; }
 .link-hidden-note[role="note"] { display: block; }
 
+.link-unresolved-summary { cursor: pointer; }
+.link-unresolved-summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.link-unresolved-body { margin-top: 6px; }
 .link-unresolved-item { padding: 4px 0; border-top: 1px dashed var(--line); }
 .link-unresolved-item:first-of-type { border-top: 0; }
 .link-ref-code { font-family: var(--gx-mono, ui-monospace, Consolas, monospace); }
@@ -3807,6 +3810,15 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 /* 票据 → 关联提交：票据预览启动条与独立关联提交浏览页（仅宽栏；窄栏不建槽位、不留占位） */
 .ticket-link-slot { margin: 0 0 8px; }
 .ticket-link-launch { margin: 0; }
+.ticket-link-source-meta {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: .78rem;
+}
 .ticket-link-reason-list { margin: 0; max-height: 96px; overflow: auto; }
 .ticket-link-view .link-unresolved { flex: none; max-height: 20vh; overflow: auto; }
 .ticket-link-gx { min-height: 0; }

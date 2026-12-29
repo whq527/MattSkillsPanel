@@ -125,13 +125,17 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(openLauncher, /ticketLinkView\.querySelector\('\[data-git-ticket-link-action="leave"\]'\)\?\.focus\(\{ preventScroll: true \}\);/);
   assert.match(openLauncher, /if \(result\.activeCommitHash && result\.detailGeneration\) void runGitTicketLinkCommitDetail\(result\.activeCommitHash, result\.detailGeneration\);/);
 
-  // 关联浏览页沿用真实 Git 历史页结构：顶部返回条右侧紧邻手动重查，不渲染大块来源摘要面板。
+  // 关联浏览页沿用真实 Git 历史页结构：顶部返回条右侧紧邻手动重查，并写明来源票据与观测工作树；不渲染大块来源摘要面板。
   const renderPage = functionBlock(clientSource, 'function renderGitTicketLinkPage(', 'function updateGitTicketLinkSelectionDom(');
   assert.match(renderPage, /const view = getGitTicketLinkView\(gitTicketLinkState\);/);
   assert.match(renderPage, /view\.returnBar\.label/);
   assert.match(renderPage, /back\.dataset\.gitTicketLinkAction = 'leave';/);
   assert.match(renderPage, /bar\.appendChild\(back\);\s*if \(lookupButton\) bar\.appendChild\(lookupButton\);/);
-  assert.doesNotMatch(renderPage, /ticket-link-source/);
+  assert.match(renderPage, /makeElement\('div', 'link-source-meta ticket-link-source-meta'\)/);
+  assert.match(renderPage, /view\.sourceLabel/);
+  assert.match(renderPage, /view\.sourcePath/);
+  assert.match(renderPage, /view\.observedWorktreeLabel/);
+  assert.match(renderPage, /if \(!view\.sameTarget && view\.projectRoot\)/);
   assert.match(renderPage, /view\.lookup\.reasonDetails/);
   assert.match(renderPage, /buildGitLinkUnresolvedPanel\(view\.lookup\)/);
   assert.match(renderPage, /makeElement\('div', 'gx gx-v-D ticket-link-gx'\)/);
@@ -302,7 +306,7 @@ test('ticket 08 CSS: launcher slot and browse layout only added after wide media
   const sectionCss = css.slice(sectionStart);
   assert.match(sectionCss, /\.ticket-link-slot\s*\{/);
   assert.match(sectionCss, /\.ticket-link-gx\s*\{/);
-  assert.doesNotMatch(sectionCss, /\.ticket-link-source\b/);
+  assert.match(sectionCss, /\.ticket-link-source-meta\s*\{/);
   assert.match(sectionCss, /\.ticket-link-reason-list\s*\{[^}]*max-height:/);
   assert.match(sectionCss, /\.ticket-link-view \.link-unresolved\s*\{[^}]*max-height:/);
   assert.match(sectionCss, /\.ticket-link-row-note\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);

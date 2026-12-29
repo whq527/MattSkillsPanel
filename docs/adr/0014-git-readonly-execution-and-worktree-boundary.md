@@ -26,7 +26,7 @@
    - 当顶栏当前项目 `root` 位于仓库子目录（`scopePrefix` 非空）时，所有 `git` 命令均强制附带 `-- <scopePrefix>`，切至关联工作树继续沿用同相对子目录（缺失则返 `repoState: 'subdir-missing'` 不放宽）；服务端出口统一剥离 `scopePrefix`，跨子目录重命名丢弃越界 `oldPath` 归一为 `A`/`D`，杜绝兄弟目录路径或内容泄露。
 
 4. **双端最小只读契约、流式 OR 过滤与打开原文件宿主能力**
-   - `panel-host.mjs` / `POST /api/git/*` / `panel_git_*`（`visibility: ["app"]`）对称拆分 5 个轻量只读接口（`getGitStatus`、`getGitDiff`、`listGitCommits`、`getGitCommitDetail`、`getGitCommitFileDiff`），列表与单文件 diff 彻底分离；单文件预览受 `256 KiB` / `2000` 行截断保护，未提交清单上限 `2000` 条（优先保留冲突/已暂存/未暂存），单次提交变更文件上限 `500` 条；未跟踪与冲突文本采用逐段 `lstat` 禁符号链接 + `realpath` 校验 + `fs.open`/`handle.read` 分块流式读取（首批 `8 KiB` 含 NUL 字节判二进制）。
+   - `panel-host.mjs` / `POST /api/git/*` / `panel_git_*`（`visibility: ["app"]`）对称拆分 7 个轻量只读接口（`getGitStatus`、`getGitDiff`、`listGitCommits`、`getGitCommitDetail`、`getGitCommitFileDiff`，以及提交与票据双向关联查询 `getGitCommitLinks` / `getGitTicketLinks`，对应 `POST /api/git/commit-links` / `POST /api/git/ticket-links` 与仅应用内部可见的 `panel_git_commit_links` / `panel_git_ticket_links`），列表与单文件 diff 彻底分离；关联查询只读取已加载票据快照与观测工作树 `HEAD` 可达的项目目录历史，沿用统一只读执行器、工作树白名单与 `scopePrefix` 出口边界，不扩展 Git 写权限、不访问远程、不跨仓搜索；单文件预览受 `256 KiB` / `2000` 行截断保护，未提交清单上限 `2000` 条（优先保留冲突/已暂存/未暂存），单次提交变更文件上限 `500` 条；未跟踪与冲突文本采用逐段 `lstat` 禁符号链接 + `realpath` 校验 + `fs.open`/`handle.read` 分块流式读取（首批 `8 KiB` 含 NUL 字节判二进制）。
    - `listGitCommits` 过滤采用单次流式 `git log` + Node 侧纯子串 OR 匹配（提交说明 / 作者 / hash 前缀），凑满 `skip + limit + 1` 早停、上限扫描 `5000` 条并显式标 `searchTruncated: true`。
    - 未提交非删除真实常规文件的「打开原文件」抽象为独立能力 `canOpenGitFile` + `openGitFile({ worktreeId?, path })`，在四端宿主全部启用：HTTP / VS Code 经 `POST /api/git/open-file`；MCP Apps（Antigravity / Codex）新增仅应用内部可见的 `panel_resolve_git_file`（`visibility: ["app"]`，必传 `instanceId`、可选 `worktreeId`），复用同一白名单工作树 + 子目录 + 逐段 `lstat` 禁符号链接 + `realpath` 校验且仅限未提交非删除真实常规文件，返回 `file://` URI 后沿用宿主既有文件打开协议（Antigravity `toggle-aux-pane` 的 `fileView` / Codex `openai/files/open`）。不新增可解析任意源码路径的 MCP 工具，也不复用仅限项目文档白名单的 `openDocFile`。
 
@@ -47,3 +47,4 @@
 ## 修订记录
 
 - 2026-12-26：维护者确认 Antigravity / Codex 既有票面与文档文件打开正常，调整决策 4 与影响：两端同样启用 Git「打开原文件」，经 app-only `panel_resolve_git_file` 复用白名单校验并沿用宿主既有文件打开协议；仍不开放任意源码路径解析工具，也不复用 `openDocFile`。
+- 2026-12-29：「Git 视图与任务工作流联动」规格收口核对时补充记录：决策 4 的只读契约新增双向关联只读查询 `getGitCommitLinks` / `getGitTicketLinks`（HTTP `POST /api/git/commit-links`、`POST /api/git/ticket-links`，MCP Apps `panel_git_commit_links`、`panel_git_ticket_links` 仍为仅应用内部可见），接口总数由 5 增至 7；两者继续走统一只读执行器、工作树白名单与 `scopePrefix` 边界，不新增 Git 写能力或远程访问。

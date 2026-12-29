@@ -1,11 +1,11 @@
 # Git 关联浏览与提示词：四端构建同步与真实宿主验收清单
 
 - 依据：[Git 视图与任务工作流联动规格](../.scratch/git-workflow-integration/spec.md)、[实施票 #12](../.scratch/git-workflow-integration/issues/12-四端单源码构建同步与真实宿主-真实剪贴板验收.md)、已交付的 #07、#08、#10、#11 实施记录。
-- 更新日期：2026-12-28（Asia/Shanghai）。
-- 自动化所基于的代码提交：`9972f0353fd9fe10c850e1654af05ee41c2278a4`，分支 `feat/git-workflow-integration`（已含代码评审修复）。
+- 更新日期：2026-12-29（Asia/Shanghai）；第 1.2 节自动化基线为 2026-12-28，第 1.3 节为 2026-12-29 默认浏览器实机记录，第 1.4 节为 2026-12-29 收口修复验证（工作区，待统一提交）。
+- 自动化所基于的代码提交：分部记录以第 1.2 节（`9972f0353fd9fe10c850e1654af05ee41c2278a4`）与第 1.4 节为准，分支 `feat/git-workflow-integration`。
 - 范围：独立浏览器、VS Code Copilot Canvas、Antigravity App、Codex 桌面端四端同一套源码的构建、同步与真实宿主、真实剪贴板人工验收。
 
-> **自动化结果不能替代人工实机结果。** 本文件顶部“自动化结果”记录的是上一轮已执行的构建、构建完整性、全量测试与临时目录同步验证（本轮按代码评审与交互调整改动的源码需维护者重跑验证）；第 3–6 节全部是待维护者执行的实机清单，当前一律保持未勾选、未验证。不得把构建成功、单元测试成功、应用内模拟通道、仅显示提示文案或写入错误通道当作真实宿主复制成功。
+> **自动化结果不能替代人工实机结果。** 2026-12-29 维护者将本次收口的主机判定范围收窄为默认浏览器（独立 Edge），并完成第 1.3 节所列关键实机检查；其余场景与其他三端仍未验证，不因主机收窄而记作已通过。不得把构建成功、单元测试成功、应用内模拟通道、仅显示提示文案或写入错误通道当作真实宿主复制成功。
 
 ## 1. 自动化结果（本次实际执行）
 
@@ -54,14 +54,47 @@ $env:GIT_CONFIG_KEY_1='safe.bareRepository'; $env:GIT_CONFIG_VALUE_1='all'
 - 评审修复后定向回归 **197 项全部通过**（含新增 `git-readonly.test.mjs` 7 项与 `git-shared-target-lifecycle.test.mjs` 8 项）；上述全量 914 项与 scripts 8 项为最终集成树结果。
 - 重复渲染/状态机与 `GitLink*` 命名重复属于不影响本规格正确性的后续整理项；`git-prompt-model.mjs` 的未知通道回退没有复用 `panel-host.mjs`，因为后者会被 Antigravity 插件构建的禁止文件清单拦截。
 
+### 1.3 默认浏览器实机验收（2026-12-29）
+
+- **环境**：Windows；Microsoft Edge `159.0.4402.78`；Node.js `v22.23.4`；分支 `feat/git-workflow-integration`，HEAD `7cf403109040ebfd15d5d7f4f8d504fa4e436bf5`；默认浏览器直接运行当前工作区源码 `.github/extensions/matt-local-panel/launch-server.mjs`，不是安装后的旧插件。
+- **夹具**：独立临时工作区 `E:/ai/MattSkillsPanel/.tmp-acceptance/workspace`，专用数据目录 `E:/ai/MattSkillsPanel/.tmp-acceptance/data`。启动命令：`node .github/extensions/matt-local-panel/launch-server.mjs E:\ai\MattSkillsPanel\.tmp-acceptance\workspace --port 4199 --data-dir E:\ai\MattSkillsPanel\.tmp-acceptance\data --no-open`。夹具含真实提交 `c711042`（初始）、`bb6aa7a`（`feature#01` 引用，指向不存在的特性目录）、`0265601`（直接 SHA 记录在票据实施记录）、`59a7ce1`（`demo#01 demo#02` 多票引用）、`2b462ec`（纯票号 `#01`）；工作区含 `mixed.txt` 的已暂存+未暂存双状态、`staged-only.txt` 已暂存、`unstaged-only.txt` 未暂存、未跟踪 `untracked.txt`。
+- **真实复制成功（默认浏览器通道）**：
+  - 点击「审查全部」：系统剪贴板实际读到 196 字符，开头为默认审查任务正文，随后为 `执行目录：E:/ai/MattSkillsPanel/.tmp-acceptance/workspace`、`范围：全部未提交改动（含已暂存、未暂存、未跟踪和合并冲突）` 与只读固定边界。
+  - 点击「总结全部」：系统剪贴板实际读到 185 字符，为默认总结正文 + 同一绝对执行目录与全部未提交范围 + 只读边界。
+  - 点击「提交」：系统剪贴板实际读到 181 字符，为默认提交正文 + `范围：全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）` + 提交固定边界（不推送、不改范围外、不建票，允许执行方提交）。
+  - 在已暂存 `mixed.txt` 行点击纯图标「审查此文件」：系统剪贴板实际读到 215 字符，包含 `范围：仅限文件 src/mixed.txt 的已暂存部分`、`相对路径：src/mixed.txt` 与只读边界；点击后该行仍保持 selected=true，未改选文件。
+  - 宽栏历史选中 `59a7ce1` 后在提交摘要点击「复制审查提示词」：系统剪贴板实际读到 251 字符，含完整 SHA `59a7ce1ea83e4066e752354f8ef01d8e3445bf6f`、`范围：仅限指定提交在本目录内的全部变更（排除工作区改动和其他提交）` 与只读边界，没有混入工作区改动。
+  - 上述内容由独立进程 `Get-Clipboard -Raw` 从系统剪贴板读取核对；复制通道为 `浏览器剪贴板（navigator.clipboard.writeText）`。成功反馈通过无障碍树捕获为浮动提示，例如「提交」的提示原文：`已复制「提交」提示词。范围：全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）。复制通道：浏览器剪贴板（navigator.clipboard.writeText）。仅复制，不会发送、填入会话或触发执行。`；界面无常驻内联结果条或「核对全文」按钮。
+- **真实可控失败**：在 Edge DevTools 控制台临时执行 `Object.defineProperty(navigator.clipboard,'writeText',{value:()=>Promise.reject(new Error('验收注入：浏览器剪贴板拒绝写入')),configurable:true})`，点击「审查全部」后，浮动错误提示原文为 `复制「审查全部」失败：验收注入：浏览器剪贴板拒绝写入。未写入剪贴板。`；系统剪贴板仍为预先设置的 25 字符哨兵值，未被改写，提示中没有成功文案或成功通道。随后刷新页面恢复默认剪贴板能力并确认文件级复制重新成功。
+- **手动触发关联（#13）**：打开提交 `bb6aa7a` 只显示「尚未查找关联票据」与「查找关联票据」，未自动进入结果态；点击后显示「已查完 · 引用不可用」，原因为当前项目没有特性目录 `feature`。刷新面板后回到「尚未查找关联票据」。选择包含 `demo#01 demo#02` 的 `59a7ce1` 点击查找后显示「已查完 · 找到 2 张关联票据」，操作按钮为「浏览关联票据」「重新查找」。票据 `demo#02` 预览默认显示「尚未查找关联提交」，点击「查找关联提交」后显示「已查完 · 找到 2 个关联提交」（历史引用 `59a7ce1` 与票据内直接记录 `0265601a984e7f0247c9dd840af711b57d7b541f`）。
+- **关联浏览布局**：1603px 宽屏下，提交→票据浏览页显示来源提交摘要、关联票据列表、被任务状态筛选隐藏的票据独立展示说明、右侧 Markdown 预览和可调分栏；票据→提交浏览页显示关联提交列表、下半部提交摘要、文件清单、Diff 与两条可调分栏。票据→提交页顶部实际只显示通用说明「关联提交 · 来源票据保留在原处」与「← 返回 票据 demo#02」；未显示单独的来源票据名称/路径与观测工作树字段，与规格「顶部写明来源票据与观测工作树」不符（**收口修复**：2026-12-29 已在浏览页返回条下补紧凑元信息行，写明来源票据名称/路径与观测工作树，见第 1.4 节；该元信息行尚未重新截取默认浏览器实机画面）。
+- **提示词布局与模板**：1603px 宽屏下四个 Git 工具栏按钮紧凑并排于顶部状态栏，无按钮下常驻描述，无执行目录行；选中行只出现「审查此文件」「总结此文件」两枚图标按钮。将 Edge DevTools 停靠到右侧、页面内容区约 667px（≤800px）时，四按钮换行仍可用，选中行两枚图标保留，「复制路径」「打开」等文字动作隐藏，底部出现窄栏 Diff/历史提示，无横向溢出。模板编辑器实际选中「审查当前改动」，编辑区显示默认审查正文；点击「预览」后示例输出包含执行目录、合并冲突文件范围、相对路径、原路径、冲突提醒与只读边界。
+- **本轮未实机验证**：精确 1100px/801px/800px/360px 窗口宽度、1100↔801↔800↔360 动态切换、拖拽/双击/方向键调整分栏的实际操作、Esc 返回与焦点/滚动恢复、主题切换/forced-colors/reduced-motion、工作树切换与失效回退、干净/无暂存/冲突/首次提交前/子目录缺失/截断/外部取消暂存/刷新后选择消失等其余清单场景、`提交` 模板在编辑器中的可见标签与保存持久化、以及文件级「总结此文件」「提交已暂存」等未逐项复制的动作。VS Code Copilot Canvas、Antigravity App、Codex 桌面端按 2026-12-29 维护者决定不再作为本轮关闭前置条件，均未执行真实验收，记为未验证。
+
+### 1.4 收口缺陷修复与复验（2026-12-29）
+
+- **修复 1（历史反查失败保留已找到的命中）**：`commit-ticket-links.mjs` 的 `scanHistoryForTicket` 在 `outcome.error`、非零退出与 unborn 分支改为保留已流式收集的 `hits`、`scannedCount` 与 `bytesRead`；`getTicketLinks` 继续把保留命中并入结果并附 `history-read-failed` 原因，结果标为 `partial`。
+- **修复 2（票据→提交浏览页顶部信息）**：`git-link-view-state.mjs` 的共享目标归一化保留 `observedWorktreeRoot` 与 `sameTarget`，`getGitTicketLinkView` 输出 `sourceLabel`/`sourcePath`/`sourceTitle`/`observedWorktreeLabel`/`projectRoot`/`executionDir`；`client.js` 在返回条下渲染紧凑元信息行「来源票据：… · 路径」「观测工作树：…」，项目与观测目标不同时再显示「当前项目：…」；`styles.css` 增加 `.ticket-link-source-meta`（可换行、不新增窄栏布局）。
+- **修复 3（去重时合并来源）**：`commit-ticket-links.mjs` 在提交→票据与票据→提交两侧，把歧义候选条目的 `sources` 合并进同对象/同完整 SHA 的确定目标，按“文本直接引用在前、反查所得在后”的稳定顺序排列，不再在过滤候选时静默丢弃来源。
+- **ADR 更新**：`docs/adr/0014-git-readonly-execution-and-worktree-boundary.md` 决策 4 将双边只读接口由 5 个更新为 7 个，补充 `getGitCommitLinks` / `getGitTicketLinks`（HTTP `POST /api/git/commit-links`、`POST /api/git/ticket-links`，MCP Apps 仅应用内部可见的 `panel_git_commit_links`、`panel_git_ticket_links`），仍沿用统一只读执行器、工作树白名单与 `scopePrefix` 边界。
+- **新增/更新测试**：`tests/git-links-endpoint.test.mjs` 新增“提交信息中歧义引用并入确定目标”用例与“历史流式输出后读取失败仍保留已找到命中”用例，并更新短 SHA 歧义/完整 SHA 去重用例断言合并后的来源；`tests/git-ticket-link-view-state.test.mjs` 新增顶部来源票据/观测工作树字段用例；`tests/git-ticket-link-client.test.mjs` 更新顶部元信息行与样式静态断言。
+- **验证命令与结果（2026-12-29，工作区）**：
+  - `node --check commit-ticket-links.mjs`、`node --check git-link-view-state.mjs`、`node --check client.js`：全部通过。
+  - 定向 `node --test --test-concurrency=1 tests/git-links-endpoint.test.mjs`：**26 项全部通过，0 失败**；`tests/git-ticket-link-view-state.test.mjs` + `tests/git-ticket-link-client.test.mjs`：**16 项全部通过，0 失败**。
+  - 全量 `npm run test:panel -- --test-concurrency=1`（进程内设 `core.fsmonitor=false`、`safe.bareRepository=all`）：**928 项：927 通过、0 失败、1 项既有 Windows POSIX 权限跳过**；耗时约 61 秒。
+  - `npm run build:app`、`npm run build:plugin`、`npm run build:codex-plugin`、`npm run verify:codex-plugin`：全部通过；两份 `app.html` 均 932.1 KiB（954446 字节），SHA-256 同为 `e6669491779bfd64054f55eb4e30170908cd1f5043af2a780bb84dad8c856238`。
+- **验证边界**：本轮未重新启动默认浏览器做画面/剪贴板实机复核；第 1.3 节的实机记录仍基于修复前的源码状态，修复后的顶部元信息行与合并来源由上述自动化与静态测试覆盖。其他三端按维护者决定不作为本轮关闭前置条件，仍未验证。
+- **收口补充（2026-12-29，维护者追加）**：关联浏览页的「未解析引用（N）」由常驻展开区块改为原生 `<details>` 折叠区，默认收起；点击标题或键盘操作可展开，保留引用数量、原文与原因，并增加焦点样式。`tests/git-link-client.test.mjs` 新增静态用例约束默认折叠与 summary/焦点样式；定向 `node --test --test-concurrency=1 tests/git-link-client.test.mjs tests/git-ticket-link-client.test.mjs tests/git-ticket-link-view-state.test.mjs` 为 **20 项全部通过、0 失败**；全量 `npm run test:panel -- --test-concurrency=1` 复跑为 **929 项：928 通过、0 失败、1 项既有 Windows POSIX 权限跳过**；`npm run build:app`、`build:plugin`、`build:codex-plugin`、`verify:codex-plugin` 重新运行全部通过；两份 `app.html` 均 954690 字节（932.3 KiB），SHA-256 同为 `4cf6383d5efee58b745bbd20f942157c7a582f028e2f2675fd3862e2e3917bf1`。该折叠交互同样尚未重新截取默认浏览器实机画面，由自动化与静态测试覆盖。
+- **环境补充**：复跑前 `node_modules` 为空导致 3 个插件构建测试报 `Cannot find package 'esbuild'`；执行 `npm ci --no-audit --no-fund` 从 `package-lock.json` 恢复依赖（100 个包）后重跑构建与全量测试均通过。未修改 `package.json` 或 `package-lock.json`。
+
 ## 2. 实机验收环境与前置
 
 | 宿主 | 维护者启动/加载方式（自动化未执行部署） | 本次版本 | 状态 |
 | --- | --- | --- | --- |
-| 独立浏览器 | 运行 `.github/extensions/matt-local-panel/launch-server.cmd <测试工作区> --data-dir <专用测试数据目录>`，打开终端打印的地址 | 待填写 | 未验证 |
-| VS Code Copilot Canvas | 从 Copilot Canvas 的 Matt Local Markdown 入口打开面板（直接使用 `.github/extensions/matt-local-panel` 源） | 待填写 | 未验证 |
-| Antigravity App | 维护者先 `npm run build:plugin`，再按需运行 `npm run sync:plugin` 或 `sync-antigravity-plugin.bat` 安装到插件目录，重开/刷新 Antigravity 后打开 Matt Panel | 待填写 | 未验证 |
-| Codex 桌面端 | 维护者运行 `sync-codex-plugin.bat` 或 `npm run sync:codex-plugin` 安装，完全退出并重开 Codex，再从 Matt Panel 入口打开 | 待填写 | 未验证 |
+| 独立浏览器 | 运行 `.github/extensions/matt-local-panel/launch-server.cmd <测试工作区> --data-dir <专用测试数据目录>`，打开终端打印的地址 | Edge 159.0.4402.78；源码 HEAD 7cf4031 | 部分通过（见 1.3；未列场景未验证） |
+| VS Code Copilot Canvas | 从 Copilot Canvas 的 Matt Local Markdown 入口打开面板（直接使用 `.github/extensions/matt-local-panel` 源） | 待填写 | 未验证（本轮不要求） |
+| Antigravity App | 维护者先 `npm run build:plugin`，再按需运行 `npm run sync:plugin` 或 `sync-antigravity-plugin.bat` 安装到插件目录，重开/刷新 Antigravity 后打开 Matt Panel | 待填写 | 未验证（本轮不要求） |
+| Codex 桌面端 | 维护者运行 `sync-codex-plugin.bat` 或 `npm run sync:codex-plugin` 安装，完全退出并重开 Codex，再从 Matt Panel 入口打开 | 待填写 | 未验证（本轮不要求） |
 
 **宿主就绪预检（2026-12-28，只读检查，未执行部署）**：
 
@@ -75,7 +108,7 @@ $env:GIT_CONFIG_KEY_1='safe.bareRepository'; $env:GIT_CONFIG_VALUE_1='all'
 - 四端尽量使用同一份测试工作区与同一 Git 仓库夹具，便于对照行为；记录实际宿主版本、操作系统、窗口宽度、主题与夹具路径。
 - 宽栏在 1100px 与 801px 各验一次；窄栏在 800px 与 360px 各验一次；再测一次宽栏↔窄栏动态切换。
 - “实际剪贴板内容”指把系统剪贴板粘贴到独立临时文本编辑器后，与本次动作预期生成的提示词全文（任务正文 + 执行目录/范围/相对路径或完整 SHA/固定边界，可对照模板编辑器示例预览）逐字比较（包括中文、标点、空格、换行与末尾换行）；不能只看浮动提示文案。
-- 失败场景必须确认浮动提示未声称已复制、未显示成功通道，并保留真实失败原因；Codex 桌面端失败时自动打开手动复制对话框并选中原文。
+- 失败场景必须确认浮动提示未声称已复制、未显示成功通道，并保留真实失败原因；不再要求提供查看原文入口或手动复制对话框。Codex 桌面端若仍保留既有手动复制回退，只作为额外观察，不作为本轮验收要求。
 
 ### 2.1 建议夹具
 
@@ -203,7 +236,7 @@ $env:GIT_CONFIG_KEY_1='safe.bareRepository'; $env:GIT_CONFIG_VALUE_1='all'
 | 改选依赖目标 | 生成/复制进行中改选另一个文件/提交 | 依赖旧目标的在途复制作废；无关全局动作不受影响；已成功写入剪贴板的文本不失效 | 待执行/未验证 |
 | 项目切换 | 切换顶栏项目 | Git 提示词选择与在途生成/复制全部作废 | 待执行/未验证 |
 | 弹出提示·成功 | 复制任一可用 Git 提示词 | 复用面板既有浮动提示（`setNotice`），写明动作、范围（文件级范围必须包含实际选中的相对路径，如 `仅限文件 src/a.js 的已暂存部分`；提交级写明完整 SHA 与项目内范围）、实际复制通道标签（见第 5 节）并说明仅复制、不会发送/填入/执行；不渲染内联结果条或「核对全文」按钮 | 待执行/未验证 |
-| 弹出提示·失败 | 令宿主剪贴板写入失败 | 浮动错误提示显示真实失败原因，不出现成功文案/成功通道；不把失败、回退或模拟当直接复制成功；Codex 桌面端失败自动弹出「手动复制」对话框并选中全文 | 待执行/未验证 |
+| 弹出提示·失败 | 令宿主剪贴板写入失败 | 浮动错误提示显示真实失败原因，不出现成功文案/成功通道；不把失败、回退或模拟当直接复制成功；不要求查看原文或手动复制对话框 | 待执行/未验证 |
 
 ## 5. 四端真实复制成功与可控失败（人工实机，当前未验证）
 
@@ -214,12 +247,12 @@ $env:GIT_CONFIG_KEY_1='safe.bareRepository'; $env:GIT_CONFIG_VALUE_1='all'
 | 独立浏览器 | 从 `launch-server.cmd` 打开面板，点击可用 Git 提示词复制；浮动提示应显示通道 `浏览器剪贴板（navigator.clipboard.writeText）`；把系统剪贴板粘贴到独立临时文本编辑器，核对动作任务正文、执行目录、范围与固定边界（中文、标点、空格、换行、末尾换行）。 | 在浏览器站点权限中阻止剪贴板写入，或用 DevTools 让 `navigator.clipboard.writeText` 拒绝；再点击复制；浮动错误提示必须显示失败原因、无成功文案/通道。恢复权限。 | 待执行/未验证 |
 | VS Code Copilot Canvas | 从 Copilot Canvas 入口打开面板，重复成功复制与粘贴逐字核对；记录实际通道标签（预期为 Webview 浏览器剪贴板）并与剪贴板比较。 | 若宿主/Webview 可控制地拒绝剪贴板写入（例如 DevTools/权限设置），验证浮动错误提示显示失败原因、无成功文案；若无法可控制造失败，记录「未验证及原因」，不得勾选通过。 | 待执行/未验证 |
 | Antigravity App | 在已加载的 Matt Panel 中复制 Git 提示词；若浏览器剪贴板允许，浮动提示通道应为 `浏览器剪贴板（navigator.clipboard.writeText）`；粘贴并逐字核对全文。另在可控条件下使浏览器 `navigator.clipboard.writeText` 拒绝，验证适配器回退到 `panel_write_clipboard`，浮动提示通道为 `本地系统剪贴板（panel_write_clipboard）`，再次粘贴核对。 | 在可控条件下使浏览器剪贴板与 `panel_write_clipboard` 都失败（宿主权限或临时测试副本，不改待提交源码/不改变正式安装），点击复制；浮动错误提示必须显示真实失败原因、无成功或成功通道。恢复环境。 | 待执行/未验证 |
-| Codex 桌面端 | 完全退出并重开 Codex 后打开 Matt Panel，复制 Git 提示词；浮动提示通道应为 `Codex 桌面端通道（panel_write_clipboard）`；粘贴系统剪贴板内容逐字核对。 | 在可控条件下让 `panel_write_clipboard` 失败（宿主权限或隔离的临时测试副本，不改待提交源码/正式安装）；点击复制后应走 `MANUAL_CLIPBOARD_COPY_REQUIRED`：自动打开「手动复制」对话框并选中全文，浮动错误提示显示失败原因、无成功文案/通道；在对话框手动复制后粘贴核对与原文一致，关闭后确认没有自动发送、填入会话或执行。 | 待执行/未验证 |
+| Codex 桌面端 | 完全退出并重开 Codex 后打开 Matt Panel，复制 Git 提示词；浮动提示通道应为 `Codex 桌面端通道（panel_write_clipboard）`；粘贴系统剪贴板内容逐字核对。 | 在可控条件下让 `panel_write_clipboard` 失败（宿主权限或隔离的临时测试副本，不改待提交源码/正式安装）；点击复制后浮动错误提示显示真实失败原因、无成功文案/通道；既有 `MANUAL_CLIPBOARD_COPY_REQUIRED` 手动复制回退若仍存在可记录为额外行为，但不要求出现或操作。 | 待执行/未验证 |
 
 四端通用补充核对：
 
 - [ ] 每次成功复制后确认没有自动发送消息、写入会话草稿、执行提交/推送或调用建票工具；只发生剪贴板写入与浮动提示反馈。
-- [ ] 失败时没有把「已生成原文」「模拟成功」或错误通道当成成功；Codex 失败手动复制对话框真实可操作。
+- [ ] 失败时没有把「已生成原文」「模拟成功」或错误通道当成成功；失败只按真实原因提示，不强制要求查看原文或手动复制对话框。
 - [ ] 在本轮实机中抽检从另一引导路径生成的提示词（文件级图标、模板编辑器示例、宽栏历史摘要）也复制到正确通道并与预期文本一致。
 - [ ] 每次复制后记录实际通道标签原文与系统剪贴板逐字核对结论（差异位置若有）。
 
@@ -229,23 +262,23 @@ $env:GIT_CONFIG_KEY_1='safe.bareRepository'; $env:GIT_CONFIG_VALUE_1='all'
 
 | 日期 | 宿主与版本 | 操作（含夹具、动作、通道场景） | 结果（通过/不通过/未验证） | 证据链接或备注 |
 | --- | --- | --- | --- | --- |
-| 待填写 | 独立浏览器 / 待填写 | 成功复制、浮动提示通道与剪贴板逐字核对 | 未验证 |  |
-| 待填写 | 独立浏览器 / 待填写 | 拒绝剪贴板写入的可控失败 | 未验证 |  |
+| 2026-12-29 | 独立浏览器 / Edge 159.0.4402.78 | 成功复制「审查全部」「总结全部」「提交」「审查此文件」「复制审查提示词」；`Get-Clipboard -Raw` 核对全文与通道 | 通过（见 1.3 逐项字符数与内容） | 浮动提示原文由无障碍树捕获；系统剪贴板独立读取 |
+| 2026-12-29 | 独立浏览器 / Edge 159.0.4402.78 | DevTools 拒绝 `navigator.clipboard.writeText` 后点击「审查全部」 | 通过（错误提示与哨兵未改写见 1.3） | 刷新后恢复并确认文件级复制再次成功 |
 | 待填写 | VS Code Copilot Canvas / 待填写 | 成功复制、浮动提示通道与剪贴板逐字核对 | 未验证 |  |
 | 待填写 | VS Code Copilot Canvas / 待填写 | 可控失败（若宿主可控制） | 未验证 |  |
 | 待填写 | Antigravity App / 待填写 | 浏览器剪贴板成功与剪贴板逐字核对 | 未验证 |  |
 | 待填写 | Antigravity App / 待填写 | 回退 `panel_write_clipboard` 系统剪贴板并核对通道 | 未验证 |  |
 | 待填写 | Antigravity App / 待填写 | 两通道均失败的可控失败 | 未验证 |  |
 | 待填写 | Codex 桌面端 / 待填写 | `panel_write_clipboard` 成功与剪贴板逐字核对 | 未验证 |  |
-| 待填写 | Codex 桌面端 / 待填写 | `panel_write_clipboard` 失败打开手动复制对话框 | 未验证 |  |
-| 待填写 | 各宿主 / 待填写 | 关联页两种布局、拖拽分栏、防挤占、异常与返回（1100/801/800/360px） | 未验证 |  |
-| 待填写 | 各宿主 / 待填写 | 提示词入口、模板、状态矩阵、浮动提示与作废 | 未验证 |  |
+| 待填写 | Codex 桌面端 / 待填写 | `panel_write_clipboard` 失败只显示真实失败原因（既有手动复制回退仅为可选观察） | 未验证 |  |
+| 2026-12-29 | 独立浏览器 / Edge 159.0.4402.78 | 关联页两种布局与 1603px 宽屏、约 667px 窄栏显示（#13 手动触发、两方向多目标、隐藏目标说明） | 部分通过：票据→提交顶部缺少来源票据与观测工作树字段 | 见 1.3；精确 1100/801/800/360px、拖拽、返回焦点/滚动与工作树切换未执行 |
+| 2026-12-29 | 独立浏览器 / Edge 159.0.4402.78 | 提示词四按钮、文件级图标、宽栏历史入口、模板预览、浮动提示成功/失败 | 部分通过：自动化覆盖缺项；实机未逐项覆盖其余动作/状态 | 见 1.3；精确响应式、主题、无障碍与完整状态矩阵未验证 |
 | 待填写 | 各宿主 / 待填写 | 主题、强制色、减少动画、焦点与键盘无障碍 | 未验证 |  |
 
 ## 7. 判定口径与未执行项（本次自动化残留）
 
-- **通过判定**：清单项在相应真实宿主与真实尺寸下按预期可观察；真实剪贴板粘贴结果与预期提示词全文逐字一致；浮动提示通道标签与实际写入路径一致；失败路径不显示成功；Codex 失败可打开「手动复制」对话框手动复制。仅有自动化测试通过、构建成功、模拟通道、仅生成原文或错误通道，都不算通过。
-- **本次未执行**：第 3–5 节全部人工实机项（四端点击、真实剪贴板、焦点/滚动恢复、宽窄栏断点、主题与无障碍、四端失败回退）均未在本实施环境执行，保持未验证。自动化环境没有用户交互，未打开真实宿主窗口，未安装插件到真实宿主。
+- **通过判定**：清单项在相应真实宿主与真实尺寸下按预期可观察；真实剪贴板粘贴结果与预期提示词全文逐字一致；浮动提示通道标签与实际写入路径一致；失败路径只显示真实原因，不显示成功。仅有自动化测试通过、构建成功、模拟通道、仅生成原文或错误通道，都不算通过。
+- **本次未执行**：第 3–5 节除第 1.3 节明确列出的默认浏览器关键实机项外，其余人工项（精确宽窄栏断点、拖拽分栏、Esc/焦点/滚动恢复、主题与无障碍、工作树切换/回退、完整状态矩阵、四端失败回退）仍未验证；其他三端按维护者 2026-12-29 决定不再作为本轮关闭前置条件。自动化环境没有用户交互，未修改插件部署。
 - **本次未执行部署**：未运行默认 `npm run sync:plugin` / `npm run sync:codex-plugin`，未修改 `~/.gemini`、`~/.codex` 或用户 profile；同步只在临时目录通过自动化测试验证。
 - **已知跳过**：全量 panel 测试的 1 项跳过是既有 Windows 平台 POSIX 权限位测试，与本次改动无关。
 - **后续处理**：维护者执行并填写第 6 节证据后，再回到实施票 #12 勾选对应实机验收项；若实机发现与规格不符，记录宿主、版本、操作与证据并回到实现票处理，不得以本清单代替验收结论。

@@ -6464,8 +6464,15 @@ function renderGitTicketLinkPage() {
     back.dataset.gitTicketLinkAction = 'leave';
     bar.appendChild(back);
     if (lookupButton) bar.appendChild(lookupButton);
-    bar.appendChild(makeElement('span', 'link-back-context', '关联提交 · 来源票据保留在原处'));
     page.appendChild(bar);
+    const sourceMeta = makeElement('div', 'link-source-meta ticket-link-source-meta');
+    const sourceText = view.sourcePath ? `${view.sourceLabel} · ${view.sourcePath}` : view.sourceLabel;
+    sourceMeta.appendChild(makeElement('span', 'link-source-ticket', `来源票据：${sourceText}`));
+    sourceMeta.appendChild(makeElement('span', 'link-source-worktree', `观测工作树：${view.observedWorktreeLabel}`));
+    if (!view.sameTarget && view.projectRoot) {
+      sourceMeta.appendChild(makeElement('span', 'link-source-project', `当前项目：${view.projectRoot}`));
+    }
+    page.appendChild(sourceMeta);
   } else if (lookupButton) {
     const bar = makeElement('div', 'link-back');
     bar.appendChild(lookupButton);
@@ -7379,10 +7386,11 @@ function refreshGitLinkAfterLookupChange() {
 
 function buildGitLinkUnresolvedPanel(lookup) {
   if (!Array.isArray(lookup.unresolved) || lookup.unresolved.length === 0) return null;
-  const panel = makeElement('section', 'link-panel link-unresolved');
-  const head = makeElement('div', 'link-head');
+  const panel = makeElement('details', 'link-panel link-unresolved');
+  const head = makeElement('summary', 'link-unresolved-summary');
   head.appendChild(makeElement('b', '', `未解析引用（${lookup.unresolved.length}）`));
   panel.appendChild(head);
+  const body = makeElement('div', 'link-unresolved-body');
   for (const item of lookup.unresolved) {
     const row = makeElement('div', 'link-unresolved-item');
     const reference = typeof item?.reference === 'string' && item.reference ? item.reference : '（无引用文本）';
@@ -7394,8 +7402,9 @@ function buildGitLinkUnresolvedPanel(lookup) {
     if (typeof item?.context === 'string' && item.context.trim()) {
       row.appendChild(makeElement('small', 'link-context', item.context.trim()));
     }
-    panel.appendChild(row);
+    body.appendChild(row);
   }
+  panel.appendChild(body);
   return panel;
 }
 

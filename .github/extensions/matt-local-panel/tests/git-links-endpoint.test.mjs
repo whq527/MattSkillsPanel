@@ -406,6 +406,27 @@ test('commit-links orders definite targets by first appearance, merges repeated 
   assert.equal(result.unresolved[0].location.field, 'body');
 });
 
+test('commit-links merges an ambiguous ticket reference into the definite target without dropping its source', async (t) => {
+  const workspace = await initRepo(t);
+  await putParent(workspace, 'alpha');
+  await putParent(workspace, 'beta');
+  const alphaTicket = await putTicket(workspace, 'alpha', '01-a.md', { title: '1: Alpha' });
+  const betaTicket = await putTicket(workspace, 'beta', '01-b.md', { title: '1: Beta' });
+  const commitHash = await commitFile(workspace, 'work.txt', 'one\n', 'feat: alpha#01 and #01\n');
+
+  const panel = await openPanel(t, workspace);
+  const result = await commitLinks(panel, { hash: commitHash });
+  assert.equal(result.status, 'found');
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.targets.map((target) => target.id), [`ticket:${alphaTicket}`]);
+  assert.equal(result.targets[0].ambiguous, false);
+  assert.deepEqual(result.targets[0].sources.map((source) => source.reference), ['alpha#01', '#01']);
+  assert.deepEqual(result.targets[0].sources.map((source) => source.location.field), ['subject', 'subject']);
+  assert.deepEqual(result.candidates.map((target) => target.id), [`ticket:${betaTicket}`]);
+  assert.equal(result.candidates[0].ambiguity.code, 'multiple-tickets-same-number');
+  assert.deepEqual(result.candidates[0].sources.map((source) => source.reference), ['#01']);
+});
+
 test('commit-links reports a moved or missing ticket as an invalid original reference, and a reference-free commit as complete none', async (t) => {
   const workspace = await initRepo(t);
   await putParent(workspace, 'alpha');
@@ -683,11 +704,11 @@ test('short SHA ambiguity lists every matching real commit as candidates last, w
   assert.equal(alpha.targets[0].subject, newer.subject);
   assert.equal(alpha.targets[1].subject, older.subject);
   const olderTarget = alpha.targets.find((target) => target.hash === older.hash);
-  assert.equal(olderTarget.sources.length, 2);
-  assert.deepEqual(olderTarget.sources.map((source) => source.reference), [older.hash, older.hash]);
+  assert.equal(olderTarget.sources.length, 3);
+  assert.deepEqual(olderTarget.sources.map((source) => source.reference), [short, older.hash, older.hash]);
   const newerTarget = alpha.targets.find((target) => target.hash === newer.hash);
-  assert.deepEqual(newerTarget.sources.map((source) => source.reference), [newer.hash.toUpperCase()]);
-  // Both commits are already definite targets, so the ambiguous prefix does not duplicate them as candidates.
+  assert.deepEqual(newerTarget.sources.map((source) => source.reference), [short, newer.hash.toUpperCase()]);
+  // Both commits are already definite targets: the ambiguous prefix is merged into their sources, not repeated as candidates.
   assert.deepEqual(alpha.candidates, []);
   assert.deepEqual(alpha.unresolved, []);
 
@@ -707,7 +728,7 @@ test('short SHA ambiguity lists every matching real commit as candidates last, w
   const fromCommit = await commitLinks(panel, { hash: older.hash });
   assert.equal(fromCommit.status, 'found');
   assert.deepEqual(fromCommit.targets.map((target) => target.id), [`ticket:${alphaTicket}`]);
-  assert.deepEqual(fromCommit.targets[0].sources.map((source) => source.reference), [older.hash, older.hash]);
+  assert.deepEqual(fromCommit.targets[0].sources.map((source) => source.reference), [short, older.hash, older.hash]);
   assert.deepEqual(fromCommit.candidates.map((target) => target.id), [`ticket:${betaTicket}`]);
   assert.equal(fromCommit.candidates[0].ambiguity.code, 'ambiguous-short-sha');
 
@@ -901,7 +922,7 @@ test('ticket-links stops after the real 5000-commit window, marks partial, keeps
 test('ticket-links marks partial with history-timeout, history-byte-limit, and history-read-failed while keeping directly found targets', async (t) => {
   const repo = await initRepo(t);
   await putParent(repo, 'alpha');
-  await commitFile(repo, 'work.txt', 'one\n', 'feat: alpha#02 oldest\n');
+  const oldest = await commitFile(repo, 'work.txt', 'one\n', 'feat: alpha#02 oldest\n');
   await commitFile(repo, 'work.txt', 'two\n', 'chore: middle\n');
   await commitFile(repo, 'work.txt', 'three\n', 'chore: middle two\n');
   const newest = await commitFile(repo, 'work.txt', 'four\n', 'feat: alpha#02 newest\n');
@@ -967,6 +988,25 @@ test('ticket-links marks partial with history-timeout, history-byte-limit, and h
   );
   assert.deepEqual(failingResult.targets.map((target) => target.hash), [newest]);
   assert.deepEqual(failingResult.targets[0].sources.map((source) => [source.sourceSide, source.origin]), [['ticket', 'direct']]);
+
+  // 5) History read failure after the newest matching record was streamed keeps that history hit as partial.
+  const realOutputRunner = createRealGitRunner();
+  const failingAfterOutputRunner = async (request) => {
+    const result = await realOutputRunner(request);
+    if (request.args.includes('log') && request.args.includes('-z')) {
+      return { ...result, exitCode: 128, stderr: 'fatal: simulated history read failure after output\n' };
+    }
+    return result;
+  };
+  const failingAfterOutputPanel = await openPanel(t, repo, { gitRunner: failingAfterOutputRunner });
+  const failingAfterOutputResult = await ticketLinks(failingAfterOutputPanel, { id: `ticket:${historyTicket}` });
+  assert.equal(failingAfterOutputResult.status, 'partial');
+  assert.equal(failingAfterOutputResult.complete, false);
+  assert.ok(failingAfterOutputResult.reasons.some((reason) => reason.code === 'history-read-failed'));
+  assert.deepEqual(failingAfterOutputResult.targets.map((target) => target.hash), [newest, oldest]);
+  for (const target of failingAfterOutputResult.targets) {
+    assert.deepEqual(target.sources.map((source) => [source.sourceSide, source.origin]), [['commit', 'reverse']]);
+  }
 });
 
 test('link endpoints enforce same-origin, instance validation, reject injected inputs, ignore client paths, and isolate sibling workspaces', async (t) => {

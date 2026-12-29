@@ -204,3 +204,17 @@ test('hovering an association ticket row keeps a light tint instead of the globa
   assert.ok(activeRule, '选中态另有覆盖悬停的规则');
   assert.match(activeRule, /background:\s*var\(--accent-soft\)/);
 });
+
+test('unresolved references are collapsed by default and expandable via a native summary', async () => {
+  const { clientSource, css } = await readSources();
+  const start = clientSource.indexOf('function buildGitLinkUnresolvedPanel(');
+  const end = clientSource.indexOf('\nfunction ', start + 1);
+  const block = clientSource.slice(start, end);
+  assert.match(block, /makeElement\('details', 'link-panel link-unresolved'\)/);
+  assert.match(block, /makeElement\('summary', 'link-unresolved-summary'\)/);
+  assert.match(block, /未解析引用（\$\{lookup\.unresolved\.length\}）/);
+  assert.doesNotMatch(block, /\.open\s*=|setAttribute\('open'/);
+  assert.match(css, /\.link-unresolved-summary\s*\{[^}]*cursor:\s*pointer/);
+  assert.match(css, /\.link-unresolved-summary:focus-visible\s*\{[^}]*outline:/);
+  assert.match(css, /\.link-unresolved-body\s*\{[^}]*margin-top:/);
+});

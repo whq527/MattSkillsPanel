@@ -840,3 +840,31 @@ test('关联页交互开关：提交元信息、Diff 自动折行与分栏比例
   assert.equal(view.wrap, false);
   assert.deepEqual(view.splits, { h: null, hf: null });
 });
+
+test('票据→提交浏览页提供来源票据路径与观测工作树，项目不同时同时给出当前项目', () => {
+  const state = createGitTicketLinkViewState({ projectRoot: 'E:/proj', isWide: true });
+  const sharedTarget = {
+    projectRoot: 'E:/proj',
+    requestedWorktreeId: 'wt-other',
+    observedWorktreeId: 'wt-other',
+    observedWorktreeRoot: 'E:/observed/wt-other',
+    relativeSubdir: 'sub',
+    available: true,
+    repoState: 'ready',
+    executionDir: 'E:/observed/wt-other/sub',
+    sameTarget: false,
+    availability: { associations: { available: true, reason: '' } },
+  };
+  lookupAndApply(state, ticketResult({ targets: [commitTarget(HASH_A)] }), { target: sharedTarget });
+  openGitTicketLinkTarget(state, { targetHash: HASH_A, snapshot: { view: 'tasks' }, focus: { kind: 'ticket-link-trigger' } });
+  const view = getGitTicketLinkView(state);
+  assert.equal(view.visible, true);
+  assert.equal(view.sourceLabel, '票据 alpha#08');
+  assert.equal(view.sourcePath, '.scratch/alpha/issues/08-links.md');
+  assert.equal(view.sourceTitle, '票据预览的关联入口');
+  assert.equal(view.observedWorktreeRoot, 'E:/observed/wt-other');
+  assert.equal(view.observedWorktreeLabel, 'E:/observed/wt-other');
+  assert.equal(view.sameTarget, false);
+  assert.equal(view.projectRoot, 'E:/proj');
+  assert.equal(view.executionDir, 'E:/observed/wt-other/sub');
+});

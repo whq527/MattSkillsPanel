@@ -1,8 +1,8 @@
 # Git 视图与任务工作流联动
 
-Status: open
+Status: closed
 Label: wayfinder:map
-Updated: 2026-12-28 16:42:17
+Updated: 2026-12-29 22:10:43
 
 ## Destination
 
@@ -35,7 +35,7 @@ Updated: 2026-12-28 16:42:17
 
 ## Not yet specified
 
-无未决项。规格是否合写或拆分、共享场景与各自功能的验收边界明确延期到后续 `/to-spec`，交棒结果待记入本图 `## 交棒记录`。
+无未决项。规格合写与验收边界已在交棒规格中明确，交棒结果已记入 `## 交棒记录`；无延期、转出或随终止放弃的雾区。
 
 ## Out of scope
 
@@ -43,14 +43,16 @@ Updated: 2026-12-28 16:42:17
 
 ## 当前进度
 
-地图保持开放，等待施工交棒。四张子票 `#01`–`#04` 均已 `resolved` 并收录于 `## Decisions so far`；无未关闭、阻塞或待转出子票。下一步由维护者按需执行 `/to-spec`，需要实施拆票时再执行 `/to-tickets`，生成同目录规格并把结果记入 `## 交棒记录`，之后重新核对并关闭本图；本图不实施产品改动。
+地图正常完成收口（2026-12-29）。四张子票 `#01`–`#04` 均已 `resolved` 并收录于 `## Decisions so far`；交棒规格 [Git 视图与任务工作流联动](spec.md) 已完成实施并 `closed`（实施票 #05–#14 共 10 张全部 `done`）；无未关闭、阻塞或待转出子票。本图不实施产品改动。
 
 ## 交棒记录
 
 - 2026-12-28：已通过 `/to-spec` 固化为规格 [Git 视图与任务工作流联动](spec.md)。
+- 2026-12-29：交棒规格已完成实施、复审并正常收口（`closed`），本图随之联动关闭。
 
 ## 收口说明
 
+- 2026-12-29 收口核对：正常完成收口（非中途终止）。四张子票仍全部 `resolved` 且收录于 `## Decisions so far`；交棒记录与规格 [spec.md](spec.md) 已核实。规格通过综合核对与复验并已 `closed`：10 张实施票 #05–#14 均 `done`，收口发现的三项缺陷已修复，全量 `test:panel` 927 通过/0 失败/1 既有 Windows 权限跳过，四个构建与 `verify:codex-plugin` 通过，修复后双轴复审无阻塞；详见规格收口评论与 [验收清单 1.4 节](../../docs/git-workflow-acceptance.md)。`Not yet specified` 无未决项；无未关闭子票、无需回滚的半成品或临时工作树（9 个临时工作树已清理，分支保留）。本轮未新增需求变化，历史收口说明保留。其他三端与未执行的实机场景按维护者决定未验证；技术债建议 S1/S2 已记录在规格「后续建议」，状态待决策。
 - 2026-12-28 收口核对：子票 4/4 已 `resolved`，四项决策均已收录于 `## Decisions so far`，无中途终止事项。但本图尚无 `/to-spec` 交棒记录，同目录没有 `spec.md`；因探索结论需要转成实施规格，当前不满足关闭条件，地图保持开放。
 - 原型位于 [prototype/prompts-v1](prototype/prompts-v1/index.html)（当前工作树 v3，未提交；v1 保存在提交 `53c5ae2`）。#04 票内记录已用无头 Edge 完成布局、交互与提交模板复验，未做真实宿主或真实剪贴板验收；实施前由维护者对照 #04 Answer 复核还原程度。
 - 原型 A 的未提交工具栏为「审查全部」「总结全部」「提交」「提交已暂存」；未提交选中行只显示审查/总结两个图标按钮，不另起按钮行。提交类提示词只请求按范围提交并允许分批，不点名提交 skill；提交类使用不推送、不越界、不建票的固定边界，审查类保持只读。
@@ -84,4 +86,43 @@ Updated: 2026-12-28 16:42:17
 **建议与遗留去向**　建议维护者按需执行 `/to-spec`（需要实施拆票时再执行 `/to-tickets`），在与地图相同的特性目录生成可识别规格，并在地图正文 `## 交棒记录` 写入规格链接与日期；随后重新执行收口核对，确认交棒完成后关闭地图。当前没有未完成子票、待回滚代码或需新建的后续票；`#04` 的 v3 原型与票面等待随本次收口一起提交，保留工作区，不丢弃。
 
 **拟提交范围（尚未提交，等待用户确认）**　仅提交本特性上述 9 个路径，一次提交；建议提交说明：`记录 Git 工作流探索决策与提示词原型 v3`。不推送。若维护者选择先执行 `/to-spec`，可将新规格与 `## 交棒记录` 另行一并核对提交，不在本评论中预填提交号。
+
+### agent — 2026-12-29T14:10:43.407Z
+
+## 收口核对记录（2026-12-29）
+
+**收口类型**：正常完成（非中途终止）。本图为探索地图，不实施产品改动。
+
+**核对范围与事实依据**
+- 已读取本图全文与评论，核实 `## Decisions so far` 收录全部四张决策/原型票（#01、#03 grilling；#02、#04 prototype，均 resolved）：`## Not yet specified` 无未决项；`## 交棒记录` 2026-12-28 已记录规格 [Git 视图与任务工作流联动](spec.md)，交棒规格仅此一份，无其他交棒规格。来源为 ../git-status-view/spec.md 与 map.md 的两条已转票建议，原规格与地图保持关闭。
+- 交棒规格已完成实施：#05–#14 共 10 张实施票全部 done（#01–#04 决策票 resolved）；规格已先于本图写回、读回确认 `closed`，正文「规格当前状态」已更新为收口完成，并新增「后续建议」S1/S2。
+- 实施基线 619086fc041e45e68999e68d7ac1478198d5410d 可解析且为 HEAD 祖先；基线..HEAD 62 提交、差异非空；无关提交 7cf4031（project-todo-list 地图/决策票/GLOSSARY）已排除。
+
+**需求变化与出处**（均记录于交棒规格「实施期间需求变更」）
+1. 2026-12-29：双向关联两侧统一改为手动触发、启动条就地更新，并优化提交/票据反查性能（#13）。
+2. 2026-12-29：未提交视图四按钮紧凑合入既有 Git 顶部布局，范围与禁用原因移入 title/aria-description，相同时隐藏执行目录行（#14）。
+3. 2026-12-29：Git 提示词复制反馈改用既有浮动提示 setNotice（收口确认）。
+4. 2026-12-29：收口主体验证范围收窄为默认浏览器（独立 Edge），其他三端不再作为关闭前置条件（收口确认）。
+以上变化不改变本图既有四项决策索引与目标边界；本图正文仅按实际情况更新进度、雾区与收口说明，未改写 Decisions so far。
+
+**两轴结论**（本图本身不适用代码两轴审查；以下为交棒规格的复审结论，供联动关闭依据）
+- Standards：无强制违规。ADR 0014 决策 4 的只读接口数由 5 修订为 7 后，原硬违规已消除；判断项 5 项（最重为来源收集函数与平行数组重复/原语执念等）均非阻塞，已记入规格 S2。
+- Spec：三项缺陷全部修复，无剩余缺失、部分实现、错误行为或越界；最严重项为已关闭的票据→提交浏览页来源信息缺陷。仅文案前缀重复等非阻塞打磨，已记入规格 S2。
+
+**交付与验证证据（交棒规格）**
+- 代码修复：commit-ticket-links.mjs（历史失败保留命中与 partial；两侧去重合并来源）、git-link-view-state.mjs（输出 sourceLabel/sourcePath/observedWorktreeLabel/projectRoot/sameTarget）、client.js（浏览页顶部来源票据与观测工作树元信息行）、styles.css；对应测试与验收文档更新。
+- 验证：定向测试 tests/git-links-endpoint.test.mjs 26/26、tests/git-ticket-link-view-state.test.mjs + tests/git-ticket-link-client.test.mjs 16/16；全量 npm run test:panel -- --test-concurrency=1 为 928 项：927 通过、0 失败、1 项既有 Windows POSIX 权限跳过；npm run build:app / build:plugin / build:codex-plugin / verify:codex-plugin 全部通过，两份 app.html SHA-256 均为 e6669491779bfd64054f55eb4e30170908cd1f5043af2a780bb84dad8c856238。
+- 默认浏览器实机证据见 docs/git-workflow-acceptance.md 第 1.3 节；修复后未重新截取实机画面，修复由自动化/静态测试覆盖；其他三端及清单未执行的实机场景未验证，按维护者决定不作为关闭前置条件。
+- 清理：9 个已合入且干净的临时工作树（05–12、fix-review）已移除，分支保留；无临时文件。
+
+**规格与地图结果**
+- 规格：.scratch/git-workflow-integration/spec.md 已置 closed 并读回核实。
+- 地图：本票满足正常关闭条件（唯一交棒规格已完成并 closed，决策完整，Not yet specified 无未决项，无未关闭子票），置 closed；收口说明、当前进度、交棒记录与雾区已同步更新。
+
+**建议与遗留去向**
+- 无未关闭子票。无后续施工交棒事项。范围外技术债建议 S1（收敛两套平行状态机，承接 #13）与 S2（抽取有序来源收集器、复用路径归一化、清理无生产消费者的视图字段并统一重复前缀文案）已记入规格「后续建议」，状态待决策。
+- 其他三端与验收清单中未执行的实机场景保持未验证；既有 1 项 Windows POSIX 权限跳过为平台限制。
+
+**拟提交范围（尚未提交，等待用户确认）**
+- 仓库 E:/ai/MattSkillsPanel，分支 feat/git-workflow-integration。拟一次提交本次相关路径：.github/extensions/matt-local-panel/{client.js,commit-ticket-links.mjs,git-link-view-state.mjs,styles.css}、tests/{git-links-endpoint.test.mjs,git-ticket-link-client.test.mjs,git-ticket-link-view-state.test.mjs}、docs/adr/0014-git-readonly-execution-and-worktree-boundary.md、docs/git-workflow-acceptance.md、.scratch/git-workflow-integration/{spec.md,map.md} 及本次 MCP 写回的票面文件；排除无关提交 7cf4031 与忽略目录构建产物。建议提交说明（中文）：收口 Git 工作流集成规格：修复关联缺陷并记录验收。不推送。
 
