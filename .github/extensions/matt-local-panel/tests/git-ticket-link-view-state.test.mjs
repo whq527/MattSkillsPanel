@@ -690,7 +690,7 @@ test('切换当前项目立即作废旧结果、在途响应与返回/焦点快�
   assert.equal(lateFail.applied, false);
 });
 
-test('切换观测工作树或失效回退：保留当前票据与预览，作废旧提交/列表/在途/返回目标并按新工作树重查', () => {
+test('切换观测工作树或失效回退：浏览页保留当前票据与具名返回、清空旧提交/列表/在途并提供手动重查；来源态保留待触发', () => {
   for (const mode of ['switch', 'fallback']) {
     const state = createGitTicketLinkViewState({ projectRoot: 'E:/proj', isWide: true });
     lookupAndApply(state, ticketResult({
@@ -707,30 +707,37 @@ test('切换观测工作树或失效回退：保留当前票据与预览，作�
     assert.equal(change.changed, true);
     assert.equal(change.invalidated, true);
     assert.equal(change.preservedTicket, true);
-    assert.equal(change.closedBrowse, true);
-    assert.equal(change.clearedReturnSnapshot, true);
-    assert.equal(change.startLookup, true);
+    assert.equal(change.stayedBrowsing, true);
+    assert.equal(change.closedBrowse, false);
+    assert.equal(change.clearedReturnSnapshot, false);
+    assert.equal(change.startLookup, false);
     assert.equal(change.previousWorktreeId, 'wt-old');
     assert.equal(change.worktreeId, 'wt-new');
     assert.equal(change.source.id, 'ticket:.scratch/alpha/issues/08-links.md');
     const view = getGitTicketLinkView(state);
-    assert.equal(view.page, 'source');
-    assert.equal(view.visible, false);
+    assert.equal(view.page, 'browse');
+    assert.equal(view.visible, true);
     assert.equal(view.source.id, 'ticket:.scratch/alpha/issues/08-links.md');
     assert.equal(view.worktreeId, 'wt-new');
     assert.equal(view.lookup.status, 'idle');
     assert.equal(view.entries.length, 0);
     assert.equal(view.detail.status, 'idle');
     assert.equal(view.diff.status, 'idle');
-    assert.equal(view.returnBar, null);
+    assert.ok(view.returnBar, '保留具名返回条');
+    assert.equal(view.canLookup, true);
+    assert.equal(view.lookupLabel, '重新查找');
     // 旧列表/详情/Diff 晚到响应全部丢弃；旧提交不能继续被打开或返回
     assert.equal(applyGitTicketLinkCommitDetail(state, detailGen, HASH_A, commitDetail(HASH_A)).applied, false);
     assert.equal(applyGitTicketLinkFileDiff(state, diffGen, HASH_A, FILE_A.path, diffResult(HASH_A, FILE_A.path)).applied, false);
     assert.equal(selectGitTicketLinkCommit(state, HASH_A).accepted, false);
     const leave = leaveGitTicketLinkView(state);
-    assert.equal(leave.left, false);
-    assert.equal(leave.snapshot, null);
-    // 按新观测工作树重新查询
+    assert.equal(leave.left, true);
+    assert.equal(leave.named, true);
+    assert.equal(leave.restored, true);
+    assert.deepEqual(leave.snapshot, snapshot);
+    // 手动按新观测工作树重新查询
+    assert.equal(getGitTicketLinkLauncher(state).status, 'idle');
+    assert.equal(getGitTicketLinkLauncher(state).canLookup, true);
     const retrigger = begin(state, { worktreeId: 'wt-new' });
     assert.equal(retrigger.started, true);
     assert.equal(retrigger.targetContext.worktreeId, 'wt-new');
@@ -741,21 +748,26 @@ test('切换观测工作树或失效回退：保留当前票据与预览，作�
     assert.equal(getGitTicketLinkLauncher(state).action, 'open');
   }
 
-  // 来源态（未进入关联页）切换工作树：也保留来源并重查，在途旧响应丢弃
+  // 来源态（未进入关联页）切换工作树：保留来源但只回到待触发，在途旧响应丢弃
   const sourceState = createGitTicketLinkViewState({ projectRoot: 'E:/proj', isWide: true });
   const inFlight = begin(sourceState, { worktreeId: 'wt-old' });
   const change = handleGitTicketLinkWorktreeChange(sourceState, { reason: 'worktree-changed', worktreeId: 'wt-new' });
   assert.equal(change.preservedTicket, true);
+  assert.equal(change.stayedBrowsing, false);
   assert.equal(change.closedBrowse, false);
-  assert.equal(change.startLookup, true);
-  // 来源票据仍有效，入口保留并等待新工作树重查（由客户端立即触发新一轮 loading）
+  assert.equal(change.startLookup, false);
+  // 来源票据仍有效，入口保留并等待用户按新工作树手动查找
   assert.equal(getGitTicketLinkLauncher(sourceState).visible, true);
   assert.equal(getGitTicketLinkLauncher(sourceState).status, 'idle');
+  assert.equal(getGitTicketLinkLauncher(sourceState).canAct, false);
+  assert.equal(getGitTicketLinkLauncher(sourceState).canLookup, true);
+  assert.equal(getGitTicketLinkLauncher(sourceState).lookupLabel, '查找关联提交');
   assert.equal(applyGitTicketLinkLookup(sourceState, inFlight.generation, ticketResult({ targets: [commitTarget(HASH_A)] })).applied, false);
   // 没有来源票据时不触发重查
   const empty = createGitTicketLinkViewState({ projectRoot: 'E:/proj', isWide: true });
   const noSource = handleGitTicketLinkWorktreeChange(empty, { worktreeId: 'wt-new' });
   assert.equal(noSource.preservedTicket, false);
+  assert.equal(noSource.stayedBrowsing, false);
   assert.equal(noSource.startLookup, false);
 });
 

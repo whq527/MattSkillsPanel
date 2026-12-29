@@ -34,14 +34,8 @@ test('客户端只为 Git 提示词接入新增模块依赖，并接入共享目
   assert.doesNotMatch(client, /buildGitNarrowRowActions/, '旧窄栏文字行内动作构建器应被替换为提示词图标');
 });
 
-test('未提交工具栏由模型渲染四个按钮、目标展示、范围说明与禁用原因', async () => {
+test('未提交工具栏由模型渲染四个紧凑按钮，范围与禁用原因由 title 和 aria-description 完整承载', async () => {
   const client = await readFile(path.join(EXTENSION_DIR, 'client.js'), 'utf8');
-  const bar = sliceFunction(client, 'buildGitPromptBar');
-  assert.match(bar, /getGitPromptModel\(/);
-  assert.match(bar, /display\?\.lines|display\.lines/);
-  assert.match(bar, /model\.toolbar/);
-  assert.match(bar, /model\.notices/);
-
   const toolbar = sliceFunction(client, 'buildGitPromptToolbar');
   assert.match(toolbar, /action\.label/);
   assert.match(toolbar, /action\.scopeText/);
@@ -50,10 +44,37 @@ test('未提交工具栏由模型渲染四个按钮、目标展示、范围说�
   assert.match(toolbar, /btn\.disabled = true/);
   assert.match(toolbar, /aria-disabled/);
   assert.match(toolbar, /btn\.title =/);
+  assert.match(toolbar, /setAttribute\('aria-description'/);
   assert.match(toolbar, /dataset\.gitAction = 'copy-git-prompt'/);
   assert.match(toolbar, /dataset\.gitPromptAction = action\.id/);
   assert.match(toolbar, /setAttribute\('role', 'group'\)/);
+  assert.doesNotMatch(toolbar, /gx-prompt-item|gx-prompt-range|makeElement\('span'|append\(btn, range\)/,
+    '工具栏不得在按钮下方常驻范围或禁用描述');
   assert.doesNotMatch(toolbar, /审查全部|总结全部|提交已暂存/, '工具栏文案必须来自模型动作而非客户端硬编码');
+});
+
+test('四按钮并入 Git 顶部状态栏，仅在不同目标或全局提示时追加精简元信息', async () => {
+  const client = await readFile(path.join(EXTENSION_DIR, 'client.js'), 'utf8');
+  const statusBar = sliceFunction(client, 'buildGitStatusBar');
+  assert.match(statusBar, /effectiveSubtab/);
+  assert.match(statusBar, /buildGitUncommittedPromptModel\(\)/);
+  assert.match(statusBar, /buildGitPromptToolbar\(promptModel\)/);
+  assert.match(statusBar, /buildGitPromptMeta\(promptModel\)/);
+  assert.match(statusBar, /data\.repoState === 'subdir-missing' \|\| effectiveSubtab === 'uncommitted'/);
+  assert.ok(statusBar.indexOf('buildGitPromptToolbar(promptModel)') < statusBar.indexOf("makeElement('nav'"),
+    '四按钮应与工作树、统计和页签同处顶部状态栏并在页签之前排列');
+  assert.ok(statusBar.indexOf("makeElement('nav'") < statusBar.indexOf('buildGitPromptMeta(promptModel)'),
+    '精简目标/全局提示应在状态栏页签之后整行呈现');
+
+  const meta = sliceFunction(client, 'buildGitPromptMeta');
+  assert.match(meta, /model\.target\?\.display/);
+  assert.match(meta, /model\.target\?\.sameTarget === false/);
+  assert.match(meta, /model\.notices/);
+  assert.match(meta, /if \(!targetLines\.length && !notices\.length\) return null/,
+    '正常可用且目标相同时不渲染精简提示区，避免占用纵向空间');
+  assert.match(meta, /noticeEl\.setAttribute\('role', 'note'\)/);
+  assert.doesNotMatch(meta, /action\.disabledReason|action\.label/,
+    '精简提示区不得重复列举逐按钮禁用原因');
 });
 
 test('选中行只渲染两枚纯图标提示词按钮，名称由 title 与 aria-label 提供且不改变选择', async () => {
@@ -80,11 +101,10 @@ test('选中行只渲染两枚纯图标提示词按钮，名称由 title 与 ari
   const clickEnd = client.indexOf("gitView.addEventListener('pointerdown'", clickStart);
   const clickBlock = client.slice(clickStart, clickEnd);
   assert.match(clickBlock, /action === 'copy-git-prompt'[\s\S]*?copyGitPromptAction\([\s\S]*?return;/);
-  assert.match(clickBlock, /action === 'inspect-git-prompt-result'/);
-  assert.match(clickBlock, /action === 'dismiss-git-prompt-result'/);
+  assert.doesNotMatch(clickBlock, /inspect-git-prompt-result|dismiss-git-prompt-result/);
 });
 
-test('复制流程复用模板准备与剪贴板通道，按待用提示词判定目标变化并保留真实结果', async () => {
+test('复制流程复用模板准备、剪贴板通道与既有浮动提示，不渲染内联结果条或核对全文按钮', async () => {
   const client = await readFile(path.join(EXTENSION_DIR, 'client.js'), 'utf8');
   const copy = sliceFunction(client, 'copyGitPromptAction');
   assert.match(copy, /getGitPromptModel\(/);
@@ -95,25 +115,22 @@ test('复制流程复用模板准备与剪贴板通道，按待用提示词判�
   assert.match(copy, /writeClipboard\(/);
   assert.match(copy, /markGitPromptResultCopied\(/);
   assert.match(copy, /buildGitPromptFeedback\(/);
+  assert.match(copy, /presentGitPromptFeedback\(/);
   assert.match(copy, /if \(!isGitPromptPending\(id\)\) return;[\s\S]*?writeClipboard/,
-    '生成/准备期间目标改变时不得继续复制或写入结果条');
-  assert.match(copy, /if \(!copied\.found\) return;/, '复制完成前目标改变时旧结果不得落入结果条');
-  assert.doesNotMatch(copy, /setNotice\([^)]*已复制/, '成功反馈必须进入结果条而不是旧 notice');
+    '生成/准备期间目标改变时不得继续复制或弹出提示');
+  assert.match(copy, /if \(!copied\.found\) return;/, '复制完成前目标改变时旧结果不得弹出提示');
   assert.doesNotMatch(client, /generateCommitMessage|gitCommit\(|gitPush\(|createTicket\(/);
 
-  const resultSlot = sliceFunction(client, 'renderGitPromptResultSlot');
-  assert.match(resultSlot, /\.note/);
-  assert.match(resultSlot, /\.fullTextLabel/);
-  assert.match(resultSlot, /inspect-git-prompt-result/);
-  assert.match(resultSlot, /dismiss-git-prompt-result/);
-  assert.match(resultSlot, /aria-label/);
+  const present = sliceFunction(client, 'presentGitPromptFeedback');
+  assert.match(present, /setNotice\(/);
+  assert.match(present, /feedback\.note/);
+  assert.match(present, /!feedback\.ok/);
 
-  const dialog = sliceFunction(client, 'openGitPromptResultDialog');
-  assert.match(dialog, /\.text/);
-  assert.match(dialog, /\.channelLabel/);
-  assert.match(dialog, /\.reason/);
-  assert.match(dialog, /\.fullTextLabel/);
-  assert.match(dialog, /showModal/);
+  const writeClip = sliceFunction(client, 'writeClipboard');
+  assert.match(writeClip, /return await host\.writeClipboard\(text\);/,
+    'writeClipboard 必须返回实际复制通道供提示复用');
+
+  assert.doesNotMatch(client, /renderGitPromptResultSlot|openGitPromptResultDialog|git-prompt-dialog|核对全文/);
 
   // 作废处理必须在项目/工作树/刷新入口调用共享上下文并消费 clearedPromptIds。
   assert.match(client, /switchSharedGitProject\(gitSharedContext/);
@@ -130,50 +147,43 @@ test('复制流程复用模板准备与剪贴板通道，按待用提示词判�
   assert.match(loadStatus, /applyGitSnapshot\(gitTargetContext/);
   assert.match(loadStatus, /syncGitPromptSelection\(gitState\.selectedEntry\)/);
   assert.match(loadStatus, /clearGitPromptDisplay\(\)/);
-  assert.match(loadStatus, /applyGitPrompt|isGitPromptResultInvalidated|gitPromptResult/);
+  assert.match(loadStatus, /handleGitPromptCleared\(/);
   const view = sliceFunction(client, 'renderGitView');
-  assert.ok((view.match(/buildGitPromptBar\(\)/g) || []).length >= 7,
-    '加载/错误/非仓库/Git 不可用/Git 读取错误/无数据与正常路径都应渲染提示词栏');
-  assert.match(view, /data\.repoState === 'subdir-missing' \|\| effectiveSubtab === 'uncommitted'/);
-  assert.match(view, /status === 'loading'[\s\S]*?buildGitPromptBar\(\)/);
-  assert.match(view, /repoState === 'git-unavailable'[\s\S]*?buildGitPromptBar\(\)/);
-  assert.match(view, /repoState === 'git-error'[\s\S]*?buildGitPromptBar\(\)/);
-  const bar = sliceFunction(client, 'buildGitPromptBar');
-  assert.match(bar, /renderGitPromptResultSlot\(resultSlot\)/, '结果条必须直接填充到尚未挂载的新槽位');
+  assert.match(view, /buildGitStatusBar\(data, effectiveSubtab\)/);
+  assert.doesNotMatch(view, /buildGitPromptBar|gx-promptbar/,
+    '提示词工具栏只随顶部状态栏渲染，不再是无状态栏状态的独立区域');
+  assert.doesNotMatch(view, /data\.repoState === 'subdir-missing' \|\| effectiveSubtab === 'uncommitted'/);
+  assert.match(view, /repoState === 'subdir-missing'[\s\S]*?gitView\.appendChild\(rootWrap\);\s*return;/,
+    '子目录缺失只由顶部状态栏承载动作与阻断提示，不追加重复错误块');
   const snapshot = sliceFunction(client, 'renderSnapshot');
   assert.match(snapshot, /applySharedGitProjectSnapshot\(snapshot\?\.root \?\? null\);/);
   assert.doesNotMatch(snapshot, /switchGitProject\(|switchGitLinkProject\(|switchGitTicketLinkProject\(/);
   const resetView = sliceFunction(client, 'resetGitView');
-  assert.match(resetView, /gitPromptResult = null/);
-  assert.match(resetView, /closeGitPromptDialog\(\)/);
+  assert.match(resetView, /clearGitPromptDisplay\(\)/);
 });
 
-test('界面包含可关闭结果条所需的全文本对话框，保留手动复制失败对话框', async () => {
+test('界面保留手动复制失败对话框，不再包含独立的核对全文对话框', async () => {
   const html = await readFile(path.join(EXTENSION_DIR, 'index.html'), 'utf8');
-  assert.match(html, /<dialog id="git-prompt-dialog"/);
-  assert.match(html, /id="git-prompt-dialog-title"/);
-  assert.match(html, /id="git-prompt-dialog-meta"/);
-  assert.match(html, /id="git-prompt-dialog-error"[^>]*role="alert"/);
-  assert.match(html, /<textarea id="git-prompt-dialog-text"[^>]*readonly/);
+  assert.doesNotMatch(html, /<dialog id="git-prompt-dialog"/);
   assert.match(html, /<dialog id="manual-copy-dialog"/);
   assert.match(html, /id="manual-copy-text"/);
 });
 
-test('样式保证窄栏工具栏换行不横向溢出、两枚图标无文字且结果条可阅读', async () => {
+test('样式保证四按钮紧凑横排、窄栏自然换行且两枚图标无文字', async () => {
   const css = await readFile(path.join(EXTENSION_DIR, 'styles.css'), 'utf8');
-  assert.match(css, /\.gx-promptbar\s*\{[^}]*min-width:\s*0/);
   assert.match(css, /\.gx-prompt-actions\s*\{[^}]*flex-wrap:\s*wrap/);
   assert.match(css, /\.gx-prompt-actions\s*\{[^}]*min-width:\s*0/);
-  assert.match(css, /\.gx-prompt-item\s*\{[^}]*min-width:\s*0/);
-  assert.match(css, /\.gx-prompt-btn\s*\{[^}]*white-space:\s*normal/);
-  assert.match(css, /\.gx-prompt-btn\s*\{[^}]*overflow-wrap:\s*anywhere/);
-  assert.match(css, /\.gx-prompt-range\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.gx-prompt-actions\s*\{[^}]*max-width:\s*100%/);
+  assert.match(css, /\.gx-prompt-btn\s*\{[^}]*flex:\s*0 0 auto/);
+  assert.match(css, /\.gx-prompt-btn\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(css, /\.gx-prompt-meta\s*\{[^}]*flex:\s*1 1 100%/);
+  assert.match(css, /\.gx-prompt-meta\s*\{[^}]*min-width:\s*0/);
+  assert.match(css, /\.gx-prompt-notice\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /@media \(max-width: 800px\)\s*\{[\s\S]*?\.gx-prompt-actions\s*\{[^}]*flex:\s*1 1 100%/);
+  assert.doesNotMatch(css, /\.gx-promptbar\s*\{|\.gx-prompt-item\s*\{|\.gx-prompt-notes\s*\{/);
   assert.match(css, /\.gx-prompt-icon-btn\s*\{[^}]*width:\s*30px/);
   assert.match(css, /\.gx-prompt-icon-btn\s*\{[^}]*height:\s*30px/);
   assert.match(css, /\.gx-prompt-icon-btn\s*\{[^}]*padding:\s*0/);
   assert.match(css, /\.gx-prompt-icon-btn\s+svg\s*\{[^}]*pointer-events:\s*none/);
-  assert.match(css, /\.gx-prompt-result\s*\{[^}]*flex-wrap:\s*wrap/);
-  assert.match(css, /\.gx-prompt-result\s*\{[^}]*overflow-wrap:\s*anywhere/);
-  assert.match(css, /\.gx-prompt-dialog-meta\s*\{[^}]*white-space:\s*pre-line/);
-  assert.match(css, /\.gx-prompt-dialog\s+textarea\s*\{[^}]*white-space:\s*pre/);
+  assert.doesNotMatch(css, /\.gx-prompt-result\s*\{|\.gx-prompt-dialog\b/);
 });

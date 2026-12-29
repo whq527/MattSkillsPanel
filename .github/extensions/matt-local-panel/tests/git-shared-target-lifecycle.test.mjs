@@ -296,7 +296,7 @@ test('两个方向各自维护 lookup 世代：交错发起并分别 apply 均�
   assert.equal(shared.ticketLinkState.lookup.status, 'found');
 });
 
-test('观测工作树 commit→ticket 切换：保留当前票据与预览，作废旧提交/关联/在途/返回目标，并按新目标重查', () => {
+test('观测工作树 commit→ticket 切换：保留当前票据与预览，作废旧提交/关联/在途/返回目标，等待用户手动重查', () => {
   const shared = createShared();
   loadSharedSnapshot(shared);
   const { started: commitStarted } = beginCommitAssociation(shared);
@@ -310,7 +310,8 @@ test('观测工作树 commit→ticket 切换：保留当前票据与预览，作
   assert.equal(change.changed, true);
   assert.equal(change.linkChange.invalidated, true);
   assert.equal(change.ticketChange.invalidated, true);
-  assert.equal(change.ticketChange.startLookup, true);
+  assert.equal(change.ticketChange.startLookup, false);
+  assert.equal(change.ticketChange.stayedBrowsing, false);
   assert.equal(change.ticketChange.source.id, 'demo#07');
   assert.equal(shared.ticketLinkState.source.id, 'demo#07');
   assert.equal(shared.ticketLinkState.source.relativePath, '.scratch/demo/tickets/07.md');

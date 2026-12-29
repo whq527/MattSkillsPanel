@@ -30,6 +30,9 @@ export const GIT_PROMPT_REASONS = Object.freeze({
 
 export const GIT_PROMPT_ENTRIES_TRUNCATED_NOTICE = '未提交清单展示已截断；生成范围仍按完整目录与完整范围定位。';
 export const GIT_PROMPT_COMMIT_FILES_TRUNCATED_NOTICE = '提交变更文件展示已截断；生成范围仍按该提交在项目目录内的完整变更定位。';
+export const GIT_PROMPT_CONFLICT_NOTICE = '存在未解决的冲突：审查与总结包含冲突内容，提交类动作不可用。';
+
+const ALL_UNCOMMITTED_SCOPE_TEXT = '全部未提交改动（含已暂存、未暂存、未跟踪和合并冲突）';
 
 const GIT_PROMPT_DEFINITIONS = Object.freeze({
   reviewAll: Object.freeze({
@@ -39,6 +42,7 @@ const GIT_PROMPT_DEFINITIONS = Object.freeze({
     surface: 'toolbar',
     kind: 'global',
     readOnly: true,
+    scopeText: ALL_UNCOMMITTED_SCOPE_TEXT,
   }),
   summaryAll: Object.freeze({
     id: 'summaryAll',
@@ -47,6 +51,7 @@ const GIT_PROMPT_DEFINITIONS = Object.freeze({
     surface: 'toolbar',
     kind: 'global',
     readOnly: true,
+    scopeText: ALL_UNCOMMITTED_SCOPE_TEXT,
   }),
   commit: Object.freeze({
     id: 'commit',
@@ -55,6 +60,7 @@ const GIT_PROMPT_DEFINITIONS = Object.freeze({
     surface: 'toolbar',
     kind: 'global',
     readOnly: false,
+    scopeText: '全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）',
   }),
   commitStaged: Object.freeze({
     id: 'commitStaged',
@@ -63,6 +69,7 @@ const GIT_PROMPT_DEFINITIONS = Object.freeze({
     surface: 'toolbar',
     kind: 'global',
     readOnly: false,
+    scopeText: '仅限本目录内已暂存的部分（不含未暂存、未跟踪和未解决冲突）',
   }),
   reviewFile: Object.freeze({
     id: 'reviewFile',
@@ -199,7 +206,7 @@ function unavailableResult(definition, reason, view, actionId = definition?.id ?
     available: false,
     disabledReason: reason,
     scope: null,
-    scopeText: '',
+    scopeText: typeof definition?.scopeText === 'string' ? definition.scopeText : '',
     target: view.target ?? null,
     executionDir: view.target?.executionDir ?? null,
     paths: [],
@@ -305,7 +312,7 @@ function buildAction(view, actionId) {
         oldPath: null,
         commitHash: null,
       },
-      scopeText: '全部未提交改动（含已暂存、未暂存、未跟踪和合并冲突）',
+      scopeText: definition.scopeText,
       conflictWarning: counts.conflict > 0,
       notices: entriesNotice,
     });
@@ -332,9 +339,7 @@ function buildAction(view, actionId) {
         oldPath: null,
         commitHash: null,
       },
-      scopeText: stagedOnly
-        ? '仅限本目录内已暂存的部分（不含未暂存、未跟踪和未解决冲突）'
-        : '全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）',
+      scopeText: definition.scopeText,
       notices: entriesNotice,
     });
   }
@@ -472,6 +477,9 @@ export function getGitPromptModel(input = {}, options = {}) {
   const notices = [];
   if (view.snapshot?.entriesTruncated) notices.push(GIT_PROMPT_ENTRIES_TRUNCATED_NOTICE);
   if (view.commitDetail?.filesTruncated) notices.push(GIT_PROMPT_COMMIT_FILES_TRUNCATED_NOTICE);
+  if (actions.some((item) => item.disabledReason === GIT_PROMPT_REASONS.conflict)) {
+    notices.push(GIT_PROMPT_CONFLICT_NOTICE);
+  }
   return {
     target: view.target,
     toolbar,
@@ -653,7 +661,7 @@ function feedbackErrorMessage(error) {
   return text || '未知错误';
 }
 
-// 复制结果条纯模型：成功时必须写明动作、范围与实际通道；失败时保留真实原因与原文供查看。
+// 复制结果纯模型：复用全局浮动提示展示；成功写明动作、范围与真实通道，失败保留真实原因与手动复制标记。
 export function buildGitPromptFeedback(options = {}) {
   const action = options.action && typeof options.action === 'object' ? options.action : null;
   if (!action) return null;
@@ -666,7 +674,6 @@ export function buildGitPromptFeedback(options = {}) {
     label,
     scopeText,
     text,
-    canViewText: text.length > 0,
     pendingId: options.pendingId ?? null,
   };
   if (status === 'failed') {
@@ -679,7 +686,6 @@ export function buildGitPromptFeedback(options = {}) {
       channelLabel: '',
       reason,
       manualCopyRequired: options.error?.code === 'MANUAL_CLIPBOARD_COPY_REQUIRED',
-      fullTextLabel: '查看原文',
       note: `复制「${label}」失败：${reason}。未写入剪贴板。`,
     };
   }
@@ -692,7 +698,6 @@ export function buildGitPromptFeedback(options = {}) {
     channelLabel: channel.label,
     reason: '',
     manualCopyRequired: false,
-    fullTextLabel: '核对全文',
     note: `已复制「${label}」提示词。范围：${scopeText || '见提示词全文'}。复制通道：${channel.label}。仅复制，不会发送、填入会话或触发执行。`,
   };
 }

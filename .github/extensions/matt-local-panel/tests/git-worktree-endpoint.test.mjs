@@ -19,7 +19,7 @@ const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-git-wt-sui
 after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 async function git(cwd, args) {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execFileAsync('git', ['-c', 'core.fsmonitor=false', ...args], {
     cwd,
     windowsHide: true,
     env: {
@@ -219,8 +219,8 @@ test('bare worktree entries are excluded from list and bare worktreeId or malfor
   // Create initial commit in a seed repo and push to bareDir
   const seed = await initGitRepo(t);
   await git(seed, ['push', bareDir, 'main']);
-  await git(bareDir, ['worktree', 'add', wtOne, 'main']);
-  await git(bareDir, ['worktree', 'add', '-b', 'side', wtTwo, 'main']);
+  await git(bareDir, ['--git-dir', bareDir, 'worktree', 'add', wtOne, 'main']);
+  await git(bareDir, ['--git-dir', bareDir, 'worktree', 'add', '-b', 'side', wtTwo, 'main']);
 
   const bareId = computeWorktreeId(bareDir);
 

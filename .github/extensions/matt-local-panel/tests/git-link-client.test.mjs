@@ -37,6 +37,7 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
 
   // 只从纯状态模块进入状态机，DOM 层不另造状态。
   for (const name of [
+    'prepareGitCommitLinkSource', 'syncGitCommitLinkTarget',
     'beginGitCommitLinkLookup', 'applyGitCommitLinkLookup', 'failGitCommitLinkLookup',
     'getGitLinkLauncher', 'openGitLinkTarget', 'openGitLinkBrowse', 'getGitLinkView',
     'selectGitLinkTicket', 'applyGitLinkTicketPreview', 'failGitLinkTicketPreview',
@@ -57,9 +58,10 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
     clientSource.indexOf('function openGitLinkFromLauncher(', clientSource.indexOf('async function loadGitCommitLinks(')),
   );
   assert.match(loadLinks, /if \(!detail\?\.hash \|\| isNarrowCanvas\(\)\) return;\s*const targetQuery = getSharedGitTargetQuery\(gitSharedContext\);/);
-  assert.match(loadLinks, /if \(!targetQuery\.associationsAvailable\) \{[\s\S]{0,160}TARGET_UNAVAILABLE/);
+  assert.match(loadLinks, /if \(!targetQuery\.associationsAvailable\) \{[\s\S]{0,260}refreshGitLinkAfterLookupChange\(\);\s*return;/);
+  assert.doesNotMatch(loadLinks.slice(0, loadLinks.indexOf('const expectedRoot')), /host\.transport\.getGitCommitLinks/);
   assert.doesNotMatch(loadLinks, /targetQuery\.available/);
-  assert.match(loadLinks, /target: targetQuery\.target,/);
+  assert.match(loadLinks, /\.\.\.gitLinkTargetOptions\(targetQuery\),/);
   assert.doesNotMatch(loadLinks, /gitTargetContext|gitState\.worktreeId|gitTicketLinkWorktreeId|snapshot\?\.root/);
   const openLauncher = clientSource.slice(
     clientSource.indexOf('function openGitLinkFromLauncher('),
@@ -76,26 +78,35 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
   assert.match(clientSource, /makeElement\('span', 'link-launch-status', launcher\.statusText\)/);
   assert.match(clientSource, /makeElement\('button', 'secondary-button link-launch-button', launcher\.buttonLabel\)/);
   assert.match(clientSource, /if \(launcher\.canAct\) \{/);
+  assert.match(clientSource, /if \(launcher\.canLookup\) \{/);
+  assert.match(clientSource, /button\.dataset\.gitAction = 'lookup-commit-links';/);
+  assert.match(clientSource, /if \(action === 'lookup-commit-links'\) \{[\s\S]{0,180}triggerGitCommitLinkLookup\(\);/);
+  assert.match(clientSource, /makeElement\('div', 'link-launch-actions'\)/);
   assert.match(clientSource, /data-git-link-trigger/);
 
   // 提交详情打开、重新打开与错误路径都驱动查询/作废；刷新仍走既有详情重取。
   const loadDetail = clientSource.slice(
     clientSource.indexOf('async function loadGitCommitDetail('),
-    clientSource.indexOf('function renderGitHistoryDetailPane(', clientSource.indexOf('async function loadGitCommitDetail(')),
+    clientSource.indexOf('async function loadGitCommits(', clientSource.indexOf('async function loadGitCommitDetail(')),
   );
   assert.ok(loadDetail.length > 0);
-  assert.match(loadDetail, /void loadGitCommitLinks\(gitState\.historyDetail\);/);
-  assert.match(loadDetail, /void loadGitCommitLinks\(result\);/);
+  assert.match(loadDetail, /prepareGitCommitLinkSourceForDetail\(gitState\.historyDetail\);/);
+  assert.match(loadDetail, /prepareGitCommitLinkSourceForDetail\(result\);/);
+  assert.doesNotMatch(loadDetail, /loadGitCommitLinks\(/);
   assert.match(loadDetail, /dropGitLinkSourceAndClose\('commit-changed'/);
   assert.match(loadDetail, /dropGitLinkSourceAndClose\('commit-detail-failed'/);
 
-  // 独立关联页：具名返回条、来源摘要、列表、歧义/隐藏说明、未解析原因与可复用预览。
+  // 独立关联页：具名返回条、来源摘要、列表、歧义/隐藏说明、未解析原因、可拖拽分隔条与可复用预览。
   const section = associationSection(clientSource);
   assert.match(section, /view\.returnBar\.label/);
   assert.match(section, /back\.dataset\.gitLinkAction = 'leave';/);
   assert.match(section, /data-git-link-ticket/);
   assert.match(section, /view\.lookup\.reasonDetails/);
   assert.match(section, /buildGitLinkUnresolvedPanel/);
+  assert.match(section, /createGitLinkSplitter\('rail', 'v'/);
+  assert.match(section, /applyGitLinkSplits\(browse\)/);
+  assert.match(clientSource, /setGitLinkSplit\(gitLinkState, id, clampGitSplit\(/);
+  assert.match(clientSource, /resetGitLinkSplit\(gitLinkState, id\)/);
   assert.match(section, /hiddenFromSource/);
   assert.match(section, /ambiguityNote/);
   assert.match(section, /renderMarkdown\(markdown, typeof preview\.markdown === 'string' \? preview\.markdown : '', null, null\)/);
@@ -127,6 +138,8 @@ test('ticket 07 client wiring: wide-only launcher, browse page, named return, sa
   assert.match(clientSource, /const targetFallback = fallbackSharedGitWorktree\(gitSharedContext, fallbackMessage\);/);
   assert.match(clientSource, /presentSharedGitWorktreeChange\(targetChange\);/);
   assert.match(clientSource, /presentSharedGitWorktreeChange\(targetFallback\);/);
+  assert.match(clientSource, /function prepareGitCommitLinkSourceForDetail\([\s\S]{0,260}abortGitLinkRequests\(\);/);
+  assert.match(clientSource, /function refreshGitView\(\)[\s\S]{0,600}invalidateGitLinkForRefresh\(\);[\s\S]{0,120}invalidateGitTicketLinkForRefresh\(\);/);
   assert.match(loadLinks, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
   assert.match(loadLinks, /if \(controller\?\.signal\?\.aborted\) return;/);
   assert.doesNotMatch(loadLinks, /GitAssociation|applyGitAssociationResult|beginGitAssociationRequest|clearGitAssociation/);
@@ -151,10 +164,11 @@ test('ticket 07 CSS and module registration: association layout only wide, safe 
   assert.ok(associationCssStart >= 0, 'styles.css 应包含关联页样式段');
   const associationCss = css.slice(associationCssStart);
   assert.doesNotMatch(associationCss, /@media \(max-width: 800px\)/, '关联页样式不得为窄栏添加新布局');
-  assert.match(associationCss, /\.link-browse\s*\{[\s\S]{0,260}grid-template-columns:\s*minmax\(280px, 38%\) minmax\(0, 1fr\)/);
+  assert.match(associationCss, /\.link-browse\s*\{[\s\S]{0,260}grid-template-columns:\s*var\(--link-rail-w, 340px\) 6px minmax\(280px, 1fr\)/);
   assert.match(associationCss, /\.link-preview-body\s*\{[^}]*overflow:\s*auto/);
   assert.match(associationCss, /\.link-rail\s*\{[^}]*overflow:\s*auto/);
   assert.match(associationCss, /\.link-item\.is-active\s*\{/);
+  assert.match(css, /\.link-launch-actions\s*\{[^}]*display:\s*flex[^}]*margin-left:\s*auto/);
   assert.match(associationCss, /\.link-hidden-note/);
   assert.match(associationCss, /\.link-badge-ambig/);
   // 强制颜色与焦点可见度接入既有的 Git forced-colors 块（保持既有静态契约）。
@@ -170,4 +184,23 @@ test('ticket 07 CSS and module registration: association layout only wide, safe 
   assert.match(server, /\['\/git-link-view-state\.mjs',\s*'git-link-view-state\.mjs',\s*'text\/javascript; charset=utf-8'\]/);
   assert.match(antigravityBuild, /FORBIDDEN_PLUGIN_FILES[\s\S]*?'git-link-view-state\.mjs'/);
   assert.match(searchTest, /'git-link-view-state\.mjs'/);
+});
+
+test('hovering an association ticket row keeps a light tint instead of the global solid button green', async () => {
+  const { css } = await readSources();
+
+  // .link-item 是 <button>：全局 button:hover 的 --accent-hover 实心深底特异性 (0,2,1)，
+  // 曾经压过 .link-item:hover (0,2,0)，悬停时整行变成深绿底、正文发闷。
+  const hoverRule = css.match(/\.link-item:hover:not\(:disabled\) \{[^}]*\}/)?.[0] ?? '';
+  assert.ok(hoverRule, '关联票据行有自己的悬停规则');
+  assert.match(hoverRule, /background:\s*var\(--hover-bg\)/, '悬停只换一层浅色底');
+  assert.match(hoverRule, /color:\s*var\(--hover-ink\)/);
+  assert.doesNotMatch(hoverRule, /--accent-hover|--on-accent/, '不套用全局实心强调色按钮');
+  assert.match(hoverRule, /transform:\s*none;/, '不位移');
+  assert.match(hoverRule, /box-shadow:\s*none;/, '不加硬投影');
+
+  // 选中行悬停时仍保持选中底色与强调描边。
+  const activeRule = css.match(/\.link-item\.is-active:hover:not\(:disabled\) \{[^}]*\}/)?.[0] ?? '';
+  assert.ok(activeRule, '选中态另有覆盖悬停的规则');
+  assert.match(activeRule, /background:\s*var\(--accent-soft\)/);
 });

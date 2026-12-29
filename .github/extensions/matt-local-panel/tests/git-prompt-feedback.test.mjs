@@ -59,7 +59,7 @@ function actionFor(actionId) {
   return { state };
 }
 
-test('成功结果条写明动作、范围、真实通道，并保留逐字原文供核对全文', async () => {
+test('成功反馈写明动作、范围与真实通道，供全局浮动提示展示', async () => {
   const { getGitPromptAction } = await import('../git-prompt-model.mjs');
   const { state } = actionFor('reviewFile');
   const action = getGitPromptAction({
@@ -83,15 +83,15 @@ test('成功结果条写明动作、范围、真实通道，并保留逐字原�
   assert.equal(feedback.text, action.text);
   assert.equal(feedback.channel.channel, 'browser');
   assert.equal(feedback.channelLabel, '浏览器剪贴板（navigator.clipboard.writeText）');
-  assert.equal(feedback.fullTextLabel, '核对全文');
-  assert.equal(feedback.canViewText, true);
+  assert.equal('fullTextLabel' in feedback, false);
+  assert.equal('canViewText' in feedback, false);
   assert.match(feedback.note, /审查此文件/);
   assert.match(feedback.note, /仅限文件 src\/a\.js 的已暂存部分/);
   assert.match(feedback.note, /浏览器剪贴板/);
   assert.doesNotMatch(feedback.note, /失败/);
 });
 
-test('失败结果保留真实原因与原文，不声称已复制，手动复制标记透传', async () => {
+test('失败反馈保留真实原因与手动复制标记，不声称已复制', async () => {
   const { getGitPromptAction } = await import('../git-prompt-model.mjs');
   const { state } = actionFor('commitStaged');
   const action = getGitPromptAction({
@@ -107,8 +107,8 @@ test('失败结果保留真实原因与原文，不声称已复制，手动复�
   assert.equal(feedback.channel, null);
   assert.equal(feedback.channelLabel, '');
   assert.equal(feedback.text, action.text);
-  assert.equal(feedback.canViewText, true);
-  assert.equal(feedback.fullTextLabel, '查看原文');
+  assert.equal('fullTextLabel' in feedback, false);
+  assert.equal('canViewText' in feedback, false);
   assert.equal(feedback.reason, 'Codex 桌面端通道拒绝写入');
   assert.equal(feedback.manualCopyRequired, true);
   assert.match(feedback.note, /复制「提交已暂存」失败/);
@@ -116,7 +116,7 @@ test('失败结果保留真实原因与原文，不声称已复制，手动复�
   assert.doesNotMatch(feedback.note, /已复制/);
 });
 
-test('未报告通道的成功结果不得伪称浏览器剪贴板，生成失败无原文时不提供查看原文', async () => {
+test('未报告通道的成功结果不得伪称浏览器剪贴板，生成失败无原文时仍给出明确失败原因', async () => {
   const { getGitPromptAction } = await import('../git-prompt-model.mjs');
   const { state } = actionFor('reviewAll');
   const action = getGitPromptAction({
@@ -139,7 +139,7 @@ test('未报告通道的成功结果不得伪称浏览器剪贴板，生成失�
   });
   assert.equal(failed.status, 'failed');
   assert.equal(failed.text, '');
-  assert.equal(failed.canViewText, false);
+  assert.match(failed.note, /没有未提交改动/);
 });
 
 test('失败结果随其待用提示词作废，已复制成功结果不再追踪作废', () => {

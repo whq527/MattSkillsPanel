@@ -43,7 +43,8 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
 
   // 只经纯状态模型驱动，不另造状态机。
   for (const name of [
-    'createGitTicketLinkViewState', 'beginGitTicketLinkLookup', 'applyGitTicketLinkLookup',
+    'createGitTicketLinkViewState', 'prepareGitTicketLinkSource', 'syncGitTicketLinkTarget',
+    'beginGitTicketLinkLookup', 'applyGitTicketLinkLookup',
     'failGitTicketLinkLookup', 'getGitTicketLinkLauncher', 'getGitTicketLinkView',
     'openGitTicketLinkTarget', 'openGitTicketLinkBrowse', 'leaveGitTicketLinkView',
     'selectGitTicketLinkCommit', 'selectGitTicketLinkFile', 'applyGitTicketLinkCommitDetail',
@@ -69,20 +70,22 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(renderPreview, /if \(item\.kind === 'ticket' && !isNarrowCanvas\(\)\) \{[\s\S]{0,260}const linkSlot = makeElement\('div', 'gx-link-slot ticket-link-slot'\);[\s\S]{0,160}fillGitTicketLinkLauncherSlot\(linkSlot\);[\s\S]{0,80}preview\.appendChild\(linkSlot\);/);
   assert.match(renderPreview, /preview\.appendChild\(linkSlot\);[\s\S]*const body = makeElement\('div', 'markdown-body'\);/);
 
-  // 打开票据预览时异步查询；重新打开或手动刷新（loadPreview 重入）自然重查；非票据/离开预览丢弃来源。
+  // 打开票据预览只准备待触发来源；重新打开或手动刷新（loadPreview 重入）回到待触发；非票据/离开预览丢弃来源。
   const loadPreview = functionBlock(clientSource, 'async function loadPreview(', 'function renderPreviewSearchHighlight(');
-  assert.match(loadPreview, /if \(nextRecord\?\.kind === 'ticket' && !isNarrowCanvas\(\)\) \{[\s\S]{0,120}void loadGitTicketLinks\(nextRecord\);/);
-  assert.match(loadPreview, /dropGitTicketLinkSourceForPreview\(\);/);
+  assert.match(loadPreview, /if \(nextRecord\?\.kind !== 'ticket' \|\| isNarrowCanvas\(\)\) \{[\s\S]{0,120}dropGitTicketLinkSourceForPreview\(\);/);
+  assert.match(loadPreview, /prepareGitTicketLinkSourceForRecord\(nextRecord\);/);
+  assert.doesNotMatch(loadPreview.slice(0, loadPreview.indexOf('try {')), /loadGitTicketLinks\(/);
   const loadLinks = functionBlock(clientSource, 'async function loadGitTicketLinks(', 'function openGitTicketLinkFromLauncher(');
   assert.match(loadLinks, /if \(!sourceRecord \|\| sourceRecord\.kind !== 'ticket' \|\| isNarrowCanvas\(\)\) return;\s*const targetQuery = getSharedGitTargetQuery\(gitSharedContext\);/);
   assert.match(loadLinks, /const expectedRoot = targetQuery\.projectRoot;/);
   assert.match(loadLinks, /const worktreeId = targetQuery\.worktreeId;/);
-  assert.match(loadLinks, /target: targetQuery\.target,/);
+  assert.match(loadLinks, /\.\.\.gitLinkTargetOptions\(targetQuery\),/);
   assert.match(loadLinks, /beginGitTicketLinkLookup\(gitTicketLinkState, \{/);
   assert.doesNotMatch(loadLinks, /gitTargetContext|snapshot\?\.root|gitTicketLinkWorktreeId|gitState\.worktreeId/);
   assert.match(loadLinks, /sourceList: buildGitTicketLinkSourceListSnapshot\(\)/);
   assert.match(loadLinks, /host\.transport\.getGitTicketLinks\(\s*\{[\s\S]{0,140}id: source\.id/);
-  assert.match(loadLinks, /if \(!targetQuery\.associationsAvailable\) \{[\s\S]{0,160}TARGET_UNAVAILABLE/);
+  assert.match(loadLinks, /if \(!targetQuery\.associationsAvailable\) \{[\s\S]{0,420}refreshGitTicketLinkAfterLookupChange\(\);\s*return;/);
+  assert.doesNotMatch(loadLinks.slice(0, loadLinks.indexOf('const expectedRoot')), /host\.transport\.getGitTicketLinks/);
   assert.doesNotMatch(loadLinks, /targetQuery\.available/);
   assert.doesNotMatch(loadLinks, /GitAssociation|applyGitAssociationResult|beginGitAssociationRequest|clearGitAssociation/);
   assert.match(loadLinks, /if \(!isSharedGitTargetRequestCurrent\(gitSharedContext, \{ targetGeneration: expectedTargetGeneration, projectRoot: expectedRoot \}\)\) return;/);
@@ -100,7 +103,14 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(launcher, /makeElement\('button', 'secondary-button link-launch-button', launcher\.buttonLabel\)/);
   assert.match(launcher, /button\.dataset\.gitTicketLinkLaunchAction = launcher\.action;/);
   assert.match(launcher, /data-git-ticket-link-trigger/);
+  assert.match(launcher, /if \(launcher\.canLookup\) \{/);
+  assert.match(launcher, /button\.dataset\.gitTicketLinkLookup = 'true';/);
+  assert.match(launcher, /const actions = makeElement\('div', 'link-launch-actions'\);/);
+  assert.match(launcher, /actions\.appendChild\(button\);/);
+  assert.match(launcher, /if \(actions\.childElementCount > 0\) bar\.appendChild\(actions\);/);
   const clickHandler = functionBlock(clientSource, "ticketLinkView.addEventListener('click'", 'window.matchMedia?.');
+  assert.match(clickHandler, /\[data-git-ticket-link-lookup\]/);
+  assert.match(clickHandler, /triggerGitTicketLinkLookup\(\)/);
   assert.match(clickHandler, /\[data-git-ticket-link-trigger\]/);
   assert.match(clickHandler, /actionBtn\.dataset\.gitTicketLinkLaunchAction/);
   assert.match(clickHandler, /openGitTicketLinkFromLauncher\(launchAction, actionBtn\.dataset\.gitTicketLinkTargetHash \|\| null\)/);
@@ -115,14 +125,13 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(openLauncher, /ticketLinkView\.querySelector\('\[data-git-ticket-link-action="leave"\]'\)\?\.focus\(\{ preventScroll: true \}\);/);
   assert.match(openLauncher, /if \(result\.activeCommitHash && result\.detailGeneration\) void runGitTicketLinkCommitDetail\(result\.activeCommitHash, result\.detailGeneration\);/);
 
-  // 关联浏览页沿用真实 Git 历史页结构：顶部来源票据/观测工作树、具名返回、上半列表、下半摘要+文件+Diff、分栏滚动。
+  // 关联浏览页沿用真实 Git 历史页结构：顶部返回条右侧紧邻手动重查，不渲染大块来源摘要面板。
   const renderPage = functionBlock(clientSource, 'function renderGitTicketLinkPage(', 'function updateGitTicketLinkSelectionDom(');
   assert.match(renderPage, /const view = getGitTicketLinkView\(gitTicketLinkState\);/);
   assert.match(renderPage, /view\.returnBar\.label/);
   assert.match(renderPage, /back\.dataset\.gitTicketLinkAction = 'leave';/);
-  assert.match(renderPage, /view\.sourceLabel/);
-  assert.match(renderPage, /观测工作树/);
-  assert.match(renderPage, /view\.worktreeId/);
+  assert.match(renderPage, /bar\.appendChild\(back\);\s*if \(lookupButton\) bar\.appendChild\(lookupButton\);/);
+  assert.doesNotMatch(renderPage, /ticket-link-source/);
   assert.match(renderPage, /view\.lookup\.reasonDetails/);
   assert.match(renderPage, /buildGitLinkUnresolvedPanel\(view\.lookup\)/);
   assert.match(renderPage, /makeElement\('div', 'gx gx-v-D ticket-link-gx'\)/);
@@ -142,6 +151,8 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.match(renderPage, /createTicketLinkSplitter\('h', 'h'/);
   assert.match(renderPage, /applyGitTicketLinkSplits\(gx\)/);
   assert.match(renderPage, /view\.lookup\.status === 'loading'/);
+  assert.match(renderPage, /view\.canLookup\s*\?/);
+  assert.match(renderPage, /lookupButton\.dataset\.gitTicketLinkLookup = 'true';/);
   const detailPane = functionBlock(clientSource, 'function renderGitTicketLinkDetailPane(', 'function renderGitTicketLinkDiffPane(');
   assert.match(detailPane, /view\.detail/);
   assert.match(detailPane, /view\.activeTarget/);
@@ -245,12 +256,15 @@ test('ticket 08 client wiring: ticket preview launcher, independent commit brows
   assert.doesNotMatch(renderSnapshot, /switchGitTicketLinkProject\(|switchGitLinkProject\(/);
   assert.match(renderSnapshot, /dropGitTicketLinkSourceForPreview\(\);/);
 
-  // 切换观测工作树/失效回退：保留票据与预览，作废旧提交/列表/在途/返回目标并按新工作树重查。
+  // 切换观测工作树/失效回退：浏览页保留当前票据与具名返回、清空旧提交并等待用户手动重查。
   const worktree = functionBlock(clientSource, 'function presentSharedGitWorktreeChange(', 'function leaveGitLinkPage(');
   assert.match(worktree, /const ticketChange = sharedChange\?\.ticketChange \|\| \{\};/);
   assert.match(worktree, /abortGitTicketLinkRequests\(\);/);
-  assert.match(worktree, /hideGitTicketLinkViewDom\(\);/);
-  assert.match(worktree, /if \(ticketChange\.startLookup && ticketChange\.source && targetQuery\.associationsAvailable\) \{[\s\S]{0,120}void loadGitTicketLinks\(ticketChange\.source\);/);
+  assert.match(worktree, /if \(gitTicketLinkState\.page === 'browse'\) \{[\s\S]{0,120}renderGitTicketLinkPage\(\);/);
+  assert.match(worktree, /if \(ticketChange\.invalidated \|\| sharedChange\?\.hadTicketSource\) \{/);
+  assert.doesNotMatch(worktree, /loadGitTicketLinks\(/);
+  assert.match(clientSource, /function prepareGitTicketLinkSourceForRecord\([\s\S]{0,260}abortGitTicketLinkRequests\(\);/);
+  assert.match(clientSource, /function refreshWorkspace\(\)[\s\S]{0,800}invalidateGitTicketLinkForRefresh\(\);[\s\S]{0,120}invalidateGitLinkForRefresh\(\);/);
   assert.match(clientSource, /switchSharedGitWorktree\(gitSharedContext, target\.id\)/);
   assert.match(clientSource, /fallbackSharedGitWorktree\(gitSharedContext, fallbackMessage\)/);
   assert.match(clientSource, /applySharedGitWorktreeChange\(gitSharedContext, \{/);
@@ -288,7 +302,9 @@ test('ticket 08 CSS: launcher slot and browse layout only added after wide media
   const sectionCss = css.slice(sectionStart);
   assert.match(sectionCss, /\.ticket-link-slot\s*\{/);
   assert.match(sectionCss, /\.ticket-link-gx\s*\{/);
-  assert.match(sectionCss, /\.ticket-link-source\s*\{/);
+  assert.doesNotMatch(sectionCss, /\.ticket-link-source\b/);
+  assert.match(sectionCss, /\.ticket-link-reason-list\s*\{[^}]*max-height:/);
+  assert.match(sectionCss, /\.ticket-link-view \.link-unresolved\s*\{[^}]*max-height:/);
   assert.match(sectionCss, /\.ticket-link-row-note\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
   assert.match(sectionCss, /\.ticket-link-row-note\.is-hidden-note\s*\{[^}]*color:\s*var\(--warning\)/);
   assert.match(sectionCss, /\.ticket-link-list-scroll\s*\{[^}]*overflow:\s*auto/);

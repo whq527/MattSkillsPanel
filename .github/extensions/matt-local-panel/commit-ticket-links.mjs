@@ -25,6 +25,7 @@ const COMMIT_METADATA_FORMAT = '%H%x00%P%x00%an%x00%ae%x00%at%x00%aI%x00%ct%x00%
 const CONTEXT_MAX_LENGTH = 400;
 const TICKET_PREFIX_CHAR = /[A-Za-z0-9_./-]/;
 const SHA_PATTERN = /(?<![0-9A-Za-z_])[0-9a-fA-F]{7,40}(?![0-9A-Za-z_])/g;
+const REFERENCE_DISAMBIGUATE_BATCH_SIZE = 64;
 
 function assertReadyLinkTarget(target) {
   if (!target.ok) {
@@ -417,6 +418,24 @@ function createCommitReferenceResolver(target, gitOptions) {
     return inScope;
   };
 
+  const parseDisambiguatedObjectIds = (stdout) => [...new Set(
+    stdout
+      .split('\n')
+      .map((line) => line.trim().toLowerCase())
+      .filter((line) => /^[0-9a-f]{40}$/.test(line)),
+  )];
+
+  const resolveMatchedCommits = async (commitIds) => {
+    if (commitIds.length === 0) return { kind: 'unresolved', reason: 'commit-not-found' };
+    const scoped = [];
+    for (const oid of commitIds) {
+      if (await touchesScope(oid)) scoped.push(oid);
+    }
+    if (scoped.length === 0) return { kind: 'unresolved', reason: 'outside-project-directory' };
+    if (scoped.length === 1) return { kind: 'commit', hash: scoped[0] };
+    return { kind: 'ambiguous', hashes: scoped.sort() };
+  };
+
   const resolve = (rawReference) => {
     const reference = String(rawReference).toLowerCase();
     if (referenceCache.has(reference)) return referenceCache.get(reference);
@@ -434,32 +453,58 @@ function createCommitReferenceResolver(target, gitOptions) {
         throw new RequestError(500, error instanceof Error ? error.message : String(error));
       }
       if (disambiguated.exitCode !== 0) return { kind: 'unresolved', reason: 'commit-not-found' };
-      const objectIds = [...new Set(
-        disambiguated.stdout
-          .split('\n')
-          .map((line) => line.trim().toLowerCase())
-          .filter((line) => /^[0-9a-f]{40}$/.test(line)),
-      )];
+      const objectIds = parseDisambiguatedObjectIds(disambiguated.stdout);
       const commitIds = [];
       for (const oid of objectIds) {
         if (await catFileType(oid) === 'commit') commitIds.push(oid);
       }
-      if (commitIds.length === 0) return { kind: 'unresolved', reason: 'commit-not-found' };
-      const scoped = [];
-      for (const oid of commitIds) {
-        if (await touchesScope(oid)) scoped.push(oid);
-      }
-      if (scoped.length === 0) return { kind: 'unresolved', reason: 'outside-project-directory' };
-      if (scoped.length === 1) return { kind: 'commit', hash: scoped[0] };
-      return { kind: 'ambiguous', hashes: scoped.sort() };
+      return resolveMatchedCommits(commitIds);
     })();
     referenceCache.set(reference, promise);
     return promise;
   };
 
+  // 批量消歧消息中互不重复的短 SHA：一条 git rev-parse 可携带多个 --disambiguate，避免每个十六进制串各拉起一次进程。
+  const resolveMany = async (rawReferences) => {
+    const references = [...new Set(
+      (Array.isArray(rawReferences) ? rawReferences : [])
+        .map((reference) => String(reference).toLowerCase())
+        .filter((reference) => /^[0-9a-f]{7,39}$/.test(reference) && !referenceCache.has(reference)),
+    )];
+    for (let start = 0; start < references.length; start += REFERENCE_DISAMBIGUATE_BATCH_SIZE) {
+      const batch = references.slice(start, start + REFERENCE_DISAMBIGUATE_BATCH_SIZE);
+      let disambiguated;
+      try {
+        disambiguated = await runGit(
+          ['rev-parse', ...batch.map((reference) => `--disambiguate=${reference}`)],
+          { cwd, ...gitOptions },
+        );
+      } catch (error) {
+        throw new RequestError(500, error instanceof Error ? error.message : String(error));
+      }
+      if (disambiguated.exitCode !== 0) {
+        for (const reference of batch) {
+          if (!referenceCache.has(reference)) {
+            referenceCache.set(reference, Promise.resolve({ kind: 'unresolved', reason: 'commit-not-found' }));
+          }
+        }
+        continue;
+      }
+      const objectIds = parseDisambiguatedObjectIds(disambiguated.stdout);
+      for (const reference of batch) {
+        const commitIds = [];
+        for (const oid of objectIds) {
+          if (oid.startsWith(reference) && await catFileType(oid) === 'commit') commitIds.push(oid);
+        }
+        const resolution = await resolveMatchedCommits(commitIds);
+        referenceCache.set(reference, Promise.resolve(resolution));
+      }
+    }
+  };
+
   const readMetadata = (hash) => readCommitMetadata(target, hash, gitOptions, metadataCache);
 
-  return { resolve, readMetadata, cwd };
+  return { resolve, resolveMany, readMetadata, cwd };
 }
 
 function commitSourceEntry(reference, sourceSide, origin, referenceType) {
@@ -603,11 +648,13 @@ export async function getCommitLinks(confirmedRoot, {
   }
 
   // 反查当前项目快照中全部票据的缓存正文与评论：找出指向本次提交的 SHA 引用。
+  const targetHash = commit.hash.toLowerCase();
   for (const ticket of Array.isArray(snapshot.tickets) ? snapshot.tickets : []) {
     const cached = bodies && typeof bodies.get === 'function' ? bodies.get(ticket.id) : null;
     if (!cached || typeof cached.markdown !== 'string') continue;
     for (const occurrence of scanTicketShaReferences(cached.markdown)) {
       if (occurrence.crossRepo) continue;
+      if (!targetHash.startsWith(occurrence.raw.toLowerCase())) continue;
       const resolution = await resolver.resolve(occurrence.raw);
       const source = {
         sourceSide: 'ticket',
@@ -935,7 +982,9 @@ export async function getTicketLinks(confirmedRoot, {
 
   const cached = bodies && typeof bodies.get === 'function' ? bodies.get(ticket.id) : null;
   if (cached && typeof cached.markdown === 'string') {
-    for (const occurrence of scanTicketShaReferences(cached.markdown)) {
+    const occurrences = scanTicketShaReferences(cached.markdown);
+    await resolver.resolveMany(occurrences.filter((occurrence) => !occurrence.crossRepo).map((occurrence) => occurrence.raw));
+    for (const occurrence of occurrences) {
       ticketShaReferences += 1;
       const source = {
         sourceSide: 'ticket',

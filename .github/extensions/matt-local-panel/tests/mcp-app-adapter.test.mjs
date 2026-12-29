@@ -29,7 +29,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 async function runGit(cwd, ...args) {
-  const { stdout } = await execFileAsync('git', args, { cwd, windowsHide: true });
+  const { stdout } = await execFileAsync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, windowsHide: true });
   return stdout;
 }
 

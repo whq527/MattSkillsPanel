@@ -92,7 +92,7 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     assert.match(appHtmlText, /max-width:\s*800px/, 'Codex app.html preserves narrow-mode breakpoint');
     assert.match(appHtmlText, /gx-rowacts/, 'Codex app.html bundles narrow-mode selected-row actions');
     assert.match(appHtmlText, /窄栏仅展示未提交文件清单/, 'Codex app.html bundles git-view-state.mjs narrow hint');
-    for (const marker of ['提交已暂存', '审查此文件', '总结此文件', '复制审查提示词', '核对全文', '提交关联票据', '票据关联提交', '关联票据浏览', '关联提交浏览']) {
+    for (const marker of ['提交已暂存', '审查此文件', '总结此文件', '复制审查提示词', '提交关联票据', '票据关联提交', '关联票据浏览', '关联提交浏览']) {
       assert.ok(appHtmlText.includes(marker), `Codex app.html must bundle Git prompt/link feature text: ${marker}`);
     }
     assert.doesNotMatch(appHtmlText, /panel_git_open_file/, 'Codex app.html must not reference panel_git_open_file');

@@ -15,7 +15,7 @@ const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-git-suite-
 after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 async function git(cwd, args) {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execFileAsync('git', ['-c', 'core.fsmonitor=false', ...args], {
     cwd,
     windowsHide: true,
     env: {
@@ -548,12 +548,13 @@ test('Git per-instance concurrency limiter caps simultaneous git operations at 2
   assert.equal(peak, 2, '单实例同时在途的 Git 查询上限应为 2');
   assert.equal(gates.length, 2, '第 3 个并发 Git 请求应排队等待');
 
-  while (gates.length > 0 || active > 0) {
-    const next = gates.shift();
-    if (next) next();
+  let settled = false;
+  const all = Promise.all(reqs).finally(() => { settled = true; });
+  while (!settled || gates.length > 0 || active > 0) {
+    for (const release of gates.splice(0)) release();
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  const results = await Promise.all(reqs);
+  const results = await all;
   for (const res of results) assert.equal(res.status, 200);
 });
 

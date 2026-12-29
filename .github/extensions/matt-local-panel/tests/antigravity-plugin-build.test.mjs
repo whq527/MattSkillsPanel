@@ -220,7 +220,7 @@ test('buildAntigravityPlugin outputs a clean, valid, self-contained plugin bundl
   assert.match(builtAppHtml, /max-width:\s*800px/, 'app.html 应保留窄栏断点样式');
   assert.match(builtAppHtml, /gx-rowacts/, 'app.html 应打包窄栏选中行快捷动作样式与逻辑');
   assert.match(builtAppHtml, /窄栏仅展示未提交文件清单/, 'app.html 应打包 git-view-state.mjs 窄栏提示文案');
-  for (const marker of ['提交已暂存', '审查此文件', '总结此文件', '复制审查提示词', '核对全文', '提交关联票据', '票据关联提交', '关联票据浏览', '关联提交浏览']) {
+  for (const marker of ['提交已暂存', '审查此文件', '总结此文件', '复制审查提示词', '提交关联票据', '票据关联提交', '关联票据浏览', '关联提交浏览']) {
     assert.ok(builtAppHtml.includes(marker), `app.html 应打包 Git 提示词/关联浏览功能文案：${marker}`);
   }
   assert.doesNotMatch(builtAppHtml, /panel_git_open_file/, 'app.html 不得包含任意源码打开 MCP 工具');

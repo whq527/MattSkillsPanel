@@ -173,6 +173,7 @@ function runGitChildProcess(fullArgs, {
     let timedOut = false;
     let byteExceeded = false;
     let stopped = false;
+    let pendingError = null;
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let timer = null;
@@ -211,8 +212,16 @@ function runGitChildProcess(fullArgs, {
 
     timer = setTimeout(() => {
       if (settled) return;
-      timedOut = true;
       killChildProcess(child);
+      if (pendingError) {
+        finish(null, pendingError);
+        return;
+      }
+      if ((streamMode && (stopped || byteExceeded)) || (!streamMode && byteExceeded && allowTruncate)) {
+        finish(0);
+        return;
+      }
+      timedOut = true;
       if (streamMode) {
         finish(null);
       } else {
@@ -225,59 +234,58 @@ function runGitChildProcess(fullArgs, {
       finish(null, mapGitSpawnError(error, 'run'));
     });
 
+    const takeWithinLimit = (chunk) => {
+      if (stdoutBytes + chunk.length > maxBytes) {
+        const remaining = Math.max(0, maxBytes - stdoutBytes);
+        stdoutBytes = maxBytes;
+        return {
+          slice: remaining > 0 ? chunk.subarray(0, remaining) : Buffer.alloc(0),
+          hitLimit: true,
+        };
+      }
+      stdoutBytes += chunk.length;
+      return { slice: chunk, hitLimit: false };
+    };
+
     child.stdout?.on('data', (chunk) => {
-      if (settled) return;
+      if (settled || pendingError) return;
       if (streamMode) {
         if (timedOut || byteExceeded || stopped) return;
-        let slice = chunk;
-        let hitBytes = false;
-        if (stdoutBytes + chunk.length > maxBytes) {
-          const remaining = Math.max(0, maxBytes - stdoutBytes);
-          slice = remaining > 0 ? chunk.subarray(0, remaining) : Buffer.alloc(0);
-          stdoutBytes = maxBytes;
-          hitBytes = true;
-        } else {
-          stdoutBytes += chunk.length;
-        }
+        const { slice, hitLimit } = takeWithinLimit(chunk);
         if (slice.length > 0) {
           let stop = false;
           try {
             stop = typeof onStdout === 'function' ? onStdout(slice) === 'stop' : false;
           } catch (error) {
+            pendingError = new GitExecutionError('EXEC_ERROR', error instanceof Error ? error.message : String(error), { cause: error });
             killChildProcess(child);
-            finish(null, new GitExecutionError('EXEC_ERROR', error instanceof Error ? error.message : String(error), { cause: error }));
             return;
           }
           if (stop) {
             stopped = true;
             killChildProcess(child);
-            finish(0);
             return;
           }
         }
-        if (hitBytes) {
+        if (hitLimit) {
           byteExceeded = true;
           killChildProcess(child);
-          finish(0);
         }
         return;
       }
       if (byteExceeded) return;
-      if (stdoutBytes + chunk.length > maxBytes) {
+      const { slice, hitLimit } = takeWithinLimit(chunk);
+      if (hitLimit) {
         byteExceeded = true;
         if (allowTruncate) {
-          const remaining = Math.max(0, maxBytes - stdoutBytes);
-          if (remaining > 0) stdoutChunks.push(chunk.subarray(0, remaining));
-          stdoutBytes = maxBytes;
-          killChildProcess(child);
+          if (slice.length > 0) stdoutChunks.push(slice);
         } else {
-          killChildProcess(child);
-          finish(null, new GitExecutionError('BYTE_LIMIT', `Git 输出超过安全上限（${Math.round(maxBytes / (1024 * 1024))} MiB），已中止读取。`));
+          pendingError = new GitExecutionError('BYTE_LIMIT', `Git 输出超过安全上限（${Math.round(maxBytes / (1024 * 1024))} MiB），已中止读取。`);
         }
+        killChildProcess(child);
         return;
       }
-      stdoutBytes += chunk.length;
-      stdoutChunks.push(chunk);
+      stdoutChunks.push(slice);
     });
 
     child.stderr?.on('data', (chunk) => {
@@ -290,11 +298,15 @@ function runGitChildProcess(fullArgs, {
 
     child.once('close', (code) => {
       if (settled) return;
-      if (streamMode) {
-        finish(code ?? 1);
+      if (pendingError) {
+        finish(null, pendingError);
         return;
       }
-      finish(code ?? (byteExceeded ? 0 : 1));
+      if (streamMode) {
+        finish((stopped || byteExceeded) ? 0 : (code ?? 1));
+        return;
+      }
+      finish(byteExceeded ? 0 : (code ?? 1));
     });
   });
 }
@@ -2199,214 +2211,86 @@ async function streamGitLogSearch(args, {
 }) {
   const queryLower = query.toLowerCase();
   const neededMatches = skip + limit + 1;
+  let earlyStopped = false;
+  let searchTruncated = false;
+  let scannedCount = 0;
+  let pending = Buffer.alloc(0);
+  let fields = [];
+  const matched = [];
 
-  if (typeof gitRunner === 'function') {
-    let result;
-    try {
-      result = await runGit(args, {
-        cwd,
-        timeoutMs,
-        maxBytes,
-        allowTruncate: true,
-        env,
-        gitRunner,
-      });
-    } catch (error) {
-      if (error instanceof GitExecutionError && (error.gitCode === 'TIMEOUT' || error.gitCode === 'BYTE_LIMIT')) {
-        return { commits: [], hasMore: false, searchTruncated: true, scannedCount: 0 };
-      }
-      throw error;
-    }
-
-    if (result.exitCode !== 0 && !result.truncated) {
-      if (isUnbornLogStderr(result.stderr)) {
-        return { commits: [], hasMore: false, searchTruncated: false, scannedCount: 0 };
-      }
-      const classified = classifyGitError(result.stderr);
-      const err = new RequestError(500, classified.message);
-      if (classified.errorCode) err.code = classified.errorCode;
-      throw err;
-    }
-
-    const records = parseNulDelimitedCommits(result.stdoutBuffer);
-    const matched = [];
-    let scannedCount = 0;
-    let searchTruncated = Boolean(result.truncated);
-
-    for (const record of records) {
-      if (scannedCount >= maxScan) {
-        searchTruncated = true;
-        break;
-      }
-      scannedCount += 1;
-      if (matchesCommitQuery(record, queryLower)) {
-        matched.push(record.summary);
-        if (matched.length >= neededMatches) {
-          searchTruncated = false;
-          break;
-        }
-      }
-    }
-
-    return {
-      commits: matched.slice(skip, skip + limit),
-      hasMore: matched.length > skip + limit,
-      searchTruncated,
-      scannedCount,
-    };
-  }
-
-  const fullArgs = [...GIT_FIXED_PREFIX_ARGS, ...args];
-  const gitEnv = buildGitEnv(env);
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let earlyStopped = false;
-    let searchTruncated = false;
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let scannedCount = 0;
-    let pending = Buffer.alloc(0);
-    let fields = [];
-    const matched = [];
-    const stderrChunks = [];
-
-    let child;
-    try {
-      child = spawn('git', fullArgs, {
-        shell: false,
-        windowsHide: true,
-        cwd,
-        env: gitEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (error) {
-      if (error?.code === 'ENOENT') {
-        reject(new GitExecutionError('GIT_UNAVAILABLE', '未检测到可用的 git 可执行文件。', { cause: error }));
-      } else {
-        reject(new GitExecutionError('EXEC_ERROR', `无法启动 git：${error.message}`, { cause: error }));
-      }
-      return;
-    }
-
-    const finishResolve = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({
-        commits: matched.slice(skip, skip + limit),
-        hasMore: matched.length > skip + limit,
-        searchTruncated,
-        scannedCount,
-      });
-    };
-
-    const finishReject = (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
-    };
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      searchTruncated = true;
-      killChildProcess(child);
-      finishResolve();
-    }, timeoutMs);
-    timer.unref?.();
-
-    child.once('error', (error) => {
-      if (error?.code === 'ENOENT') {
-        finishReject(new GitExecutionError('GIT_UNAVAILABLE', '未检测到可用的 git 可执行文件。', { cause: error }));
-      } else {
-        finishReject(new GitExecutionError('EXEC_ERROR', `Git 执行失败：${error.message}`, { cause: error }));
-      }
-    });
-
-    child.stdout?.on('data', (chunk) => {
-      if (settled || earlyStopped || searchTruncated) return;
-
-      let slice = chunk;
-      let hitBytes = false;
-      if (stdoutBytes + chunk.length > maxBytes) {
-        const remaining = Math.max(0, maxBytes - stdoutBytes);
-        slice = remaining > 0 ? chunk.subarray(0, remaining) : Buffer.alloc(0);
-        stdoutBytes = maxBytes;
-        hitBytes = true;
-      } else {
-        stdoutBytes += chunk.length;
-      }
-
-      if (slice.length > 0) {
-        pending = pending.length > 0 ? Buffer.concat([pending, slice]) : slice;
-        let offset = 0;
-        while (offset < pending.length) {
-          const nulIndex = pending.indexOf(0, offset);
-          if (nulIndex < 0) break;
-          fields.push(pending.subarray(offset, nulIndex).toString('utf8'));
-          offset = nulIndex + 1;
-          if (fields.length === COMMIT_LOG_FIELD_COUNT) {
-            const record = buildCommitRecordFromFields(fields);
-            fields = [];
-            if (record) {
-              if (scannedCount >= maxScan) {
-                searchTruncated = true;
-                killChildProcess(child);
+  const outcome = await streamGitOutput(args, {
+    cwd,
+    timeoutMs,
+    maxBytes,
+    env,
+    gitRunner,
+    onStdout: (chunk) => {
+      if (earlyStopped || searchTruncated) return 'stop';
+      pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
+      let offset = 0;
+      while (offset < pending.length) {
+        const nulIndex = pending.indexOf(0, offset);
+        if (nulIndex < 0) break;
+        fields.push(pending.subarray(offset, nulIndex).toString('utf8'));
+        offset = nulIndex + 1;
+        if (fields.length === COMMIT_LOG_FIELD_COUNT) {
+          const record = buildCommitRecordFromFields(fields);
+          fields = [];
+          if (record) {
+            if (scannedCount >= maxScan) {
+              searchTruncated = true;
+              pending = Buffer.alloc(0);
+              return 'stop';
+            }
+            scannedCount += 1;
+            if (matchesCommitQuery(record, queryLower)) {
+              matched.push(record.summary);
+              if (matched.length >= neededMatches) {
+                earlyStopped = true;
                 pending = Buffer.alloc(0);
-                return;
-              }
-              scannedCount += 1;
-              if (matchesCommitQuery(record, queryLower)) {
-                matched.push(record.summary);
-                if (matched.length >= neededMatches) {
-                  earlyStopped = true;
-                  killChildProcess(child);
-                  pending = Buffer.alloc(0);
-                  return;
-                }
+                return 'stop';
               }
             }
           }
         }
-        pending = offset > 0 ? pending.subarray(offset) : pending;
       }
-
-      if (hitBytes && !earlyStopped) {
-        searchTruncated = true;
-        killChildProcess(child);
-      }
-    });
-
-    child.stderr?.on('data', (chunk) => {
-      if (settled || stderrBytes >= MAX_STDERR_BYTES) return;
-      const remaining = MAX_STDERR_BYTES - stderrBytes;
-      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
-      stderrBytes += slice.length;
-      stderrChunks.push(slice);
-    });
-
-    child.once('close', (code) => {
-      if (settled) return;
-      if (earlyStopped || searchTruncated) {
-        finishResolve();
-        return;
-      }
-      if (code !== 0) {
-        const stderr = normalizeLineEndings(Buffer.concat(stderrChunks).toString('utf8')).trim();
-        if (isUnbornLogStderr(stderr)) {
-          finishResolve();
-          return;
-        }
-        const classified = classifyGitError(stderr);
-        const err = new RequestError(500, classified.message);
-        if (classified.errorCode) err.code = classified.errorCode;
-        finishReject(err);
-        return;
-      }
-      finishResolve();
-    });
+      pending = offset > 0 ? pending.subarray(offset) : pending;
+      return undefined;
+    },
   });
+
+  if (outcome.error) {
+    if (outcome.error instanceof GitExecutionError && (outcome.error.gitCode === 'TIMEOUT' || outcome.error.gitCode === 'BYTE_LIMIT')) {
+      return {
+        commits: matched.slice(skip, skip + limit),
+        hasMore: matched.length > skip + limit,
+        searchTruncated: !earlyStopped,
+        scannedCount,
+      };
+    }
+    throw outcome.error;
+  }
+
+  if (!earlyStopped && (outcome.timedOut || outcome.truncated)) {
+    searchTruncated = true;
+  }
+
+  if (!earlyStopped && !searchTruncated && outcome.exitCode !== 0) {
+    if (isUnbornLogStderr(outcome.stderr)) {
+      return { commits: [], hasMore: false, searchTruncated: false, scannedCount: 0 };
+    }
+    const classified = classifyGitError(outcome.stderr);
+    const err = new RequestError(500, classified.message);
+    if (classified.errorCode) err.code = classified.errorCode;
+    throw err;
+  }
+
+  return {
+    commits: matched.slice(skip, skip + limit),
+    hasMore: matched.length > skip + limit,
+    searchTruncated,
+    scannedCount,
+  };
 }
 
 export async function listGitCommits(confirmedRoot, params = {}, gitOptions = {}) {

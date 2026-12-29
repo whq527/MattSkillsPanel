@@ -15,7 +15,7 @@ const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-git-links-
 after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 async function git(cwd, args, extraEnv = {}) {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execFileAsync('git', ['-c', 'core.fsmonitor=false', ...args], {
     cwd,
     windowsHide: true,
     env: {
@@ -33,7 +33,7 @@ async function git(cwd, args, extraEnv = {}) {
 
 async function gitWithInput(cwd, args, input) {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', args, {
+    const child = spawn('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
       shell: false,
       windowsHide: true,
@@ -1449,4 +1449,130 @@ test('ticket references treat slash prefixes as cross-repo while hyphenated loca
   // A hyphen is a legal feature-directory character: `other-repo` is a local feature reference, not cross-repo.
   assert.equal(unresolved.get('other-repo#01').reason.code, 'feature-not-found');
   assert.equal(result.unresolved.length, 2);
+});
+
+test('commit-links reverse lookup prefilters ticket SHA tokens by the full target hash prefix and never resolves unrelated references', async (t) => {
+  const workspace = await initRepo(t);
+  await putParent(workspace, 'alpha');
+  const other = await commitFile(workspace, 'work.txt', 'other\n', 'chore: other change\n');
+  const target = await commitFile(workspace, 'work.txt', 'target\n', 'chore: target change\n');
+  assert.notEqual(other, target);
+  assert.equal(other.slice(0, 7) === target.slice(0, 7), false, 'test commits must not share a short prefix');
+
+  const unrelatedTokens = [
+    other,
+    other.slice(0, 9),
+    'deadbee',
+    'cafebabe',
+    '0badc0de',
+    'f'.repeat(40),
+    'a'.repeat(28),
+    '1234567890abcdef',
+  ];
+  const misleading = await putTicket(workspace, 'alpha', '01-other.md', {
+    title: '1: Unrelated hashes',
+    body: unrelatedTokens.map((token) => `Unrelated ${token}`).join('\n'),
+    comments: [{ author: 'Alice', timestamp: '2026-01-02T00:00:00.000Z', text: `Repeated ${unrelatedTokens[2]} and https://example.com/o/r/commit/${other}` }],
+  });
+  const matching = await putTicket(workspace, 'alpha', '02-target.md', {
+    title: '2: Target hash',
+    body: `Target ${target.slice(0, 8)} repeated ${target.slice(0, 8)}`,
+    comments: [{ author: 'Bob', timestamp: '2026-01-03T00:00:00.000Z', text: `Full ${target}` }],
+  });
+
+  const requests = [];
+  const realRunner = createRealGitRunner();
+  const recordingRunner = (request) => {
+    requests.push(request.args);
+    return realRunner(request);
+  };
+  const panel = await openPanel(t, workspace, { gitRunner: recordingRunner });
+  const result = await commitLinks(panel, { hash: target });
+
+  assert.equal(result.status, 'found');
+  assert.deepEqual(result.targets.map((item) => item.id), [`ticket:${matching}`]);
+  assert.equal(result.candidates.length, 0, 'unrelated ticket references must not become candidates');
+  const targetSources = result.targets[0].sources.filter((source) => source.reference === target.slice(0, 8));
+  assert.equal(targetSources.length, 2);
+  const disambiguations = requests
+    .flatMap((args) => args.filter((arg) => arg.startsWith('--disambiguate=')))
+    .map((arg) => arg.slice('--disambiguate='.length));
+  assert.ok(disambiguations.length >= 1);
+  assert.ok(
+    disambiguations.every((reference) => target.startsWith(reference)),
+    `only prefixes of the target commit may be disambiguated: ${disambiguations.join(', ')}`,
+  );
+  for (const token of [other, ...unrelatedTokens, misleading]) {
+    assert.equal(
+      requests.some((args) => args.includes(token)),
+      false,
+      `unrelated reference ${token} must not trigger a Git lookup`,
+    );
+  }
+});
+
+test('ticket-links batches disambiguation of repeated and unrelated SHA-like tokens while keeping every unresolved source', async (t) => {
+  const workspace = await initRepo(t);
+  await putParent(workspace, 'alpha');
+  const first = await commitFile(workspace, 'work.txt', 'first\n', 'chore: first commit\n', {
+    GIT_AUTHOR_DATE: '2026-01-01T00:00:01Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:01Z',
+  });
+  const second = await commitFile(workspace, 'work.txt', 'second\n', 'chore: second commit\n', {
+    GIT_AUTHOR_DATE: '2026-01-01T00:00:02Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:02Z',
+  });
+  const firstShort = first.slice(0, 7);
+  const secondShort = second.slice(0, 8);
+  const invalidTokens = [
+    'deadbee', 'cafeba0', '0badc0d', 'feedfac', 'abcdef1', 'badc0de',
+    'decade0', 'faceb00', 'f00d123', 'c0ffee1', 'beef123', '8badf00',
+  ];
+  assert.equal(invalidTokens.some((token) => first.startsWith(token) || second.startsWith(token)), false);
+  const ticket = await putTicket(workspace, 'alpha', '01-batch.md', {
+    title: '1: Batched SHA references',
+    body: [
+      `First ${firstShort}`,
+      `First again ${firstShort}`,
+      `Second ${secondShort}`,
+      `First comment ${firstShort}`,
+      ...invalidTokens.map((token) => `Unrelated ${token}`),
+      `Remote https://example.com/o/r/commit/${first}`,
+    ].join('\n'),
+    comments: [{
+      author: 'Alice',
+      timestamp: '2026-01-04T00:00:00.000Z',
+      text: `Repeat ${firstShort} and ${firstShort}`,
+    }],
+  });
+
+  const requests = [];
+  const realRunner = createRealGitRunner();
+  const recordingRunner = (request) => {
+    requests.push(request.args);
+    return realRunner(request);
+  };
+  const panel = await openPanel(t, workspace, { gitRunner: recordingRunner });
+  const result = await ticketLinks(panel, { id: `ticket:${ticket}` });
+
+  assert.equal(result.status, 'found');
+  const disambiguationRequests = requests.filter((args) => args.some((arg) => arg.startsWith('--disambiguate=')));
+  assert.equal(disambiguationRequests.length, 1, 'all short SHA-like tokens should share one Git disambiguation process');
+  const batchArgs = disambiguationRequests[0].filter((arg) => arg.startsWith('--disambiguate='));
+  assert.equal(batchArgs.length, 2 + invalidTokens.length);
+  assert.equal(batchArgs.filter((arg) => arg === `--disambiguate=${firstShort}`).length, 1);
+  assert.equal(batchArgs.filter((arg) => arg === `--disambiguate=${secondShort}`).length, 1);
+  for (const token of invalidTokens) {
+    assert.ok(batchArgs.includes(`--disambiguate=${token}`));
+    assert.equal(requests.some((args) => args.includes(token)), false, `invalid token ${token} must not trigger a separate Git process`);
+  }
+  assert.deepEqual(result.targets.map((item) => item.hash), [second, first]);
+  assert.deepEqual(
+    result.targets.find((item) => item.hash === first).sources.map((source) => source.reference),
+    [firstShort, firstShort, firstShort, firstShort, firstShort],
+  );
+  assert.equal(
+    requests.some((args) => args.includes('cat-file') && invalidTokens.some((token) => args.includes(token))),
+    false,
+  );
+  assert.equal(result.unresolved.filter((item) => item.reason.code === 'commit-not-found').length, invalidTokens.length);
+  assert.equal(result.unresolved.some((item) => item.reason.code === 'out-of-local-scope' && item.reference === first), true);
 });

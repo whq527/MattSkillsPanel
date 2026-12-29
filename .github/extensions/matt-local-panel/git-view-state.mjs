@@ -52,6 +52,8 @@ export const GIT_SPLIT_DEFAULTS = Object.freeze({
   h: 38,
   hf: 260,
   hfCompact: 200,
+  rail: 340,
+  railCompact: 280,
 });
 
 export const GIT_DIFF_SCOPE_LABELS = Object.freeze({
@@ -388,6 +390,7 @@ export function getDefaultGitSplit(id, containerWidth = 1100) {
   const isCompactWide = containerWidth > 800 && containerWidth <= 960;
   if (id === 'u') return isCompactWide ? GIT_SPLIT_DEFAULTS.uCompact : GIT_SPLIT_DEFAULTS.u;
   if (id === 'hf') return isCompactWide ? GIT_SPLIT_DEFAULTS.hfCompact : GIT_SPLIT_DEFAULTS.hf;
+  if (id === 'rail') return isCompactWide ? GIT_SPLIT_DEFAULTS.railCompact : GIT_SPLIT_DEFAULTS.rail;
   return GIT_SPLIT_DEFAULTS.h;
 }
 
@@ -404,6 +407,10 @@ export function clampGitSplit(id, value, containerRect) {
   if (id === 'hf') {
     const maxPx = Math.max(160, Math.min(width - 280, width * 0.55));
     return Math.round(Math.max(160, Math.min(maxPx, safeVal)));
+  }
+  if (id === 'rail') {
+    const maxPx = Math.max(220, Math.min(width - 280, width * 0.6));
+    return Math.round(Math.max(220, Math.min(maxPx, safeVal)));
   }
   const minPct = Math.max(18, (110 / height) * 100);
   const maxPct = Math.max(minPct, Math.min(72, 100 - (140 / height) * 100));
@@ -982,7 +989,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
   let cleared = {
     clearedPromptIds: [],
     clearedSelection: { file: null, commit: null },
-    clearedReturnSnapshot: false,
   };
   let nextNotice = null;
   let mode = 'refresh';
@@ -1029,7 +1035,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
     cleared = {
       clearedPromptIds: reconciled.clearedPromptIds,
       clearedSelection: reconciled.clearedSelection,
-      clearedReturnSnapshot: false,
     };
     nextNotice = reconciled.notice;
   } else if (oldSnapshot.loaded && !newTargetAvailable) {
@@ -1039,7 +1044,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
       cleared = {
         clearedPromptIds,
         clearedSelection: { file: null, commit: null },
-        clearedReturnSnapshot: false,
       };
     }
   }
@@ -1056,7 +1060,6 @@ export function applyGitSnapshot(state, generation, payload = {}) {
     mode,
     clearedPromptIds: [...cleared.clearedPromptIds],
     clearedSelection: cloneGitValue(cleared.clearedSelection),
-    clearedReturnSnapshot: Boolean(cleared.clearedReturnSnapshot),
     notice: state.notice,
     target: state.target,
   };
@@ -1115,7 +1118,6 @@ function invalidateGitScopedState(state) {
   return {
     clearedPromptIds,
     clearedSelection,
-    clearedReturnSnapshot: false,
   };
 }
 
@@ -1301,7 +1303,6 @@ export function switchGitWorktree(state, worktreeId) {
       worktreeId: next,
       clearedPromptIds: [],
       clearedSelection: { file: null, commit: null },
-      clearedReturnSnapshot: false,
       target: state.target,
     };
   }
@@ -1317,7 +1318,6 @@ export function switchGitWorktree(state, worktreeId) {
     worktreeId: next,
     clearedPromptIds: cleared.clearedPromptIds,
     clearedSelection: cloneGitValue(cleared.clearedSelection),
-    clearedReturnSnapshot: cleared.clearedReturnSnapshot,
     generations: { ...state.generations },
     target: state.target,
   };
@@ -1347,7 +1347,6 @@ export function fallbackGitWorktree(state, fallback) {
     worktreeId: null,
     clearedPromptIds: cleared.clearedPromptIds,
     clearedSelection: cloneGitValue(cleared.clearedSelection),
-    clearedReturnSnapshot: cleared.clearedReturnSnapshot,
     generations: { ...state.generations },
     notice: cloneGitValue(state.notice),
     target: state.target,
@@ -1361,7 +1360,6 @@ export function switchGitProject(state, nextProjectRoot) {
       changed: false,
       clearedPromptIds: [],
       clearedSelection: { file: null, commit: null },
-      clearedReturnSnapshot: false,
       generations: { ...state.generations },
       target: state.target,
     };
@@ -1385,7 +1383,6 @@ export function switchGitProject(state, nextProjectRoot) {
     changed: true,
     clearedPromptIds,
     clearedSelection,
-    clearedReturnSnapshot: false,
     generations: { ...state.generations },
     target: state.target,
   };

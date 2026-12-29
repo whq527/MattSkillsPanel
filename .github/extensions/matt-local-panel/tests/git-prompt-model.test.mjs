@@ -14,6 +14,7 @@ import { buildForClipboard } from '../prompts.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
 import {
   GIT_PROMPT_COMMIT_BOUNDARY,
+  GIT_PROMPT_CONFLICT_NOTICE,
   GIT_PROMPT_READ_ONLY_BOUNDARY,
   GIT_PROMPT_REASONS,
   buildGitPromptPreview,
@@ -667,6 +668,34 @@ test('展示截断只给出截断提示，不缩小范围，也不额外补查�
   assert.match(commitResult.notices.join('\n'), /截断/);
   assert.equal(commitResult.text.includes('src/a.js'), false);
   assert.equal(commitResult.scope.kind, 'commit');
+});
+
+test('未提交按钮禁用时仍保留范围文本，冲突状态输出全局提示且不改写提示词边界', () => {
+  const cleanState = loadContext({
+    status: statusPayload({
+      groups: { conflict: [], staged: [], unstaged: [], untracked: [] },
+      counts: { conflict: 0, staged: 0, unstaged: 0, untracked: 0, total: 0, shown: 0 },
+      isClean: true,
+    }),
+  });
+  const cleanModel = getGitPromptModel({ context: cleanState, configuration: defaultConfiguration });
+  assert.deepEqual(cleanModel.notices, [], '正常可用且无异常时不产生全局提示');
+  assert.equal(cleanModel.byId.reviewAll.available, false);
+  assert.equal(cleanModel.byId.reviewAll.scopeText, '全部未提交改动（含已暂存、未暂存、未跟踪和合并冲突）');
+  assert.equal(cleanModel.byId.commit.scopeText,
+    '全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）');
+  assert.equal(cleanModel.byId.commitStaged.scopeText,
+    '仅限本目录内已暂存的部分（不含未暂存、未跟踪和未解决冲突）');
+
+  const state = loadContext({ status: mixedStatus() });
+  const model = getGitPromptModel({ context: state, configuration: defaultConfiguration });
+  assert.ok(model.notices.includes(GIT_PROMPT_CONFLICT_NOTICE));
+  assert.equal(model.byId.commit.available, false);
+  assert.equal(model.byId.commit.scopeText,
+    '全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）');
+  assert.match(model.byId.reviewAll.text, /执行目录：E:\/repo/);
+  assert.match(model.byId.reviewAll.text, /存在合并冲突，请重点关注冲突内容/);
+  assert.ok(model.byId.reviewAll.text.endsWith(`\n${GIT_PROMPT_READ_ONLY_BOUNDARY}`));
 });
 
 test('四份 Git 模板的示例预览使用代表性上下文并展示追加后的完整结果', () => {

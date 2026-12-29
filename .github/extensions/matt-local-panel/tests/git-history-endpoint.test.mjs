@@ -14,7 +14,7 @@ const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-git-histor
 after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 async function git(cwd, args, extraEnv = {}) {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execFileAsync('git', ['-c', 'core.fsmonitor=false', ...args], {
     cwd,
     windowsHide: true,
     env: {
@@ -32,11 +32,11 @@ async function git(cwd, args, extraEnv = {}) {
 
 async function gitFastImport(cwd, streamText) {
   await new Promise((resolve, reject) => {
-    const child = spawn('git', ['fast-import', '--quiet'], {
+    const child = spawn('git', ['-c', 'core.fsmonitor=false', 'fast-import', '--quiet'], {
       cwd,
       shell: false,
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['pipe', 'ignore', 'pipe'],
     });
     let stderr = '';
     child.stderr.on('data', (chunk) => {

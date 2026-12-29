@@ -22,7 +22,7 @@ const suiteDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'matt-git-diff-s
 after(() => rm(suiteDataDirectory, { recursive: true, force: true }));
 
 async function git(cwd, args) {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execFileAsync('git', ['-c', 'core.fsmonitor=false', ...args], {
     cwd,
     windowsHide: true,
     env: {

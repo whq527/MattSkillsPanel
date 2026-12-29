@@ -61,10 +61,12 @@ import {
   leaveGitTicketLinkView,
   openGitTicketLinkBrowse,
   openGitTicketLinkTarget,
+  prepareGitTicketLinkSource,
   resetGitTicketLinkSplit,
   selectGitTicketLinkCommit,
   selectGitTicketLinkFile,
   setGitTicketLinkSplit,
+  syncGitTicketLinkTarget,
   toggleGitTicketLinkMeta,
   toggleGitTicketLinkWrap,
 } from './git-link-view-state.mjs';
@@ -81,7 +83,11 @@ import {
   leaveGitLinkView,
   openGitLinkBrowse,
   openGitLinkTarget,
+  prepareGitCommitLinkSource,
+  resetGitLinkSplit,
   selectGitLinkTicket,
+  setGitLinkSplit,
+  syncGitCommitLinkTarget,
 } from './git-link-view-state.mjs';
 import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
 import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs.mjs';
@@ -318,11 +324,11 @@ const docsState = createDocsViewState();
 const gitState = createGitViewState();
 // Git 提示词与共享目标日志上下文：镜像已加载快照、当前选择与待用复制结果；不轮询、不复制前复核。
 const gitTargetContext = createGitTargetContext({ projectRoot: null });
-let gitPromptResult = null;
 let gitPromptBusyId = null;
 let gitPromptSeq = 0;
 const gitLinkState = createGitLinkViewState({ projectRoot: null, isWide: !isNarrowCanvas() });
 let gitLinkAbortController = null;
+let linkActiveSplitterDrag = null;
 const gitTicketLinkState = createGitTicketLinkViewState({ projectRoot: null, isWide: !isNarrowCanvas() });
 // 提示词与双向关联共用同一个目标上下文实例；项目、工作树、刷新与宽窄栏生命周期都经它驱动。
 const gitSharedContext = { targetContext: gitTargetContext, gitLinkState, ticketLinkState: gitTicketLinkState };
@@ -3372,7 +3378,11 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
   selectedId = id;
   selectedPreviewRecord = nextRecord;
   renderList();
-  if (nextRecord?.kind !== 'ticket' || isNarrowCanvas()) dropGitTicketLinkSourceForPreview();
+  if (nextRecord?.kind !== 'ticket' || isNarrowCanvas()) {
+    dropGitTicketLinkSourceForPreview();
+  } else {
+    prepareGitTicketLinkSourceForRecord(nextRecord);
+  }
   if (enterPreview) {
     savedListScrollTop = listScrollTop();
     savedWindowScrollY = window.scrollY;
@@ -3396,9 +3406,6 @@ async function loadPreview(id, { preserveBaseline = false, enterPreview = true }
     return true;
   }
   preview.replaceChildren(makeElement('p', 'empty-note', '正在只读读取文件…'));
-  if (nextRecord?.kind === 'ticket' && !isNarrowCanvas()) {
-    void loadGitTicketLinks(nextRecord);
-  }
   try {
     const sourceSnapshot = snapshot;
     const result = await host.transport.readObject(id);
@@ -3923,8 +3930,7 @@ function resetGitView() {
   hideGitTicketLinkViewDom();
   resetGitViewState(gitState);
   gitRenderedNarrow = null;
-  gitPromptResult = null;
-  closeGitPromptDialog();
+  clearGitPromptDisplay();
   gitView.replaceChildren();
 }
 
@@ -3972,22 +3978,22 @@ function isGitPromptPending(id) {
   return Boolean(id) && gitTargetContext.pendingPrompts.some((item) => item.id === id);
 }
 
-function closeGitPromptDialog() {
-  const dialog = document.getElementById('git-prompt-dialog');
-  if (dialog?.open) dialog.close();
+function syncGitPromptBusyDom() {
+  const bar = gitView.querySelector('[data-git-prompt-bar]');
+  if (!bar) return;
+  if (gitPromptBusyId) bar.setAttribute('aria-busy', 'true');
+  else bar.removeAttribute('aria-busy');
 }
 
 function clearGitPromptDisplay() {
-  gitPromptResult = null;
-  closeGitPromptDialog();
-  renderGitPromptResultSlot();
+  gitPromptBusyId = null;
+  syncGitPromptBusyDom();
 }
 
 function handleGitPromptCleared(clearedPromptIds = [], { forceClear = false } = {}) {
-  if (forceClear || (gitPromptResult && isGitPromptResultInvalidated(gitPromptResult, clearedPromptIds))) {
-    gitPromptResult = null;
-    closeGitPromptDialog();
-    renderGitPromptResultSlot();
+  if (forceClear || (gitPromptBusyId && isGitPromptResultInvalidated({ pendingId: gitPromptBusyId }, clearedPromptIds))) {
+    gitPromptBusyId = null;
+    syncGitPromptBusyDom();
   }
 }
 
@@ -4039,31 +4045,23 @@ function buildGitPromptToolbar(model) {
   const wrap = makeElement('div', 'gx-prompt-actions');
   wrap.setAttribute('role', 'group');
   wrap.setAttribute('aria-label', '未提交提示词动作');
+  wrap.dataset.gitPromptBar = 'true';
+  if (gitPromptBusyId) wrap.setAttribute('aria-busy', 'true');
   for (const action of model.toolbar) {
-    const item = makeElement('div', 'gx-prompt-item');
     const btn = makeElement('button', 'gx-b gx-act gx-prompt-btn', action.label);
     btn.type = 'button';
     btn.dataset.gitAction = 'copy-git-prompt';
     btn.dataset.gitPromptAction = action.id;
-    btn.title = action.available
-      ? `${action.label} · ${action.scopeText}`
-      : `${action.label} · ${action.disabledReason}`;
-    if (action.available) {
-      btn.setAttribute('aria-description', action.scopeText);
-    } else {
+    const description = action.available
+      ? action.scopeText
+      : [action.scopeText, `不可用：${action.disabledReason}`].filter(Boolean).join(' · ');
+    btn.title = `${action.label} · ${description}`;
+    btn.setAttribute('aria-description', description);
+    if (!action.available) {
       btn.disabled = true;
       btn.setAttribute('aria-disabled', 'true');
-      btn.setAttribute('aria-description', action.disabledReason);
     }
-    const range = makeElement(
-      'span',
-      'gx-prompt-range',
-      action.available
-        ? action.scopeText
-        : `${action.scopeText} · 不可用：${action.disabledReason}`,
-    );
-    item.append(btn, range);
-    wrap.appendChild(item);
+    wrap.appendChild(btn);
   }
   return wrap;
 }
@@ -4099,118 +4097,42 @@ function buildGitHistoryPromptControl(action) {
   return wrap;
 }
 
-function buildGitPromptResultSlot(extraClass = '') {
-  const slot = makeElement(
-    'div',
-    `gx-prompt-result-slot${extraClass ? ` ${extraClass}` : ''}`,
-  );
-  slot.dataset.gitSlot = 'prompt-result';
-  renderGitPromptResultSlot(slot);
-  return slot;
-}
+function buildGitPromptMeta(model) {
+  const display = model.target?.display;
+  const targetLines = model.target?.sameTarget === false && Array.isArray(display?.lines)
+    ? display.lines : [];
+  const notices = Array.isArray(model.notices) ? model.notices : [];
+  if (!targetLines.length && !notices.length) return null;
 
-function buildGitPromptBar() {
-  const model = getGitPromptModel(gitPromptModelInput({
-    subtab: 'uncommitted',
-    commitDetail: null,
-    commitDetailError: null,
-  }));
-  const bar = makeElement('section', 'gx-promptbar');
-  bar.setAttribute('aria-label', 'Git 提示词');
-  bar.dataset.gitPromptBar = 'true';
-  if (gitPromptBusyId) bar.setAttribute('aria-busy', 'true');
-
-  const target = makeElement('div', 'gx-prompt-target');
-  target.setAttribute('aria-label', '当前项目与观测目标');
-  const targetLines = Array.isArray(model.target?.display?.lines) ? model.target.display.lines : [];
+  const meta = makeElement('div', 'gx-prompt-meta');
   for (const line of targetLines) {
     const lineEl = makeElement('span', 'gx-prompt-targetline');
     const bdi = makeElement('bdi', '', line);
     bdi.setAttribute('dir', 'ltr');
     lineEl.appendChild(bdi);
-    target.appendChild(lineEl);
+    meta.appendChild(lineEl);
   }
-  bar.appendChild(target);
-  bar.appendChild(buildGitPromptToolbar(model));
-
-  const notes = [
-    ...model.toolbar.filter((action) => !action.available)
-      .map((action) => `${action.label}：${action.disabledReason}`),
-    ...(model.notices || []),
-  ];
-  if (notes.length) {
-    const noteList = makeElement('ul', 'gx-prompt-notes');
-    for (const text of notes) noteList.appendChild(makeElement('li', '', text));
-    bar.appendChild(noteList);
+  if (notices.length) {
+    const noticeEl = makeElement('p', 'gx-prompt-notice', notices.join(' '));
+    noticeEl.setAttribute('role', 'note');
+    meta.appendChild(noticeEl);
   }
-
-  const resultSlot = makeElement('div', 'gx-prompt-result-slot');
-  resultSlot.dataset.gitSlot = 'prompt-result';
-  bar.appendChild(resultSlot);
-  renderGitPromptResultSlot(resultSlot);
-  return bar;
+  return meta;
 }
 
-function renderGitPromptResultSlot(slot = gitView.querySelector('[data-git-slot="prompt-result"]')) {
-  if (!slot) return;
-  slot.replaceChildren();
-  const bar = gitView.querySelector('[data-git-prompt-bar]');
-  if (bar) {
-    if (gitPromptBusyId) bar.setAttribute('aria-busy', 'true');
-    else bar.removeAttribute('aria-busy');
-  }
-  const result = gitPromptResult;
-  if (!result) return;
-  const row = makeElement('div', `gx-prompt-result${result.ok ? ' is-ok' : ' is-failed'}`);
-  row.setAttribute('role', 'status');
-  row.dataset.gitPromptResultStatus = result.status;
-  row.appendChild(makeElement('span', 'gx-prompt-result-note', result.note));
-  if (result.configNotice) {
-    row.appendChild(makeElement('span', 'gx-prompt-config-notice', result.configNotice));
-  }
-  const actions = makeElement('span', 'gx-prompt-result-actions');
-  if (result.canViewText) {
-    const inspect = makeElement('button', 'gx-b gx-act gx-sm', result.fullTextLabel);
-    inspect.type = 'button';
-    inspect.dataset.gitAction = 'inspect-git-prompt-result';
-    inspect.title = result.ok
-      ? '逐字核对已复制提示词全文与实际复制通道'
-      : `查看未复制的原文：${result.reason}`;
-    actions.appendChild(inspect);
-  }
-  const dismiss = makeElement('button', 'gx-b gx-prompt-result-close', '×');
-  dismiss.type = 'button';
-  dismiss.dataset.gitAction = 'dismiss-git-prompt-result';
-  dismiss.setAttribute('aria-label', '关闭复制结果');
-  dismiss.title = '关闭复制结果';
-  actions.appendChild(dismiss);
-  row.appendChild(actions);
-  slot.appendChild(row);
+function buildGitUncommittedPromptModel() {
+  const model = getGitPromptModel(gitPromptModelInput({
+    subtab: 'uncommitted',
+    commitDetail: null,
+    commitDetailError: null,
+  }));
+  return model;
 }
 
-function openGitPromptResultDialog() {
-  const result = gitPromptResult;
-  if (!result) return;
-  const dialog = document.getElementById('git-prompt-dialog');
-  const title = document.getElementById('git-prompt-dialog-title');
-  const meta = document.getElementById('git-prompt-dialog-meta');
-  const error = document.getElementById('git-prompt-dialog-error');
-  const text = document.getElementById('git-prompt-dialog-text');
-  if (!dialog || !title || !meta || !error || !text) return;
-  title.textContent = `${result.label} · ${result.fullTextLabel}`;
-  if (result.ok) {
-    meta.textContent = `范围：${result.scopeText || '见提示词全文'}\n复制通道：${result.channelLabel}`;
-    error.hidden = true;
-    error.textContent = '';
-  } else {
-    meta.textContent = `动作：${result.label}\n范围：${result.scopeText || '见提示词全文'}`;
-    error.textContent = `复制失败：${result.reason}。未写入剪贴板。`;
-    error.hidden = false;
-  }
-  text.value = result.text;
-  if (!dialog.open) dialog.showModal();
-  text.focus();
-  text.select();
+function presentGitPromptFeedback(feedback, configNotice = '') {
+  if (!feedback) return;
+  const message = [configNotice, feedback.note].filter(Boolean).join(' ');
+  if (message) setNotice(message, !feedback.ok);
 }
 
 function stageGitPromptMetadata(id, action, fallbackAction = null) {
@@ -4237,28 +4159,22 @@ async function copyGitPromptAction(actionId) {
   const initialModel = getGitPromptModel(gitPromptCopyInput(actionId));
   const initial = initialModel.byId[actionId];
   if (!initial || !initial.available) return;
-  if (gitPromptResult?.pendingId) {
-    markGitPromptResultCopied(gitTargetContext, gitPromptResult.pendingId);
-  }
   const id = `git-prompt-${++gitPromptSeq}`;
   stageGitPromptMetadata(id, initial);
   gitPromptBusyId = id;
-  gitPromptResult = null;
-  renderGitPromptResultSlot();
+  syncGitPromptBusyDom();
   try {
     const configNotice = await refreshPromptConfiguration();
     if (!isGitPromptPending(id)) return;
     const action = getGitPromptAction(gitPromptCopyInput(actionId), actionId);
     if (!action.available || !action.text) {
-      stageGitPromptMetadata(id, action, initial);
-      gitPromptResult = buildGitPromptFeedback({
+      markGitPromptResultCopied(gitTargetContext, id);
+      presentGitPromptFeedback(buildGitPromptFeedback({
         action,
         status: 'failed',
         error: new Error(action.disabledReason || '条件不足，未生成提示词。'),
         pendingId: id,
-      });
-      gitPromptResult.configNotice = configNotice || '';
-      renderGitPromptResultSlot();
+      }), configNotice);
       return;
     }
     stageGitPromptMetadata(id, action);
@@ -4268,50 +4184,46 @@ async function copyGitPromptAction(actionId) {
     ));
     if (!isGitPromptPending(id)) return;
     if (!prepared.available || !prepared.text) {
-      gitPromptResult = buildGitPromptFeedback({
+      markGitPromptResultCopied(gitTargetContext, id);
+      presentGitPromptFeedback(buildGitPromptFeedback({
         action: prepared,
         status: 'failed',
         error: new Error(prepared.disabledReason || '条件不足，未生成提示词。'),
         pendingId: id,
-      });
-      gitPromptResult.configNotice = configNotice || '';
-      renderGitPromptResultSlot();
+      }), configNotice);
       return;
     }
     try {
       const channel = await writeClipboard(prepared.text);
       const copied = markGitPromptResultCopied(gitTargetContext, id);
       if (!copied.found) return;
-      gitPromptResult = buildGitPromptFeedback({
+      presentGitPromptFeedback(buildGitPromptFeedback({
         action: prepared,
         status: 'success',
         channel,
-      });
-      gitPromptResult.configNotice = configNotice || '';
-      renderGitPromptResultSlot();
+      }), configNotice);
     } catch (error) {
       if (!isGitPromptPending(id)) return;
-      gitPromptResult = buildGitPromptFeedback({
+      markGitPromptResultCopied(gitTargetContext, id);
+      presentGitPromptFeedback(buildGitPromptFeedback({
         action: prepared,
         status: 'failed',
         error,
         pendingId: id,
-      });
-      gitPromptResult.configNotice = configNotice || '';
-      renderGitPromptResultSlot();
+      }), configNotice);
     }
   } catch (error) {
     if (!isGitPromptPending(id)) return;
-    gitPromptResult = buildGitPromptFeedback({
+    markGitPromptResultCopied(gitTargetContext, id);
+    presentGitPromptFeedback(buildGitPromptFeedback({
       action: initial,
       status: 'failed',
       error,
       pendingId: id,
-    });
-    renderGitPromptResultSlot();
+    }));
   } finally {
     if (gitPromptBusyId === id) gitPromptBusyId = null;
-    renderGitPromptResultSlot();
+    syncGitPromptBusyDom();
   }
 }
 
@@ -4342,11 +4254,8 @@ function syncGitPromptHistorySnapshot(commits = gitState.historyCommits) {
     status: gitState.data,
     commits: Array.isArray(commits) ? commits : [],
   });
-  if (applied.applied && gitPromptResult
-    && isGitPromptResultInvalidated(gitPromptResult, applied.clearedPromptIds)) {
-    gitPromptResult = null;
-    closeGitPromptDialog();
-    renderGitPromptResultSlot();
+  if (applied.applied && applied.clearedPromptIds.length) {
+    handleGitPromptCleared(applied.clearedPromptIds);
   }
   return applied;
 }
@@ -4850,7 +4759,6 @@ function selectGitUncommittedEntry(group, relPath) {
       if (rowActs) item.appendChild(rowActs);
     }
   }
-  renderGitPromptResultSlot();
   const rightPane = gitView.querySelector('[data-git-slot="diff-pane"]');
   if (rightPane) renderGitDiffPane(rightPane, gitState.data);
   void loadGitDiff(matched.entry);
@@ -4983,7 +4891,7 @@ function buildGitWorktreeOrBranchControl(data) {
   return leftSlot;
 }
 
-function buildGitStatusBar(data) {
+function buildGitStatusBar(data, effectiveSubtab = 'uncommitted') {
   const bar = makeElement('header', 'gx-a-bar gx-d-bar');
   bar.setAttribute('aria-label', 'Git 仓库状态栏');
 
@@ -5038,6 +4946,12 @@ function buildGitStatusBar(data) {
     bar.appendChild(scopeEl);
   }
 
+  let promptModel = null;
+  if (data.repoState === 'subdir-missing' || effectiveSubtab === 'uncommitted') {
+    promptModel = buildGitUncommittedPromptModel();
+    bar.appendChild(buildGitPromptToolbar(promptModel));
+  }
+
   // 右端硬边印章二级页签（仅宽屏 >800px 渲染与显示，窄栏隐藏「历史」）
   if (!narrow && (data.repoState === 'ready' || data.repoState === 'unborn')) {
     const nav = makeElement('nav', 'gx-b-tabs gx-d-tabs');
@@ -5063,6 +4977,11 @@ function buildGitStatusBar(data) {
 
     nav.append(uncommittedTab, historyTab);
     bar.appendChild(nav);
+  }
+
+  if (promptModel) {
+    const promptMeta = buildGitPromptMeta(promptModel);
+    if (promptMeta) bar.appendChild(promptMeta);
   }
 
   return bar;
@@ -5677,7 +5596,7 @@ async function loadGitCommitDetail(hash, { force = false, preserveFilePath = nul
   }
 
   if (!force && gitState.historyDetailStatus === 'ready' && gitState.historyDetail?.hash === hash) {
-    void loadGitCommitLinks(gitState.historyDetail);
+    prepareGitCommitLinkSourceForDetail(gitState.historyDetail);
     const detailPane = gitView.querySelector('[data-git-slot="history-detail"]');
     if (detailPane) renderGitHistoryDetailPane(detailPane);
     return;
@@ -5720,7 +5639,7 @@ async function loadGitCommitDetail(hash, { force = false, preserveFilePath = nul
     // 点选提交后默认自动选中并加载首个变更文件的 Diff（刷新时优先保留仍存在的原选中文件）。
     const nextFile = reconcileSelectedCommitFile(result.files, preserveFilePath);
     gitState.historySelectedFile = nextFile ? nextFile.path : null;
-    void loadGitCommitLinks(result);
+    prepareGitCommitLinkSourceForDetail(result);
 
     const readyPane = gitView.querySelector('[data-git-slot="history-detail"]');
     if (readyPane) renderGitHistoryDetailPane(readyPane);
@@ -5904,6 +5823,149 @@ function selectGitCommitFile(relPath) {
 
 // ---- 票据预览 → 关联提交（仅宽栏）：入口状态、独立关联页、提交详情/Diff 与具名返回 ----
 
+function gitLinkTargetOptions(targetQuery) {
+  return {
+    target: targetQuery.target,
+    associationsAvailable: targetQuery.associationsAvailable,
+    associationsReason: targetQuery.associationsReason,
+  };
+}
+
+function ticketLinkSourceFromRecord(record) {
+  const source = {
+    kind: 'ticket',
+    id: record.id,
+    relativePath: record.relativePath || '',
+    featureName: record.featureName || '',
+    ticketNumber: record.ticketNumber ?? null,
+    title: record.title || '',
+  };
+  if (record.ticketType) source.ticketType = record.ticketType;
+  if (record.status) source.status = record.status;
+  return source;
+}
+
+function commitLinkSourceFromDetail(detail) {
+  return {
+    hash: detail.hash,
+    shortHash: detail.shortHash || detail.hash.slice(0, 7),
+    subject: detail.subject || '',
+    authorName: detail.authorName || '',
+    authorEmail: detail.authorEmail || '',
+    authoredAt: detail.authoredAt ?? null,
+  };
+}
+
+function prepareGitTicketLinkSourceForRecord(record) {
+  if (!record || record.kind !== 'ticket' || isNarrowCanvas()) return null;
+  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
+  if (!targetQuery.projectRoot) return null;
+  abortGitTicketLinkRequests();
+  return prepareGitTicketLinkSource(gitTicketLinkState, {
+    source: ticketLinkSourceFromRecord(record),
+    ...gitLinkTargetOptions(targetQuery),
+    sourceList: buildGitTicketLinkSourceListSnapshot(),
+  });
+}
+
+function prepareGitCommitLinkSourceForDetail(detail) {
+  if (!detail?.hash || isNarrowCanvas()) return null;
+  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
+  if (!targetQuery.projectRoot) return null;
+  abortGitLinkRequests();
+  return prepareGitCommitLinkSource(gitLinkState, {
+    source: commitLinkSourceFromDetail(detail),
+    ...gitLinkTargetOptions(targetQuery),
+    sourceList: buildGitLinkSourceListSnapshot(),
+  });
+}
+
+function syncGitTargetLinkViews() {
+  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
+  if (!targetQuery.projectRoot) return;
+  const options = gitLinkTargetOptions(targetQuery);
+  const linkChange = syncGitCommitLinkTarget(gitLinkState, options);
+  const ticketChange = syncGitTicketLinkTarget(gitTicketLinkState, options);
+  if (linkChange.reset) abortGitLinkRequests();
+  if (ticketChange.reset) abortGitTicketLinkRequests();
+  if (linkChange.changed) {
+    if (linkChange.closedBrowse) {
+      hideGitLinkViewDom();
+      syncViewVisibility();
+      if (primaryView === 'git' && gitState.data) renderGitView();
+    } else if (gitLinkState.page === 'browse') {
+      renderGitLinkPage();
+    } else {
+      fillGitLinkLauncherSlot(gitView.querySelector('[data-git-link-slot]'));
+    }
+  }
+  if (ticketChange.changed) {
+    if (gitTicketLinkState.page === 'browse') {
+      renderGitTicketLinkPage();
+      syncViewVisibility();
+    } else {
+      const slot = preview.querySelector('[data-git-ticket-link-slot]');
+      if (slot) fillGitTicketLinkLauncherSlot(slot);
+    }
+  }
+}
+
+function triggerGitTicketLinkLookup() {
+  if (isNarrowCanvas()) return;
+  const source = gitTicketLinkState.source
+    || (selectedPreviewRecord?.kind === 'ticket' ? ticketLinkSourceFromRecord(selectedPreviewRecord) : null);
+  if (!source) return;
+  void loadGitTicketLinks(source);
+}
+
+function triggerGitCommitLinkLookup() {
+  if (isNarrowCanvas() || gitState.historyDetailStatus !== 'ready') return;
+  const detail = gitState.historyDetail;
+  if (!detail?.hash) return;
+  void loadGitCommitLinks(detail);
+}
+
+function invalidateGitTicketLinkForRefresh() {
+  const hadBrowse = gitTicketLinkState.page === 'browse';
+  abortGitTicketLinkRequests();
+  if (!gitTicketLinkState.source) {
+    if (hadBrowse || gitTicketLinkState.detached) dropGitTicketLinkSourceForPreview();
+    return;
+  }
+  if (isNarrowCanvas()) {
+    dropGitTicketLinkSourceForPreview();
+    return;
+  }
+  prepareGitTicketLinkSourceForRecord(gitTicketLinkState.source);
+  if (hadBrowse) {
+    hideGitTicketLinkViewDom();
+    syncViewVisibility();
+  }
+  const slot = preview.querySelector('[data-git-ticket-link-slot]');
+  if (slot) fillGitTicketLinkLauncherSlot(slot);
+}
+
+function invalidateGitLinkForRefresh() {
+  const hadBrowse = gitLinkState.page === 'browse';
+  abortGitLinkRequests();
+  if (!gitLinkState.source) {
+    if (hadBrowse || gitLinkState.detached) dropGitLinkSourceAndClose('refresh', '');
+    return;
+  }
+  if (isNarrowCanvas()) {
+    dropGitLinkSourceAndClose('refresh', '');
+    return;
+  }
+  prepareGitCommitLinkSourceForDetail(gitLinkState.source);
+  if (hadBrowse) {
+    hideGitLinkViewDom();
+    syncViewVisibility();
+    if (primaryView === 'git' && gitState.data) renderGitView();
+  } else {
+    fillGitLinkLauncherSlot(gitView.querySelector('[data-git-link-slot]'));
+  }
+}
+
 function abortGitTicketLinkLookup() {
   if (ticketLinkAbortController) {
     ticketLinkAbortController.abort();
@@ -6023,6 +6085,7 @@ function buildGitTicketLinkLauncherElement() {
   status.setAttribute('aria-live', 'polite');
   if (launcher.reasons.length) status.title = launcher.reasons.join('；');
   bar.appendChild(status);
+  const actions = makeElement('div', 'link-launch-actions');
   if (launcher.canAct) {
     const button = makeElement('button', 'secondary-button link-launch-button', launcher.buttonLabel);
     button.type = 'button';
@@ -6031,8 +6094,17 @@ function buildGitTicketLinkLauncherElement() {
     if (launcher.targetHash) button.dataset.gitTicketLinkTargetHash = launcher.targetHash;
     button.setAttribute('aria-label', launcher.buttonLabel);
     if (launcher.reasons.length) button.title = launcher.reasons.join('；');
-    bar.appendChild(button);
+    actions.appendChild(button);
   }
+  if (launcher.canLookup) {
+    const button = makeElement('button', 'secondary-button link-launch-button', launcher.lookupLabel);
+    button.type = 'button';
+    button.dataset.gitTicketLinkLookup = 'true';
+    button.setAttribute('aria-label', launcher.lookupLabel);
+    if (launcher.reasons.length) button.title = launcher.reasons.join('；');
+    actions.appendChild(button);
+  }
+  if (actions.childElementCount > 0) bar.appendChild(actions);
   return bar;
 }
 
@@ -6064,6 +6136,13 @@ function renderGitTicketLinkDetailPane(pane) {
       empty.append(
         makeElement('b', '', '正在查找关联提交…'),
         makeElement('span', '', '范围覆盖当前项目全部票据与观测工作树 HEAD 可达的项目目录历史。'),
+      );
+    } else if (view.lookup.status === 'idle') {
+      empty.append(
+        makeElement('b', '', view.available ? '尚未查找关联提交' : '无法查找关联提交'),
+        makeElement('span', '', view.available
+          ? '点击上方「重新查找」按当前观测工作树查询，不会自动发起。'
+          : (view.unavailableReason || '观测目标不可用，无法查找关联提交。')),
       );
     } else if (hasAmbiguous) {
       empty.append(
@@ -6370,40 +6449,48 @@ function renderGitTicketLinkPage() {
   ticketLinkView.replaceChildren();
   const page = makeElement('section', 'link-page ticket-link-page');
   page.setAttribute('aria-label', '关联提交浏览');
+  const lookupButton = view.canLookup
+    ? makeElement('button', 'secondary-button link-launch-button ticket-link-retry', view.lookupLabel)
+    : null;
+  if (lookupButton) {
+    lookupButton.type = 'button';
+    lookupButton.dataset.gitTicketLinkLookup = 'true';
+    lookupButton.setAttribute('aria-label', view.lookupLabel);
+  }
   if (view.returnBar) {
     const bar = makeElement('div', 'link-back');
     const back = makeElement('button', 'secondary-button link-back-button', view.returnBar.label);
     back.type = 'button';
     back.dataset.gitTicketLinkAction = 'leave';
     bar.appendChild(back);
+    if (lookupButton) bar.appendChild(lookupButton);
     bar.appendChild(makeElement('span', 'link-back-context', '关联提交 · 来源票据保留在原处'));
+    page.appendChild(bar);
+  } else if (lookupButton) {
+    const bar = makeElement('div', 'link-back');
+    bar.appendChild(lookupButton);
     page.appendChild(bar);
   }
 
-  const sourcePanel = makeElement('section', 'link-panel ticket-link-source');
-  const sourceHead = makeElement('div', 'link-head');
-  sourceHead.appendChild(makeElement('b', '', '来源票据'));
-  sourceHead.appendChild(makeElement('code', 'link-hash ticket-link-source-label', view.sourceLabel));
-  if (view.source?.title) sourceHead.appendChild(makeElement('span', 'ticket-link-source-title', view.source.title));
-  sourcePanel.appendChild(sourceHead);
-  const sourceMeta = [];
-  if (view.source?.relativePath) sourceMeta.push(view.source.relativePath);
-  sourceMeta.push(view.worktreeId ? `观测工作树 ${view.worktreeId}` : '观测工作树：当前项目观测工作树');
-  if (view.scopePrefix) sourceMeta.push(`项目目录范围 ${view.scopePrefix}`);
-  sourcePanel.appendChild(makeElement('p', 'link-scope', sourceMeta.join(' · ')));
-  const status = makeElement('p', `link-status link-status-${view.lookup.status}`, view.lookup.statusText);
-  status.setAttribute('role', 'status');
-  status.setAttribute('aria-live', 'polite');
-  sourcePanel.appendChild(status);
+  if (view.lookup.status === 'partial' || view.lookup.status === 'failed') {
+    const status = makeElement('p', `link-status link-status-${view.lookup.status}`, view.lookup.statusText);
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    page.appendChild(status);
+  } else {
+    const status = makeElement('span', 'sr-only', view.lookup.statusText);
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    page.appendChild(status);
+  }
   if (Array.isArray(view.lookup.reasonDetails) && view.lookup.reasonDetails.length > 0) {
-    const reasonList = makeElement('ul', 'link-reason-list');
+    const reasonList = makeElement('ul', 'link-reason-list ticket-link-reason-list');
     for (const reason of view.lookup.reasonDetails) {
       const text = reason?.message || '查询受限或失败。';
       reasonList.appendChild(makeElement('li', 'link-warn', text));
     }
-    sourcePanel.appendChild(reasonList);
+    page.appendChild(reasonList);
   }
-  page.appendChild(sourcePanel);
 
   const unresolvedPanel = buildGitLinkUnresolvedPanel(view.lookup);
   if (unresolvedPanel) page.appendChild(unresolvedPanel);
@@ -6426,6 +6513,13 @@ function renderGitTicketLinkPage() {
       empty.append(
         makeElement('b', '', '正在查找关联提交…'),
         makeElement('span', '', '范围覆盖当前项目全部票据与观测工作树 HEAD 可达的项目目录历史。'),
+      );
+    } else if (view.lookup.status === 'idle') {
+      empty.append(
+        makeElement('b', '', view.available ? '尚未查找关联提交' : '无法查找关联提交'),
+        makeElement('span', '', view.available
+          ? '点击上方「重新查找」按当前观测工作树查询，不会自动发起。'
+          : (view.unavailableReason || '观测目标不可用，无法查找关联提交。')),
       );
     } else if (view.lookup.status === 'failed' || view.lookup.status === 'partial') {
       empty.append(
@@ -6557,36 +6651,30 @@ async function loadGitTicketLinks(sourceRecord) {
   if (!sourceRecord || sourceRecord.kind !== 'ticket' || isNarrowCanvas()) return;
   const targetQuery = getSharedGitTargetQuery(gitSharedContext);
   if (!targetQuery.projectRoot) return;
+  const source = ticketLinkSourceFromRecord(sourceRecord);
+  if (!targetQuery.associationsAvailable) {
+    if (!gitTicketLinkState.source || gitTicketLinkState.source.id !== source.id) {
+      prepareGitTicketLinkSource(gitTicketLinkState, {
+        source,
+        ...gitLinkTargetOptions(targetQuery),
+        sourceList: buildGitTicketLinkSourceListSnapshot(),
+      });
+    } else {
+      syncGitTicketLinkTarget(gitTicketLinkState, gitLinkTargetOptions(targetQuery));
+    }
+    refreshGitTicketLinkAfterLookupChange();
+    return;
+  }
   const expectedRoot = targetQuery.projectRoot;
   const expectedTargetGeneration = targetQuery.targetGeneration;
-  const source = {
-    kind: 'ticket',
-    id: sourceRecord.id,
-    relativePath: sourceRecord.relativePath || '',
-    featureName: sourceRecord.featureName || '',
-    ticketNumber: sourceRecord.ticketNumber ?? null,
-    title: sourceRecord.title || '',
-  };
-  if (sourceRecord.ticketType) source.ticketType = sourceRecord.ticketType;
-  if (sourceRecord.status) source.status = sourceRecord.status;
   const worktreeId = targetQuery.worktreeId;
   const started = beginGitTicketLinkLookup(gitTicketLinkState, {
     source,
-    target: targetQuery.target,
+    ...gitLinkTargetOptions(targetQuery),
     // 查询范围覆盖当前项目全部票据缓存与观测工作树 HEAD 可达历史，不沿用列表筛选/预览范围。
     sourceList: buildGitTicketLinkSourceListSnapshot(),
   });
   if (!started.started) return;
-  if (!targetQuery.associationsAvailable) {
-    const failure = {
-      code: 'TARGET_UNAVAILABLE',
-      message: targetQuery.associationsReason || '观测目标不可用，无法查找关联提交。',
-    };
-    if (failGitTicketLinkLookup(gitTicketLinkState, started.generation, failure).applied) {
-      refreshGitTicketLinkAfterLookupChange();
-    }
-    return;
-  }
   refreshGitTicketLinkAfterLookupChange();
   abortGitTicketLinkLookup();
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -6784,6 +6872,12 @@ function hideGitTicketLinkViewDom() {
 
 if (ticketLinkView) {
   ticketLinkView.addEventListener('click', (event) => {
+    const lookupBtn = event.target.closest('[data-git-ticket-link-lookup]');
+    if (lookupBtn && ticketLinkView.contains(lookupBtn)) {
+      event.preventDefault();
+      if (!lookupBtn.disabled) triggerGitTicketLinkLookup();
+      return;
+    }
     const actionBtn = event.target.closest('[data-git-ticket-link-action]');
     if (actionBtn && ticketLinkView.contains(actionBtn)) {
       const action = actionBtn.dataset.gitTicketLinkAction;
@@ -6893,6 +6987,12 @@ if (ticketLinkView) {
   });
 
   preview.addEventListener('click', (event) => {
+    const lookupBtn = event.target.closest('[data-git-ticket-link-lookup]');
+    if (lookupBtn && preview.contains(lookupBtn)) {
+      event.preventDefault();
+      if (!lookupBtn.disabled) triggerGitTicketLinkLookup();
+      return;
+    }
     const actionBtn = event.target.closest('[data-git-ticket-link-trigger]');
     if (!actionBtn || !preview.contains(actionBtn)) return;
     if (actionBtn.disabled) return;
@@ -7006,9 +7106,36 @@ function abortGitLinkRequests() {
 }
 
 function hideGitLinkViewDom() {
+  endLinkSplitterDrag();
   if (!gitLinkView) return;
   gitLinkView.hidden = true;
   gitLinkView.replaceChildren();
+}
+
+function createGitLinkSplitter(id, orientation, label) {
+  const splitter = makeElement('div', `gx-split gx-split-${orientation} link-splitter`);
+  splitter.dataset.gitLinkSplit = id;
+  splitter.setAttribute('role', 'separator');
+  splitter.tabIndex = 0;
+  splitter.setAttribute('aria-orientation', orientation === 'v' ? 'vertical' : 'horizontal');
+  splitter.setAttribute('aria-label', label);
+  splitter.title = '拖拽调整分栏大小；双击复位；支持方向键微调';
+  return splitter;
+}
+
+function applyGitLinkSplits(container = gitLinkView?.querySelector('.link-browse')) {
+  if (!container) return;
+  const view = getGitLinkView(gitLinkState);
+  if (view.splits?.rail != null) container.style.setProperty('--link-rail-w', `${view.splits.rail}px`);
+  else container.style.removeProperty('--link-rail-w');
+}
+
+function endLinkSplitterDrag() {
+  if (!linkActiveSplitterDrag) return;
+  linkActiveSplitterDrag.splitter.classList.remove('is-drag');
+  document.body.style.userSelect = '';
+  document.body.style.cursor = '';
+  linkActiveSplitterDrag = null;
 }
 
 function describeTaskListSettingsForLink() {
@@ -7209,6 +7336,7 @@ function buildGitLinkLauncherElement() {
   status.setAttribute('aria-live', 'polite');
   if (launcher.reasons.length) status.title = launcher.reasons.join('；');
   bar.appendChild(status);
+  const actions = makeElement('div', 'link-launch-actions');
   if (launcher.canAct) {
     const button = makeElement('button', 'secondary-button link-launch-button', launcher.buttonLabel);
     button.type = 'button';
@@ -7217,8 +7345,18 @@ function buildGitLinkLauncherElement() {
     if (launcher.targetId) button.dataset.gitLinkTargetId = launcher.targetId;
     button.setAttribute('aria-label', launcher.buttonLabel);
     if (launcher.reasons.length) button.title = launcher.reasons.join('；');
-    bar.appendChild(button);
+    actions.appendChild(button);
   }
+  if (launcher.canLookup) {
+    const button = makeElement('button', 'secondary-button link-launch-button', launcher.lookupLabel);
+    button.type = 'button';
+    button.dataset.gitAction = 'lookup-commit-links';
+    button.dataset.gitLinkTrigger = 'true';
+    button.setAttribute('aria-label', launcher.lookupLabel);
+    if (launcher.reasons.length) button.title = launcher.reasons.join('；');
+    actions.appendChild(button);
+  }
+  if (actions.childElementCount > 0) bar.appendChild(actions);
   return bar;
 }
 
@@ -7444,7 +7582,9 @@ function renderGitLinkPage() {
   const previewCol = makeElement('section', 'link-preview');
   previewCol.dataset.gitLinkSlot = 'preview';
   previewCol.setAttribute('aria-label', '票据预览');
-  browse.append(rail, previewCol);
+  const railSplitter = createGitLinkSplitter('rail', 'v', '调整来源摘要与票据预览宽度');
+  browse.append(rail, railSplitter, previewCol);
+  applyGitLinkSplits(browse);
   page.appendChild(browse);
   gitLinkView.appendChild(page);
   renderGitLinkPreviewPane();
@@ -7482,32 +7622,24 @@ async function loadGitCommitLinks(detail) {
   if (!detail?.hash || isNarrowCanvas()) return;
   const targetQuery = getSharedGitTargetQuery(gitSharedContext);
   if (!targetQuery.projectRoot) return;
+  if (!targetQuery.associationsAvailable) {
+    if (!gitLinkState.source || gitLinkState.source.hash !== detail.hash.toLowerCase()) {
+      prepareGitCommitLinkSourceForDetail(detail);
+    } else {
+      syncGitCommitLinkTarget(gitLinkState, gitLinkTargetOptions(targetQuery));
+    }
+    refreshGitLinkAfterLookupChange();
+    return;
+  }
   const expectedRoot = targetQuery.projectRoot;
   const expectedTargetGeneration = targetQuery.targetGeneration;
   const worktreeId = targetQuery.worktreeId;
   const started = beginGitCommitLinkLookup(gitLinkState, {
-    source: {
-      hash: detail.hash,
-      shortHash: detail.shortHash || detail.hash.slice(0, 7),
-      subject: detail.subject || '',
-      authorName: detail.authorName || '',
-      authorEmail: detail.authorEmail || '',
-      authoredAt: detail.authoredAt ?? null,
-    },
-    target: targetQuery.target,
+    source: commitLinkSourceFromDetail(detail),
+    ...gitLinkTargetOptions(targetQuery),
     sourceList: buildGitLinkSourceListSnapshot(),
   });
   if (!started.started) return;
-  if (!targetQuery.associationsAvailable) {
-    const failure = {
-      code: 'TARGET_UNAVAILABLE',
-      message: targetQuery.associationsReason || '观测目标不可用，无法查找关联票据。',
-    };
-    if (failGitCommitLinkLookup(gitLinkState, started.generation, failure).applied) {
-      refreshGitLinkAfterLookupChange();
-    }
-    return;
-  }
   refreshGitLinkAfterLookupChange();
   abortGitLinkRequests();
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -7575,15 +7707,18 @@ function dropGitLinkSourceAndClose(reason, message) {
 }
 
 // 共享目标生命周期 worker 切到新观测工作树后的统一呈现：提示词按 targetApplied 清理，
-// 关联浏览只按 target 描述符重新查询；目标已加载且确实不可用时不发请求，等状态快照就绪后重查。
+// 关联浏览只作废旧目标结果并保留当前来源，不再自动重查，等待用户手动触发。
 function presentSharedGitWorktreeChange(sharedChange) {
   abortGitLinkRequests();
   abortGitTicketLinkRequests();
   const change = sharedChange?.linkChange || {};
-  // 票据 → 关联提交：保留当前票据及预览，作废旧提交/关联列表/在途结果/返回目标，并按新工作树重查。
   const ticketChange = sharedChange?.ticketChange || {};
-  if (ticketChange.invalidated || sharedChange?.hadTicketSource) {
-    hideGitTicketLinkViewDom();
+  // 票据 → 关联提交：浏览页保留当前票据与具名返回，只清空旧提交/列表并等待页内手动重查；
+  // 来源态保留票据预览中的待触发入口。
+  if (gitTicketLinkState.page === 'browse') {
+    renderGitTicketLinkPage();
+    syncViewVisibility();
+  } else if (ticketChange.invalidated || sharedChange?.hadTicketSource) {
     const ticketSlot = preview.querySelector('[data-git-ticket-link-slot]');
     if (ticketSlot) fillGitTicketLinkLauncherSlot(ticketSlot);
     syncViewVisibility();
@@ -7597,21 +7732,7 @@ function presentSharedGitWorktreeChange(sharedChange) {
   } else {
     fillGitLinkLauncherSlot(gitView.querySelector('[data-git-link-slot]'));
   }
-  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
-  if (ticketChange.startLookup && ticketChange.source && targetQuery.associationsAvailable) {
-    void loadGitTicketLinks(ticketChange.source);
-  }
   return change;
-}
-
-function resumeGitTicketLinkAfterTargetReady() {
-  const targetQuery = getSharedGitTargetQuery(gitSharedContext);
-  if (!targetQuery.associationsAvailable || !gitTicketLinkState.isWide) return;
-  if (!gitTicketLinkState.source) return;
-  const { status, failure } = gitTicketLinkState.lookup;
-  const targetUnavailableFailure = status === 'failed' && failure?.code === 'TARGET_UNAVAILABLE';
-  if (status !== 'idle' && !targetUnavailableFailure) return;
-  void loadGitTicketLinks(gitTicketLinkState.source);
 }
 
 function leaveGitLinkPage() {
@@ -7657,7 +7778,6 @@ function renderGitView() {
       makeElement('span', '', '不会执行写操作或后台轮询。'),
     );
     rootWrap.appendChild(loading);
-    rootWrap.appendChild(buildGitPromptBar());
     gitView.appendChild(rootWrap);
     return;
   }
@@ -7670,14 +7790,12 @@ function renderGitView() {
       makeElement('span', '', gitState.error || '请点击顶栏「刷新」重试。'),
     );
     rootWrap.appendChild(errBox);
-    rootWrap.appendChild(buildGitPromptBar());
     gitView.appendChild(rootWrap);
     return;
   }
 
   const data = gitState.data;
   if (!data) {
-    rootWrap.appendChild(buildGitPromptBar());
     gitView.appendChild(rootWrap);
     return;
   }
@@ -7689,7 +7807,6 @@ function renderGitView() {
       makeElement('span', '', data.message || '未检测到 .git 目录；切换到 Git 仓库后即可只读查看状态与变更。'),
     );
     rootWrap.appendChild(card);
-    rootWrap.appendChild(buildGitPromptBar());
     gitView.appendChild(rootWrap);
     return;
   }
@@ -7702,7 +7819,6 @@ function renderGitView() {
       makeElement('span', '', data.message || '请确认本机已安装 git 并已加入 PATH 环境变量。'),
     );
     rootWrap.appendChild(card);
-    rootWrap.appendChild(buildGitPromptBar());
     gitView.appendChild(rootWrap);
     return;
   }
@@ -7715,32 +7831,21 @@ function renderGitView() {
       makeElement('span', '', data.message || '请检查仓库权限或配置；面板不会自动修改 gitconfig。'),
     );
     rootWrap.appendChild(card);
-    rootWrap.appendChild(buildGitPromptBar());
     gitView.appendChild(rootWrap);
     return;
   }
 
   // ready | unborn | subdir-missing 均显示顶部状态条
-  rootWrap.appendChild(buildGitStatusBar(data));
+  const effectiveSubtab = getEffectiveGitSubtab(gitState.subtab, narrow);
+  rootWrap.appendChild(buildGitStatusBar(data, effectiveSubtab));
+  if (data.repoState === 'subdir-missing') {
+    // 顶部状态栏已承载禁用动作与全局阻断提示，不再追加重复错误块。
+    gitView.appendChild(rootWrap);
+    return;
+  }
 
   const main = makeElement('div', 'gx-main');
-  const effectiveSubtab = getEffectiveGitSubtab(gitState.subtab, narrow);
-  if (!narrow && effectiveSubtab === 'history'
-    && (data.repoState === 'ready' || data.repoState === 'unborn')) {
-    rootWrap.appendChild(buildGitPromptResultSlot('gx-history-prompt-result'));
-  }
-  if (data.repoState === 'subdir-missing' || effectiveSubtab === 'uncommitted') {
-    rootWrap.appendChild(buildGitPromptBar());
-  }
-  if (data.repoState === 'subdir-missing') {
-    const card = makeElement('div', 'gx-empty gx-empty-bad');
-    card.setAttribute('role', 'status');
-    card.append(
-      makeElement('b', '', `该工作树中不存在子目录 ${data.scopePrefix}`),
-      makeElement('span', '', data.message || '为遵守工作区子目录边界，面板未放宽至全仓查看；可使用上方工作树切换器切回包含该子目录的工作树。'),
-    );
-    main.appendChild(card);
-  } else if (effectiveSubtab === 'history') {
+  if (effectiveSubtab === 'history') {
     main.appendChild(buildGitHistoryPane(data));
   } else {
     const listWrap = makeElement('div', narrow ? 'gx-b-pbody' : 'gx-pcol gx-b-left');
@@ -7844,13 +7949,12 @@ function handleGitWorktreeUnavailable(error) {
       status: gitState.data,
       commits: gitState.historyCommits || [],
     });
+    syncGitTargetLinkViews();
   }
   presentSharedGitWorktreeChange(targetFallback);
   renderGitView();
   if (shouldReload) {
     void loadGitStatus({ force: true });
-  } else {
-    resumeGitTicketLinkAfterTargetReady();
   }
   return true;
 }
@@ -7937,9 +8041,8 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
         .includes(targetApplied.mode);
       if (targetResetSelection) {
         clearGitPromptDisplay();
-      } else if (gitPromptResult && isGitPromptResultInvalidated(gitPromptResult, targetApplied.clearedPromptIds)) {
-        gitPromptResult = null;
-        closeGitPromptDialog();
+      } else if (targetApplied.clearedPromptIds.length) {
+        handleGitPromptCleared(targetApplied.clearedPromptIds);
       }
       if (targetApplied.notice?.message
         && (targetResetSelection || targetApplied.clearedPromptIds.length > 0)) {
@@ -7986,9 +8089,9 @@ async function loadGitStatus({ force = false, isRefresh = false } = {}) {
     }
 
     syncGitPromptSelection(gitState.selectedEntry);
+    syncGitTargetLinkViews();
     if (sharedWorktreeChange) presentSharedGitWorktreeChange(sharedWorktreeChange);
     renderGitView();
-    resumeGitTicketLinkAfterTargetReady();
     if (gitPromptInvalidationNotice) {
       setNotice(gitPromptInvalidationNotice, false, 'warning');
     }
@@ -8033,6 +8136,8 @@ async function refreshGitView() {
     return;
   }
   closeDirectoryMenu(false);
+  invalidateGitLinkForRefresh();
+  invalidateGitTicketLinkForRefresh();
   refreshButton.classList.add('is-refreshing');
   try {
     await withBusy([refreshButton], async () => {
@@ -8061,11 +8166,12 @@ function setPrimaryView(view) {
     setListScrollTop(tasksViewScroll.list);
     preview.scrollTop = tasksViewScroll.preview;
     if (isNarrowCanvas()) window.scrollTo(0, tasksViewScroll.window);
+    syncGitTargetLinkViews();
     if (!isNarrowCanvas() && selectedPreviewRecord?.kind === 'ticket' && selectedPreviewMarkdown !== null
       && !preview.querySelector('[data-git-ticket-link-slot]')) {
-      // 窄栏下渲染的票据预览不带入口槽位；回到宽栏并在任务视图重新显示时补齐槽位并按需查询。
+      // 窄栏下渲染的票据预览不带入口槽位；回到宽栏并在任务视图重新显示时补齐待触发入口。
+      prepareGitTicketLinkSourceForRecord(selectedPreviewRecord);
       renderPreview(selectedPreviewRecord, selectedPreviewMarkdown, { highlight: true });
-      void loadGitTicketLinks(selectedPreviewRecord);
     }
   } else if (view === 'docs') {
     updateDocsResponsive();
@@ -8129,18 +8235,6 @@ gitView.addEventListener('click', (event) => {
       if (!actionBtn.disabled) {
         void copyGitPromptAction(actionBtn.dataset.gitPromptAction);
       }
-      return;
-    }
-    if (action === 'inspect-git-prompt-result') {
-      event.stopPropagation();
-      openGitPromptResultDialog();
-      return;
-    }
-    if (action === 'dismiss-git-prompt-result') {
-      event.stopPropagation();
-      gitPromptResult = null;
-      closeGitPromptDialog();
-      renderGitPromptResultSlot();
       return;
     }
     if (action === 'wt-toggle') {
@@ -8292,6 +8386,11 @@ gitView.addEventListener('click', (event) => {
       toggleBtn?.focus({ preventScroll: true });
       return;
     }
+    if (action === 'lookup-commit-links') {
+      event.stopPropagation();
+      if (!actionBtn.disabled) triggerGitCommitLinkLookup();
+      return;
+    }
     if (action === 'open-link-target' || action === 'browse-links') {
       event.stopPropagation();
       if (actionBtn.disabled) return;
@@ -8384,6 +8483,13 @@ document.addEventListener('pointermove', (event) => {
     if (ticketLinkView) {
       setGitTicketLinkSplit(gitTicketLinkState, id, clampGitSplit(id, value, rect));
       applyGitTicketLinkSplits(ticketLinkView.querySelector('.ticket-link-gx'));
+    }
+  }
+  if (linkActiveSplitterDrag) {
+    const { id, rect } = linkActiveSplitterDrag;
+    if (gitLinkView && id === 'rail') {
+      setGitLinkSplit(gitLinkState, id, clampGitSplit(id, event.clientX - rect.left, rect));
+      applyGitLinkSplits(gitLinkView.querySelector('.link-browse'));
     }
   }
 });
@@ -8550,6 +8656,55 @@ if (gitLinkView) {
     }
     ticketBtn.focus({ preventScroll: true });
   });
+
+  gitLinkView.addEventListener('keydown', (event) => {
+    const splitter = event.target.closest('[data-git-link-split]');
+    if (!splitter || !gitLinkView.contains(splitter)) return;
+    const id = splitter.dataset.gitLinkSplit;
+    if (id !== 'rail' || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+    const rect = splitter.parentElement?.getBoundingClientRect();
+    if (!rect) return;
+    event.preventDefault();
+    const current = getGitLinkView(gitLinkState).splits?.rail ?? getDefaultGitSplit('rail', rect.width);
+    const delta = event.key === 'ArrowRight' ? 24 : -24;
+    setGitLinkSplit(gitLinkState, id, clampGitSplit(id, current + delta, rect));
+    applyGitLinkSplits(gitLinkView.querySelector('.link-browse'));
+  });
+
+  gitLinkView.addEventListener('pointerdown', (event) => {
+    const splitter = event.target.closest('[data-git-link-split]');
+    if (!splitter || !gitLinkView.contains(splitter) || event.button !== 0) return;
+    const id = splitter.dataset.gitLinkSplit;
+    const container = splitter.parentElement;
+    if (!container || id !== 'rail') return;
+    linkActiveSplitterDrag = {
+      id,
+      splitter,
+      rect: container.getBoundingClientRect(),
+    };
+    splitter.classList.add('is-drag');
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    try {
+      splitter.setPointerCapture(event.pointerId);
+    } catch {
+      // 忽略不支持 pointer capture 的环境。
+    }
+    event.preventDefault();
+  });
+
+  document.addEventListener('pointerup', endLinkSplitterDrag);
+  document.addEventListener('pointercancel', endLinkSplitterDrag);
+
+  gitLinkView.addEventListener('dblclick', (event) => {
+    const splitter = event.target.closest('[data-git-link-split]');
+    if (!splitter || !gitLinkView.contains(splitter)) return;
+    const id = splitter.dataset.gitLinkSplit;
+    if (id !== 'rail') return;
+    resetGitLinkSplit(gitLinkState, id);
+    applyGitLinkSplits(gitLinkView.querySelector('.link-browse'));
+    setNotice('已复位分栏比例。');
+  });
 }
 
 window.matchMedia?.('(max-width: 800px)').addEventListener?.('change', () => {
@@ -8559,17 +8714,19 @@ window.matchMedia?.('(max-width: 800px)').addEventListener?.('change', () => {
     syncViewVisibility();
   }
   if (gitTicketLinkState.page !== 'browse') {
-    // 窄栏切换后旧来源/结果已作废；宽栏恢复时重新在可见预览里填充当前状态。
-    if (!isNarrowCanvas()) {
+    // 窄栏切换后旧来源/结果已作废；宽栏恢复时重新填充当前待触发状态，不自动查询。
+    if (isNarrowCanvas()) {
+      const ticketSlot = preview.querySelector('[data-git-ticket-link-slot]');
+      if (ticketSlot) ticketSlot.remove();
+    } else if (primaryView === 'tasks' && selectedPreviewRecord?.kind === 'ticket' && selectedPreviewMarkdown !== null) {
+      prepareGitTicketLinkSourceForRecord(selectedPreviewRecord);
+      renderPreview(selectedPreviewRecord, selectedPreviewMarkdown, { highlight: true });
+    } else {
       const ticketSlot = preview.querySelector('[data-git-ticket-link-slot]');
       if (ticketSlot) fillGitTicketLinkLauncherSlot(ticketSlot);
-    } else if (preview.querySelector('[data-git-ticket-link-slot]')) {
-      preview.querySelector('[data-git-ticket-link-slot]').remove();
     }
-    if (!isNarrowCanvas() && primaryView === 'tasks' && selectedPreviewRecord?.kind === 'ticket' && selectedPreviewMarkdown !== null) {
-      // 从窄栏回到宽栏：重建票据预览中的入口槽位并按当前票据重新查询。
-      renderPreview(selectedPreviewRecord, selectedPreviewMarkdown, { highlight: true });
-      void loadGitTicketLinks(selectedPreviewRecord);
+    if (isNarrowCanvas() && preview.querySelector('[data-git-ticket-link-slot]')) {
+      preview.querySelector('[data-git-ticket-link-slot]').remove();
     }
   }
   if (primaryView !== 'git' || !gitState.data) return;
@@ -8588,7 +8745,9 @@ window.matchMedia?.('(max-width: 800px)').addEventListener?.('change', () => {
     }
     if (gitState.subtab === 'history' && gitState.historyDetailStatus === 'ready' && gitState.historyDetail
       && gitState.historyStatus !== 'loading' && gitState.historyStatus !== 'loading-more') {
-      void loadGitCommitLinks(gitState.historyDetail);
+      prepareGitCommitLinkSourceForDetail(gitState.historyDetail);
+      const slot = gitView.querySelector('[data-git-link-slot]');
+      if (slot) fillGitLinkLauncherSlot(slot);
     }
   }
 });
@@ -8856,7 +9015,7 @@ function closeSkillDetail(restoreFocus = true) {
 // 所有复制路径共用一处剪贴板能力检查；失败原因由调用方决定如何报告。
 async function writeClipboard(text) {
   try {
-    await host.writeClipboard(text);
+    return await host.writeClipboard(text);
   } catch (error) {
     if (error?.code === MANUAL_CLIPBOARD_COPY_REQUIRED) {
       const dialog = document.getElementById('manual-copy-dialog');
@@ -9061,6 +9220,8 @@ async function refreshWorkspace() {
     setNotice('无法确认当前项目目录；请先手动选择并确认目录，再使用刷新检查初始化状态。', true);
     return;
   }
+  invalidateGitTicketLinkForRefresh();
+  invalidateGitLinkForRefresh();
   previewRequest += 1;
   for (const button of objectList.querySelectorAll('[data-object-id]')) button.disabled = true;
   preview.replaceChildren(makeElement('p', 'empty-note', '正在重新扫描目录…'));

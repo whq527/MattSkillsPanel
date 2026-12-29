@@ -17,11 +17,14 @@ import {
   leaveGitLinkView,
   openGitLinkBrowse,
   openGitLinkTarget,
+  resetGitLinkSplit,
   selectGitLinkTicket,
+  setGitLinkSplit,
   setGitLinkViewportWide,
   switchGitLinkProject,
   dropGitLinkSource,
 } from '../git-link-view-state.mjs';
+import { clampGitSplit, getDefaultGitSplit } from '../git-view-state.mjs';
 
 const HASH = 'a371d92f6b4e4b5f9a0c5e8d7f6a5b4c3d2e1f00';
 const SHORT = HASH.slice(0, 7);
@@ -669,4 +672,33 @@ test('来源提交失效/详情失败时清空来源与关联页，不恢复旧�
   assert.equal(applyGitLinkTicketPreview(state, previewGen, 'ticket:07', { object: { id: 'ticket:07' }, markdown: 'LATE' }).applied, false);
   assert.equal(leaveGitLinkView(state).left, false);
   assert.equal(leaveGitLinkView(state).snapshot, null);
+});
+
+test('提交→票据关联页左栏支持拖拽分栏设置、钳位与复位，且分离浏览保留当前分栏', () => {
+  const state = createGitLinkViewState({ projectRoot: 'E:/proj', isWide: true });
+  lookupAndApply(state, commitResult({
+    targets: [ticketTarget('ticket:07', { ticketNumber: '07' }), ticketTarget('ticket:08', { ticketNumber: '08' })],
+  }));
+  assert.equal(setGitLinkSplit(state, 'rail', 300).changed, false);
+
+  assert.equal(openGitLinkBrowse(state).opened, true);
+  assert.deepEqual(getGitLinkView(state).splits, { rail: null });
+
+  assert.equal(getDefaultGitSplit('rail', 1100), 340);
+  assert.equal(getDefaultGitSplit('rail', 900), 280);
+  assert.equal(clampGitSplit('rail', 120, { width: 1100, height: 700 }), 220);
+  assert.equal(clampGitSplit('rail', 900, { width: 1100, height: 700 }), 660);
+  assert.equal(clampGitSplit('rail', 800, { width: 820, height: 700 }), 492);
+
+  const updated = setGitLinkSplit(state, 'rail', 420);
+  assert.equal(updated.changed, true);
+  assert.deepEqual(getGitLinkView(state).splits, { rail: 420 });
+
+  // 工作树切换保留当前票据时保留用户拖好的分栏宽度
+  handleGitLinkWorktreeChange(state, { reason: 'worktree-changed' });
+  assert.deepEqual(getGitLinkView(state).splits, { rail: 420 });
+
+  const reset = resetGitLinkSplit(state, 'rail');
+  assert.equal(reset.changed, true);
+  assert.deepEqual(getGitLinkView(state).splits, { rail: null });
 });

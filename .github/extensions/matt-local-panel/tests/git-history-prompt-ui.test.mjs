@@ -52,26 +52,21 @@ test('历史审查入口只在宽栏提交摘要处由模型生成一次，窄�
     '审查指定提交入口不得进入文件行，首期不提供历史单文件审查');
 
   const view = sliceFunction(client, 'renderGitView');
-  assert.match(view, /effectiveSubtab === 'history'[\s\S]{0,400}buildGitPromptResultSlot\('gx-history-prompt-result'\)/,
-    '宽栏历史必须提供可复用结果条槽位');
-  const bar = sliceFunction(client, 'buildGitPromptBar');
-  assert.match(bar, /renderGitPromptResultSlot\(resultSlot\)/);
-  assert.match(bar, /getGitPromptModel\(/);
-  const slot = sliceFunction(client, 'buildGitPromptResultSlot');
-  assert.match(slot, /gx-prompt-result-slot/);
-  assert.match(slot, /dataset\.gitSlot = 'prompt-result'/);
-  assert.match(slot, /renderGitPromptResultSlot\(/);
+  assert.doesNotMatch(view, /buildGitPromptResultSlot/, '历史复制改走全局浮动提示，不再插入独立内联结果条');
+  const statusBar = sliceFunction(client, 'buildGitStatusBar');
+  assert.match(statusBar, /buildGitUncommittedPromptModel\(\)/);
+  assert.match(statusBar, /buildGitPromptToolbar\(/);
+  assert.match(statusBar, /data\.repoState === 'subdir-missing' \|\| effectiveSubtab === 'uncommitted'/);
 });
 
-test('历史提交审查入口结果条与禁用说明具备可换行样式', async () => {
+test('历史提交审查入口与禁用说明具备可换行样式', async () => {
   const css = await readFile(path.join(EXTENSION_DIR, 'styles.css'), 'utf8');
   assert.match(css, /\.gx-history-prompt\s*\{[^}]*flex-wrap:\s*wrap/);
   assert.match(css, /\.gx-history-prompt\s*\{[^}]*min-width:\s*0/);
   assert.match(css, /\.gx-history-prompt-reason\s*\{[^}]*overflow-wrap:\s*anywhere/);
-  assert.match(css, /\.gx-history-prompt-result\s*\{[^}]*flex:\s*none/);
 });
 
-test('历史提交审查复制接入共享上下文与原复制反馈，刷新移除提交时清空旧结果并提示', async () => {
+test('历史提交审查复制接入共享上下文与既有浮动提示，刷新移除提交时清空旧状态并提示', async () => {
   const client = await readFile(path.join(EXTENSION_DIR, 'client.js'), 'utf8');
   assert.match(client, /import \{[\s\S]*?\bselectGitCommit as selectGitCommitTarget\b[\s\S]*?\} from '\.\/git-view-state\.mjs'/,
     '客户端必须以别名接入共享上下文的提交选择，避免与本地选择函数重名');
@@ -85,8 +80,7 @@ test('历史提交审查复制接入共享上下文与原复制反馈，刷新�
   assert.match(syncHistory, /beginGitSnapshotRequest\(gitTargetContext\)/);
   assert.match(syncHistory, /applyGitSnapshot\(gitTargetContext/);
   assert.match(syncHistory, /gitState\.historyCommits/);
-  assert.match(syncHistory, /isGitPromptResultInvalidated\(/);
-  assert.match(syncHistory, /closeGitPromptDialog\(\)/);
+  assert.match(syncHistory, /handleGitPromptCleared\(/);
 
   const loadCommits = sliceFunction(client, 'loadGitCommits');
   assert.match(loadCommits, /syncGitPromptHistorySnapshot\(gitState\.historyCommits\)/);
@@ -112,9 +106,10 @@ test('历史提交审查复制接入共享上下文与原复制反馈，刷新�
   assert.match(copy, /await writeClipboard\(prepared\.text\)/);
   assert.match(copy, /markGitPromptResultCopied\(gitTargetContext, id\)/);
   assert.match(copy, /buildGitPromptFeedback\(/);
+  assert.match(copy, /presentGitPromptFeedback\(/);
   assert.match(copy, /if \(!isGitPromptPending\(id\)\) return;[\s\S]*?writeClipboard/,
     '在途历史复制在准备期间目标改变时不得继续写入');
   assert.match(copy, /if \(!copied\.found\) return;/,
-    '复制完成前目标改变时旧文本不得落入新结果条');
+    '复制完成前目标改变时旧文本不得弹出提示');
   assert.doesNotMatch(client, /generateCommitMessage|gitCommit\(|gitPush\(|createTicket\(/);
 });

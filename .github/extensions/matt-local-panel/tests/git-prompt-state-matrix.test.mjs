@@ -3,6 +3,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
 import {
+  GIT_PROMPT_CONFLICT_NOTICE,
   GIT_PROMPT_ENTRIES_TRUNCATED_NOTICE,
   GIT_PROMPT_REASONS,
   buildGitPromptFeedback,
@@ -105,6 +106,11 @@ test('未提交动作在干净、仅未暂存、仅已暂存、仅未跟踪、�
     commitStaged: GIT_PROMPT_REASONS.noChanges,
   });
   assert.ok(clean.toolbar.every((item) => item.text === undefined));
+  assert.deepEqual(clean.notices, [], '正常可用且无冲突/截断时不产生全局提示');
+  assert.equal(clean.byId.reviewAll.scopeText, '全部未提交改动（含已暂存、未暂存、未跟踪和合并冲突）');
+  assert.equal(clean.byId.commit.scopeText, '全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）');
+  assert.equal(clean.byId.commitStaged.scopeText, '仅限本目录内已暂存的部分（不含未暂存、未跟踪和未解决冲突）',
+    '禁用按钮仍保留各自变更范围，供悬停与无障碍属性完整承载');
 
   const unstagedOnly = modelOf(loadContext({
     status: statusPayload({ groups: { unstaged: [entry('unstaged', 'src/a.js')] } }),
@@ -145,6 +151,10 @@ test('未提交动作在干净、仅未暂存、仅已暂存、仅未跟踪、�
   assert.equal(conflicted.byId.commit.available, false);
   assert.equal(conflicted.byId.commit.disabledReason, GIT_PROMPT_REASONS.conflict);
   assert.equal(conflicted.byId.commit.text, undefined);
+  assert.ok(conflicted.notices.includes(GIT_PROMPT_CONFLICT_NOTICE),
+    '存在未解决冲突时模型输出全局提示，供精简提示区单行显示');
+  assert.equal(conflicted.byId.commit.scopeText, '全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）');
+  assert.equal(conflicted.byId.commitStaged.scopeText, '仅限本目录内已暂存的部分（不含未暂存、未跟踪和未解决冲突）');
 
   const narrow = loadContext({
     status: statusPayload({ groups: { staged: [entry('staged', 'src/a.js')] } }),
@@ -254,7 +264,7 @@ test('子目录缺失、Git 不可用、读取错误与截断只呈现模型状�
       pendingId: 'failed-1',
     });
     assert.equal(failure.ok, false);
-    assert.equal(failure.canViewText, false);
+    assert.equal('canViewText' in failure, false);
     assert.doesNotMatch(failure.note, /已复制/);
   }
 
