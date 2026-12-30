@@ -1,7 +1,7 @@
 # 面向项目整体的实施工作流与知识沉淀优化
 
 Status: ready-for-agent
-Updated: 2026-12-30 10:28:54
+Updated: 2026-12-30 15:31:26
 
 ## 目标
 
@@ -64,6 +64,8 @@ Updated: 2026-12-30 10:28:54
 ?? docs/adr/0020-project-todo-markdown-storage.md
 ?? docs/adr/0021-project-todo-mcp-boundary.md
 ```
+
+2026-12-30 · workflow-agents（E:/ai/workflow-agents）· 首票 [#03 完善全局实施方案与通俗确认规范](issues/03-communication.md)。首次实施前 `git rev-parse HEAD` 为 `d8152b631ffa2b598e7010e5514dee6919a36b55`。`git status --short -uall` 无输出，已暂存 0、未暂存 0、未跟踪 0。
 
 ## 方案与决策说明（供人阅读）
 

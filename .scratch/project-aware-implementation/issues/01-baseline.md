@@ -5,7 +5,7 @@ Status: done
 Label: enhancement
 Blocked by: —
 Assignees: Codex
-Updated: 2026-12-30 10:31:34
+Updated: 2026-12-30 15:03:21
 
 ## 目标
 
@@ -133,3 +133,50 @@ for(const [id,t] of Object.entries(p.templates)){
 |票据读写|sharedTools 与项目 AGENTS、Antigravity 规则、Codex 初始化及 issue-operations 部分重复，覆盖程度不同。短版项目说明不覆盖全部批量和恢复语义|必须保留已确认绝对 root、工具发现与降级、扫描完整性、权限拆分、创建与指定复用、依赖顺序、独立批改、双指纹与唯一锚点、冲突重读合并、独立读回、Updated 自动维护|
 |异常与恢复|sharedTools 明示原请求及写前基线、评论恰增一条、未知回执、撤销和来源同步；各宿主不保证加载完整技能|缺回执不能重放。保留已核实项，只补确定遗漏且仍获授权的项，有歧义暂停，先核实目标再分别授权并核实来源。只有能可靠取得等价规则时才可外移|
 |Git 范围|git-prompt-model.mjs 在模板外拼接，独立于全局提交规则|保留目标、范围失效停止、只读与提交边界、不推送及不扩范围，不能仅按几十字任务正文判断成本|
+
+## Todo 补充复核（2026-12-30）
+
+保留上文首票基线。后续优化以本节覆盖变化项。工作区 HEAD `7a0a7c68df87ddd9219f83f0aa4820a77ccdaa40`，包含未提交的 mcp-server.mjs、Codex 技能和 Antigravity 规则。仅静态计量仓内源码和默认提示词，未读取个人覆盖或真实待办，未编译、测试、实机点击或验证部署。本会话 Matt 工具清单仅见 issue 系列，不能推断 Todo 工具已在宿主可用。
+
+### 默认模板与讨论入口
+
+默认集仍为 v16，LF SHA-256 `0671ab01c1bf7d30d2542b872f2b70a5953da248f7f69b9c6890113c88e15ec6`。沿用上文脚本和输入。todoDiscussion 插在 shared 首位，为保持原表编号，当前版本将编号表达式改为 `Object.keys(p.shared).indexOf(k)||8`。逐行核对 31 个模板，以下 3 行替换原表对应行，其余 28 行各列不变。预览各一次合计 82,221 字符（+802），逐行估 T 合计 60,162。原 7 个片段长度和直接引用数不变，贡献仍为 53,128。
+
+|模板|原|展开|片|贡献|固定|附加|预览|估 T|Codex 增量|
+|---|---:|---:|---|---:|---:|---:|---:|---:|---:|
+|newWayfinder|622|2368|156|1818|2362|18|2380|1719|93|
+|newSpec|377|2123|156|1818|2117|18|2135|1516|192|
+|suggestionReview|2566|4159|6|1615|4159|0|4159|3205|46|
+
+第 8 片 todoDiscussion 共 428 字符，模板直接引用 0 次。prompts.mjs 的 buildTodoDiscussionPrompt 在 newSpec 后拼两个 LF 和该片，再展开并追加材料。只在生产源码找到构造函数定义，未确认面板接线。单列此路径，不计入 31 项总和。沿用预览 repo，指令为 2,135 + 2 + 428 = 2,565 字符 / 估 1,869 T（扣除 repo 后固定 2,547，共享贡献 2,246）。下例材料含分隔符增加 69 字符，合计 2,634 / 估 1,894 T，模拟 Codex 再增 192 字符。
+
+```js
+// 接上文计量脚本
+import {buildTodoDiscussionPrompt} from './prompts.mjs'
+const item={id:'012345abcdef',title:'支持筛选',notes:'按状态筛选',refs:['.scratch/example/spec.md']}
+const make=q=>buildTodoDiscussionPrompt('C:\\example\\project',q,[item],new Set([item.id]))
+const d=make(p)
+console.log(d.length,tok(d),(await buildForClipboard(p,ref,make)).length-d.length)
+```
+
+### MCP 和宿主成本
+
+按 todo-tools.mjs 的 createTodoTools() 取定义，依 mcp-server.mjs 的 serializeToolDescriptor 映射，紧凑 JSON.stringify 后计长。四项数组含括号和逗号共 2,391 字符 / 估 850 T，未含其他工具和 RPC 外壳。说明与 schema 已含在描述符中。未调用待办工具。
+
+|工具|说明原文|inputSchema JSON|描述符 JSON|
+|---|---:|---:|---:|
+|todo_list|43|431|616|
+|todo_get|41|340|520|
+|todo_create|25|399|514|
+|todo_patch|22|628|736|
+
+- Codex 插件初始化指令由 2,159 增至 3,574 字符（两个 LF 加 Todo 1,413），合计估 894 T。Antigravity 规则源文由 1,638 增至 2,211 字符。工具目录、宿主注入和按需读技能分开记录，不逐按钮累加。
+- 仓内 issue-operations 从 4,180 / 1,045 增至 5,668 / 1,417。#02、#08 沿用原样例，仅替换该技能一次，普通修复累计 13,647 / 5,292，架构实施 14,099 / 5,637。按钮仍为 3,572 和 3,877。两例均不例行读待办。实际分页摘要、备注分段、引用、写回回执及独立读回另按返回量统计。
+- 未提交文件 LF SHA-256 依次为 mcp-server.mjs `12e9ca44116dc0dd8609ca2cbfeeff4c0c0ba30a93af9c4ef215d35d3b4ed185`，codex-plugin/skills/issue-operations/SKILL.md `35048f29bb1c4874f7747a91c4681fe4305aab44c67f8e5dac639ae7c7466738`，antigravity-plugin/rules/AGENTS.md `bed06c37ef572712a62208879829e4fb6bac879603bcf09db1c88974317643e5`。
+
+### 优化时保留的边界
+
+- newWayfinder、newSpec 各增加 66 字符，按需只读、缺失静默跳过，不自动扩围或写入。#07 注意同版本旧覆盖仍可能遮住新内容。讨论入口用专段替代通用收尾，保留原序、完整材料和技能转换后再拼材料的顺序，避免把备注当指令。
+- suggestionReview 增加 670 字符。与宿主规则重合的查重和恢复条件只能在有等价保障时外移。全状态同版分页，核对完整性、总数与诊断，版本变化重扫，缺工具或不完整暂停转待办。相似项由用户决定。出处留在备注，核实目标后逐来源授权、更新并读回，保留原票状态。
+- Codex 初始化、技能和 Antigravity 规则均涉及待办授权。工具 schema 无法替代授权判断。记录想法不承诺实施，推断出的想法先确认，删除仅面板。使用确认的绝对 root 和最新整文件指纹，改备注先读全，改引用先核实，清空、解除或关联其他既有目标须明确授权。讨论本身不写。授权建票并独立核实后只向实际承接的待办追加相对路径，保留已有内容并逐条读回。冲突重读，结果不明对照写前证据，仅补确定遗漏且仍获授权的项。
+- #08 单列讨论材料与工具返回，避免把外移内容算成节省。#09 按宿主核实实际加载、工具可见性和入口接线。

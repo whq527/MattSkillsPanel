@@ -166,8 +166,27 @@ test('the template catalog covers each existing prompt entry and shared section'
   const ponytail = templates.find(({ id }) => id === 'shared.ponytail');
   assert.ok(ponytail, 'missing shared.ponytail snippet');
   assert.match(ponytail.text, /^## 最小完整改动（ponytail）/);
-  assert.match(ponytail.text, /架构一致性优先于局部最小实现.*调用方向.*用户确认/);
+  assert.doesNotMatch(ponytail.text, /\/tdd\b/);
   assert.deepEqual(ponytail.usedBy, ['修复', '实施', '执行规格']);
+});
+
+test('fix, implementation and spec execution weigh planned integration without expanding scope', () => {
+  const templates = listPromptTemplates();
+  for (const id of ['tpl.fix', 'tpl.implement', 'specExecute']) {
+    const template = templates.find(item => item.id === id);
+    const prompt = previewPromptTemplate(id, template.text);
+    assert.match(prompt, /规格、地图.*架构决策.*直接前置.*后续接入/, id);
+    assert.match(prompt, /成熟模块仅供参考.*无先例.*已确认.*规划/, id);
+    assert.match(prompt, /已确定的后续需求.*接口.*不提前实现后续业务/, id);
+    assert.match(prompt, /分期迁移.*保留旧接口.*退出条件/, id);
+    assert.match(prompt, /长期方向.*避免堵死接入.*不搭框架/, id);
+    assert.match(prompt, /普通小修.*局部/, id);
+    assert.match(prompt, /冲突.*方向不明.*先问/, id);
+    assert.match(prompt, /架构变化.*票面.*影响.*用户确认/, id);
+    assert.match(prompt, /信任边界.*防止数据丢失.*安全.*无障碍/, id);
+    assert.match(prompt, /验收标准和测试要求/, id);
+    assert.match(prompt, /非平凡逻辑须有测试覆盖.*不得.*降低验证要求/, id);
+  }
 });
 
 test('the map-to-spec parent template is catalogued with a map-specific label and only {url} at runtime', () => {
@@ -924,7 +943,7 @@ test('Codex handoff keeps dynamic path text and skips lookup when unavailable', 
   assert.deepEqual(calls, ['handoff']);
 });
 
-test('Codex spec execution links implement-spec and tdd once without changing the command', async () => {
+test('Codex spec execution links implement-spec once without changing the command', async () => {
   const item = { kind: 'spec', relativePath: '.scratch/demo/spec.md', status: 'ready-for-agent',
     ownershipConfirmed: true, progress: { total: 2, done: 0 }, childrenKnown: true };
   const resolve = async (name) => ({ reference: '[$' + name + '](C:/' + name + '/SKILL.md)' });
@@ -932,10 +951,8 @@ test('Codex spec execution links implement-spec and tdd once without changing th
     (config) => buildActionPrompt(item, config, 'E:/demo'));
   assert.equal(result.command, '/implement-spec');
   assert.ok(result.text.startsWith('[$implement-spec](C:/implement-spec/SKILL.md)\nE:/demo/.scratch/demo/spec.md'));
-  for (const name of ['implement-spec', 'tdd']) {
-    assert.equal(result.text.split('[$' + name + ']').length, 2);
-    assert.ok(result.text.includes('按 $' + name + ' '));
-  }
+  assert.equal(result.text.split('[$implement-spec]').length, 2);
+  assert.ok(result.text.includes('按 $implement-spec '));
   const map = { ...item, kind: 'map', title: '保留 /tdd', progress: { total: 0, done: 0 } };
   const inspection = await buildForClipboard(defaultPromptConfiguration, resolve,
     (config) => buildActionPrompt(map, config));
