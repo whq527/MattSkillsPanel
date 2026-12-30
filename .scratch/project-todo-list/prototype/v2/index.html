@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- 可丢弃 #04 · C 随手记 v2 -->
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>待办 · 原型 04 / v2 · 随手记</title>
+<link rel="stylesheet" href="prototype.css">
+<header id="controls">
+<strong>04 / 待办 · 原型 v2 · 随手记</strong>
+<label>面板 <select id="width"><option>1100</option><option>680</option><option>360</option><option>320</option></select></label>
+<label>场景 <select id="scenario">
+<option value="mixed">日常清单</option><option value="missing">项目未初始化</option><option value="empty">空文件</option>
+<option value="partial">部分识别</option><option value="broken">解析失败</option><option value="conflict">下次写入冲突</option>
+<option value="fail">复制失败</option></select></label>
+<button id="reset">重置演示</button>
+<small>仅内存 · 模拟复制和跳转</small>
+</header>
+<main id="panel"></main>
+<div id="report" role="status"></div>
+
+<dialog id="popup"></dialog>
+<script src="samples.js"></script><script src="prototype.js"></script>
+</html>
