@@ -93,6 +93,8 @@
             aria-selected="false" aria-controls="docs-view" tabindex="-1">文档</button>
           <button type="button" id="tab-git" class="primary-tab" role="tab" data-primary-view="git"
             aria-selected="false" aria-controls="git-view" tabindex="-1">Git</button>
+          <button type="button" id="tab-todos" class="primary-tab" role="tab" data-primary-view="todos"
+            aria-selected="false" aria-controls="todos-view" tabindex="-1">待办</button>
         </nav>
         <button type="button" id="new-requirement" class="toolbar-button requirement-button"
           aria-label="新增需求" title="新增需求：选择探索地图或实施地图提示词"
@@ -309,6 +311,21 @@
     <section id="git-view" class="git-view gx-v-D" role="tabpanel" aria-labelledby="tab-git" hidden></section>
     <section id="link-view" class="link-view" aria-label="关联票据浏览" hidden></section>
     <section id="ticket-link-view" class="link-view ticket-link-view" aria-label="关联提交浏览" hidden></section>
+    <section id="todos-view" class="todos-view" role="tabpanel" aria-labelledby="tab-todos" hidden>
+      <div class="todos-toolbar">
+        <div id="todos-filters" class="todos-filters" role="group" aria-label="筛选待办"></div>
+        <p id="todos-summary" class="todos-summary"></p>
+      </div>
+      <p id="todos-error" class="todos-alert" role="alert" hidden></p>
+      <div id="todos-list" class="todos-list" tabindex="-1"></div>
+      <form id="todos-quick-add" class="todos-quick-add" autocomplete="off">
+        <label class="sr-only" for="todos-quick-title">快速新增待办</label>
+        <input id="todos-quick-title" class="todos-quick-input" type="text" spellcheck="false"
+          aria-describedby="todos-quick-error" placeholder="记下一件事，回车添加">
+        <button type="submit" id="todos-quick-submit" class="todo-button todo-primary-button">＋ 添加</button>
+      </form>
+      <p id="todos-quick-error" class="todos-field-error" role="alert" hidden></p>
+    </section>
 
     <section id="workspace-view" hidden aria-label="当前工作区的只读 Markdown 内容">
       <p id="snapshot-stale" class="snapshot-stale" role="alert" hidden></p>
@@ -462,6 +479,18 @@
         <p class="dialog-copy">按 Ctrl+C 复制选中的全文。</p>
         <textarea id="manual-copy-text" aria-label="待复制全文" rows="12" readonly></textarea>
         <div class="dialog-actions"><button type="submit">关闭</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="todo-delete-dialog" class="path-dialog todo-delete-dialog" aria-labelledby="todo-delete-heading">
+      <form method="dialog">
+        <h2 id="todo-delete-heading">删除这条待办？</h2>
+        <p id="todo-delete-title" class="dialog-copy todo-delete-title"></p>
+        <p class="dialog-copy">将从 .scratch/todos.md 移除整条记录；关联的票据和其他条目保持不动。此操作无法撤销。</p>
+        <div class="dialog-actions">
+          <button type="button" id="todo-delete-cancel" class="secondary-button">取消</button>
+          <button type="button" id="todo-delete-confirm" class="todo-button todo-danger-button">确认删除</button>
+        </div>
       </form>
     </dialog>
 

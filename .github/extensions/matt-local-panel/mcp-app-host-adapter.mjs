@@ -671,6 +671,19 @@ export function createMcpAppHostAdapter(options = {}) {
       getHandoff: () => callTool('panel_get_handoff', { instanceId }),
       listDocs: () => callTool('panel_list_docs', { instanceId }),
       readDoc: (docPath) => callTool('panel_read_doc', { instanceId, path: docPath }),
+      listTodos: () => callTool('panel_list_todos', { instanceId }),
+      createTodo: (args = {}) => callTool(
+        'panel_create_todo',
+        { ...(args && typeof args === 'object' ? args : {}), instanceId },
+      ),
+      patchTodo: (args = {}) => callTool(
+        'panel_patch_todo',
+        { ...(args && typeof args === 'object' ? args : {}), instanceId },
+      ),
+      deleteTodo: (args = {}) => callTool(
+        'panel_delete_todo',
+        { ...(args && typeof args === 'object' ? args : {}), instanceId },
+      ),
       getProjectBadges: (root) => callTool('panel_project_badges', { instanceId, root }, { allowRecovery: false }),
       getGitStatus: (params = {}) => callTool(
         'panel_git_status',

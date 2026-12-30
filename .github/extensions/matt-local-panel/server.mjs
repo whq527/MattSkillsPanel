@@ -121,6 +121,7 @@ const STATIC_ASSETS = [
   ['/tab-instance.mjs', 'tab-instance.mjs', 'text/javascript; charset=utf-8'],
   ['/back-to-parent.mjs', 'back-to-parent.mjs', 'text/javascript; charset=utf-8'],
   ['/docs-view-state.mjs', 'docs-view-state.mjs', 'text/javascript; charset=utf-8'],
+  ['/todo-view-state.mjs', 'todo-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/git-view-state.mjs', 'git-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/git-link-view-state.mjs', 'git-link-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/git-prompt-model.mjs', 'git-prompt-model.mjs', 'text/javascript; charset=utf-8'],
@@ -343,6 +344,22 @@ export async function createPanelServer({
         throw new RequestError(500, `无法启动 HTML 文档服务：${detail}`);
       }
       return jsonResponse(response, 200, { relativePath, url: docUrl });
+    }
+
+    if (url.pathname === '/api/todos/list') {
+      return jsonResponse(response, 200, await service.listTodos(readInstanceIdHeader(request)));
+    }
+
+    if (url.pathname === '/api/todos/create') {
+      return jsonResponse(response, 200, await service.createTodo(body, readInstanceIdHeader(request)));
+    }
+
+    if (url.pathname === '/api/todos/patch') {
+      return jsonResponse(response, 200, await service.patchTodo(body, readInstanceIdHeader(request)));
+    }
+
+    if (url.pathname === '/api/todos/delete') {
+      return jsonResponse(response, 200, await service.deleteTodo(body, readInstanceIdHeader(request)));
     }
 
     if (url.pathname === '/api/project-badges') {

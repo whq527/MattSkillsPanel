@@ -55,8 +55,8 @@ import {
 
 const EXTENSION_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('PRIMARY_VIEWS includes git right after tasks and docs', () => {
-  assert.deepEqual(PRIMARY_VIEWS, ['tasks', 'docs', 'git']);
+test('PRIMARY_VIEWS includes git right after tasks and docs, then todos', () => {
+  assert.deepEqual(PRIMARY_VIEWS, ['tasks', 'docs', 'git', 'todos']);
   assert.deepEqual(GIT_SUBTABS, ['uncommitted', 'history']);
   assert.deepEqual(GIT_REPO_STATES, [
     'ready',

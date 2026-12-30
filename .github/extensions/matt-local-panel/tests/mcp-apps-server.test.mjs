@@ -237,6 +237,8 @@ test('UI mode enabled via flag or MCP Apps capability exposes resources, model-v
     assert.deepEqual(
       appOnly.map((tool) => tool.name).sort(),
       [
+        'panel_create_todo',
+        'panel_delete_todo',
         'panel_get_handoff',
         'panel_get_prompt_template_config',
         'panel_get_prompt_templates',
@@ -254,7 +256,9 @@ test('UI mode enabled via flag or MCP Apps capability exposes resources, model-v
         'panel_list_docs',
         'panel_list_recent_workspaces',
         'panel_list_skills',
+        'panel_list_todos',
         'panel_open_workspace',
+        'panel_patch_todo',
         'panel_preview_prompt_template',
         'panel_project_badges',
         'panel_read_doc',

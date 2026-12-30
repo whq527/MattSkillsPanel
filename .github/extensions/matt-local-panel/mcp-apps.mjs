@@ -566,6 +566,116 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
       }),
     },
     {
+      name: 'panel_list_todos',
+      title: '读取待办清单',
+      description: '仅应用内部调用：读取当前视图实例工作区的待办清单、结构诊断与只读引用可用性。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.listTodos(instanceId);
+      }),
+    },
+    {
+      name: 'panel_create_todo',
+      title: '新增待办',
+      description: '仅应用内部调用：以面板手动来源追加一条待办；首次新增使用 absent，不接收引用。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'title', 'expectedDigest'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          title: { type: 'string', minLength: 1, description: '非空单行标题。' },
+          notes: { type: 'string', description: '多行 Markdown 备注；快记省略时为空。' },
+          expectedDigest: {
+            type: 'string',
+            pattern: '^(?:absent|[a-f0-9]{64})$',
+            description: '整份清单的原始字节 SHA-256；文件不存在时为 absent。',
+          },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.createTodo({
+          title: args.title,
+          ...(args.notes !== undefined ? { notes: args.notes } : {}),
+          expectedDigest: args.expectedDigest,
+        }, instanceId);
+      }),
+    },
+    {
+      name: 'panel_patch_todo',
+      title: '编辑待办',
+      description: '仅应用内部调用：更新面板待办的标题和/或备注，保持条目身份与引用；必须携带最新清单指纹。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'id', 'expectedDigest'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          id: { type: 'string', pattern: '^[a-f0-9]{12}$', description: '待办条目 ID。' },
+          expectedDigest: {
+            type: 'string',
+            pattern: '^[a-f0-9]{64}$',
+            description: '整份清单的原始字节 SHA-256。',
+          },
+          title: { type: 'string', minLength: 1, description: '非空单行标题。' },
+          notes: { type: 'string', description: '多行 Markdown，空字符串清空备注。' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.patchTodo({
+          id: args.id,
+          expectedDigest: args.expectedDigest,
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(args.notes !== undefined ? { notes: args.notes } : {}),
+        }, instanceId);
+      }),
+    },
+    {
+      name: 'panel_delete_todo',
+      title: '删除待办',
+      description: '仅应用内部调用：在面板用户二次确认后物理删除整条待办，保留关联对象与清单文件。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'id', 'expectedDigest'],
+        properties: {
+          instanceId: { type: 'string', description: '视图实例标识。' },
+          id: { type: 'string', pattern: '^[a-f0-9]{12}$', description: '待办条目 ID。' },
+          expectedDigest: {
+            type: 'string',
+            pattern: '^[a-f0-9]{64}$',
+            description: '整份清单的原始字节 SHA-256。',
+          },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.deleteTodo({ id: args.id, expectedDigest: args.expectedDigest }, instanceId);
+      }),
+    },
+    {
       name: 'panel_get_handoff',
       title: '获取最新交接文档',
       description: '仅应用内部调用：查询指定视图实例当前工作区下最新的交接文档路径。',

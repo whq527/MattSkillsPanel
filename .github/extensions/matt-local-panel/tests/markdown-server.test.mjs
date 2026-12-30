@@ -1219,7 +1219,7 @@ test('compact two-row toolbar: row one keeps the directory, tabs and right-end t
 
   // 第二行：刷新始终在首位，随后是任务/文档/Git、新增需求、新增 Bug；末四项由「更多操作」收放同一批按钮。
   const shortcutIds = [
-    'refresh-workspace', 'primary-tabs', 'tab-tasks', 'tab-docs', 'tab-git',
+    'refresh-workspace', 'primary-tabs', 'tab-tasks', 'tab-docs', 'tab-git', 'tab-todos',
     'new-requirement', 'new-bug', 'toolbar-more-toggle', 'handoff', 'fixate', 'suggestionReview', 'checkup',
   ];
   assert.match(shortcutsRow, /id="suggestionReview"[^>]*aria-label="建议盘点"/);

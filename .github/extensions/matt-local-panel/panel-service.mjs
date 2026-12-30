@@ -44,6 +44,13 @@ import {
   getCommitLinks as queryGitCommitLinks,
   getTicketLinks as queryGitTicketLinks,
 } from './commit-ticket-links.mjs';
+import {
+  availableRefs as availableTodoRefs,
+  createTodo as createTodoFile,
+  deletePanelTodo,
+  patchTodo as patchTodoFile,
+  readTodos as readTodoFile,
+} from './todo-store.mjs';
 
 const extensionDirectory = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TOTAL_SCAN_BYTES = 32 * 1024 * 1024;
@@ -645,6 +652,7 @@ export async function createPanelService({
   idleInstanceTtlMs = DEFAULT_IDLE_INSTANCE_TTL_MS,
   idleSweepIntervalMs,
   now = () => Date.now(),
+  todoNow = () => new Date(),
 } = {}) {
   if (typeof openDirectory !== 'function') throw new TypeError('openDirectory 必须是函数。');
   if (typeof openFile !== 'function') throw new TypeError('openFile 必须是函数。');
@@ -655,6 +663,7 @@ export async function createPanelService({
   }
   const sharedGitOptions = { ...(gitOptions || {}), gitRunner, env };
   if (typeof now !== 'function') throw new TypeError('now 必须是函数。');
+  if (typeof todoNow !== 'function') throw new TypeError('todoNow 必须是函数。');
   if (!Number.isInteger(maxTabInstances) || maxTabInstances < 1) {
     throw new TypeError('maxTabInstances 必须是大于等于 1 的整数。');
   }
@@ -1194,6 +1203,36 @@ export async function createPanelService({
     return { relativePath: context.relativePath, filePath };
   };
 
+  // 面板待办复用会话/工作区的确认根目录与 #05 的共享读写内核；来源固定为 manual。
+  const TODO_ID_PATTERN = /^[a-f0-9]{12}$/;
+  const TODO_DIGEST_PATTERN = /^[a-f0-9]{64}$/;
+  const resolveConfirmedTodoRoot = (instance) => resolveConfirmedRoot(
+    instance,
+    '当前目录真实路径已变化；为避免读写其他目录，已拒绝本次操作。',
+  );
+  const todoPayload = (args, allowed) => {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      throw new RequestError(400, '待办请求必须是对象。');
+    }
+    for (const key of Object.keys(args)) {
+      if (!allowed.includes(key)) throw new RequestError(400, `不接受参数：${key}`);
+    }
+    return args;
+  };
+  const requireTodoId = (value) => {
+    if (typeof value !== 'string' || !TODO_ID_PATTERN.test(value)) {
+      throw new RequestError(400, '无效的待办 ID。');
+    }
+    return value;
+  };
+  const requireTodoDigest = (value, allowAbsent = false) => {
+    if (typeof value !== 'string' || (value !== 'absent' && !TODO_DIGEST_PATTERN.test(value))
+      || (!allowAbsent && value === 'absent')) {
+      throw new RequestError(400, allowAbsent ? 'expectedDigest 须为 absent 或整份清单的 SHA-256。' : 'expectedDigest 须为整份清单的 SHA-256。');
+    }
+    return value;
+  };
+
   await setSessionWorkspace(sessionWorkingDirectory);
 
   return {
@@ -1433,6 +1472,79 @@ export async function createPanelService({
       return enqueueOn(instance, async () => {
         const root = await resolveConfirmedRoot(instance, '当前目录真实路径已变化；为避免读取其他目录，已拒绝本次操作。');
         return readProjectDoc(root, docPath);
+      });
+    },
+    listTodos: async (rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      return enqueueOn(instance, async () => {
+        const root = await resolveConfirmedTodoRoot(instance);
+        try {
+          const read = await readTodoFile(root);
+          const allRefs = [...new Set(read.items.flatMap((item) => item.refs))];
+          const available = await availableTodoRefs(root, allRefs);
+          return {
+            root,
+            ...read,
+            items: read.items.map((item) => ({
+              ...item,
+              refs: item.refs.map((ref) => ({ path: ref, available: available.has(ref) })),
+            })),
+          };
+        } catch (error) {
+          if (error instanceof RequestError) throw error;
+          throw new RequestError(500, error instanceof Error ? error.message : String(error));
+        }
+      });
+    },
+    createTodo: async (args, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const input = todoPayload(args, ['title', 'notes', 'expectedDigest']);
+      if (typeof input.title !== 'string') throw new RequestError(400, 'title 必须是字符串。');
+      if (input.notes !== undefined && typeof input.notes !== 'string') {
+        throw new RequestError(400, 'notes 必须是字符串。');
+      }
+      requireTodoDigest(input.expectedDigest, true);
+      return enqueueOn(instance, async () => {
+        const root = await resolveConfirmedTodoRoot(instance);
+        return createTodoFile(root, {
+          title: input.title,
+          notes: input.notes ?? '',
+          expectedDigest: input.expectedDigest,
+        }, 'manual', todoNow);
+      });
+    },
+    patchTodo: async (args, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const input = todoPayload(args, ['id', 'expectedDigest', 'title', 'notes']);
+      requireTodoId(input.id);
+      requireTodoDigest(input.expectedDigest);
+      if (input.title === undefined && input.notes === undefined) {
+        throw new RequestError(400, '至少提供 title 或 notes 中的一项修改。');
+      }
+      if (input.title !== undefined && typeof input.title !== 'string') {
+        throw new RequestError(400, 'title 必须是字符串。');
+      }
+      if (input.notes !== undefined && typeof input.notes !== 'string') {
+        throw new RequestError(400, 'notes 必须是字符串。');
+      }
+      return enqueueOn(instance, async () => {
+        const root = await resolveConfirmedTodoRoot(instance);
+        return patchTodoFile(root, {
+          id: input.id,
+          expectedDigest: input.expectedDigest,
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.notes !== undefined ? { notes: input.notes } : {}),
+        }, todoNow);
+      });
+    },
+    deleteTodo: async (args, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const input = todoPayload(args, ['id', 'expectedDigest']);
+      requireTodoId(input.id);
+      requireTodoDigest(input.expectedDigest);
+      return enqueueOn(instance, async () => {
+        const root = await resolveConfirmedTodoRoot(instance);
+        return deletePanelTodo(root, { id: input.id, expectedDigest: input.expectedDigest });
       });
     },
     resolveDocFilePath: async (docPath, rawInstanceId) => {

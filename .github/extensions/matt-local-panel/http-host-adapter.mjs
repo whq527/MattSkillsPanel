@@ -192,6 +192,10 @@ export function createHttpHostAdapter(options = {}) {
       getHandoff: () => postJson('/api/handoff', {}),
       listDocs: () => postJson('/api/docs/list', {}),
       readDoc: (docPath) => postJson('/api/docs/read', { path: docPath }),
+      listTodos: () => postJson('/api/todos/list', {}),
+      createTodo: (args = {}) => postJson('/api/todos/create', args),
+      patchTodo: (args = {}) => postJson('/api/todos/patch', args),
+      deleteTodo: (args = {}) => postJson('/api/todos/delete', args),
       getProjectBadges: (root) => postJson('/api/project-badges', { root }, { allowRecovery: false }),
       getGitStatus: (params = {}, requestOptions = {}) => postJson(
         '/api/git/status',

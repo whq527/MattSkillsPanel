@@ -2650,6 +2650,264 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 .child-entry .card-research-link { margin-inline: 10px; }
 .docs-feature-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
 
+/* ---- 一级「待办」视图（随手记 C v2） ---- */
+.todos-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0 8px;
+  font-size: .9rem;
+}
+.todos-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.todos-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.todos-view .todo-filter {
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--button-ink);
+  background: var(--button-paper);
+  box-shadow: none;
+  transform: none;
+  font-size: .78rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.todos-view .todo-filter:hover:not(:disabled) {
+  color: var(--button-hover-ink);
+  background: var(--button-hover);
+  border-color: var(--line-strong);
+  box-shadow: none;
+  transform: none;
+}
+.todos-view .todo-filter[aria-pressed="true"] {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.todos-summary { margin: 0; color: var(--muted); font-size: .78rem; }
+.todos-alert {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-line);
+  border-left: 4px solid var(--danger);
+  border-radius: var(--radius-md);
+  color: var(--danger);
+  background: var(--danger-bg);
+  font-size: .84rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.todos-empty {
+  margin: 0;
+  padding: 26px 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  background: var(--surface);
+  text-align: center;
+}
+.todos-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.todos-group + .todos-group { margin-top: 6px; }
+.todos-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--ink);
+  font-size: .84rem;
+  font-weight: 750;
+  letter-spacing: .02em;
+}
+.todos-group-title::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.todos-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  align-items: start;
+  gap: 10px;
+}
+.todo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: 0 1px 0 var(--line);
+}
+.todo-card.is-linked { border-left: 3px solid var(--info-line); }
+.todo-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.todo-card-title {
+  min-width: 0;
+  font-size: .94rem;
+  font-weight: 750;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.todo-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--muted);
+  font-size: .74rem;
+  line-height: 1.4;
+}
+.todo-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface-muted);
+  font-size: .72rem;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.todo-chip.is-pending { color: var(--warning); border-color: var(--warning-line); background: var(--warning-bg); }
+.todo-chip.is-linked { color: var(--info); border-color: var(--info-line); background: var(--info-soft); }
+.todo-chip.is-broken { color: var(--danger); border-color: var(--danger-line); background: var(--danger-bg); }
+.todo-card-notes {
+  margin: 0;
+  color: var(--ink);
+  font-size: .86rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.todo-card-notes.is-empty { color: var(--muted); font-style: italic; }
+.todo-card-refs { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.todo-refs-hint { color: var(--muted); font-size: .72rem; }
+.todos-view .todo-ref {
+  display: inline;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 1px 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--info);
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: .76rem;
+  font-weight: 600;
+  line-height: 1.5;
+  text-align: left;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.todos-view .todo-ref:hover:not(:disabled) { color: var(--info); background: var(--info-soft); box-shadow: none; transform: none; }
+.todos-view .todo-ref.is-unavailable { color: var(--danger); text-decoration: line-through; }
+.todo-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.todos-view .todo-button,
+.todo-delete-dialog .todo-button {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--button-ink);
+  background: var(--button-paper);
+  box-shadow: none;
+  transform: none;
+  font-size: .78rem;
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.todos-view .todo-button:hover:not(:disabled),
+.todo-delete-dialog .todo-button:hover:not(:disabled) {
+  color: var(--button-hover-ink);
+  background: var(--button-hover);
+  border-color: var(--line-strong);
+  box-shadow: none;
+  transform: none;
+}
+.todos-view .todo-button:disabled,
+.todo-delete-dialog .todo-button:disabled { cursor: not-allowed; opacity: .55; }
+.todos-view .todo-danger-button,
+.todo-delete-dialog .todo-danger-button {
+  color: var(--danger);
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+}
+.todos-view .todo-danger-button:hover:not(:disabled),
+.todo-delete-dialog .todo-danger-button:hover:not(:disabled) {
+  color: var(--on-accent);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.todo-editor { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.todo-editor label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); font-size: .74rem; font-weight: 650; }
+.todo-editor input[type="text"],
+.todo-editor textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+  font-size: .86rem;
+  line-height: 1.5;
+}
+.todo-editor textarea { min-height: 84px; resize: vertical; white-space: pre-wrap; }
+.todos-field-error { margin: 0; color: var(--danger); font-size: .78rem; }
+.todo-editor .todos-field-error {
+  padding: 5px 8px;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.todos-quick-add {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line);
+  background: var(--page);
+}
+.todos-quick-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+  font-size: .9rem;
+}
+.todos-quick-input::placeholder { color: var(--muted); }
+.todos-quick-input:focus-visible,
+.todo-editor input:focus-visible,
+.todo-editor textarea:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.todos-quick-add .todo-primary-button { min-height: 34px; padding: 4px 14px; }
+.todo-delete-title { font-weight: 700; overflow-wrap: anywhere; white-space: pre-wrap; }
+.todo-delete-dialog { max-width: min(480px, calc(100vw - 24px)); }
+@media (max-width: 800px) {
+  .todos-grid { grid-template-columns: 1fr; }
+}
+
 /* ---- 一级「Git」视图（定版视觉：原型变体 D · 混搭 A+B） ---- */
 .gx {
   --gx-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
