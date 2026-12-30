@@ -18,6 +18,13 @@ import {
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = { name: 'matt-local-markdown', version: '1.0.0' };
 const CODEX_ISSUE_INSTRUCTIONS = 'Use only Matt issue tools for local Markdown tickets in the namespace exposed by the host. For read-only inventories use issue_list with compact pagination and issue_get_many. Fall back to issue_get per item if batching is unavailable, or legacy issue_list without compact if needed. Report scan and change verification gaps. Use issue_create, issue_create_many, issue_patch and issue_patch_many only for authorized writes. Submit create items in dependency order with unique requestId values. In blockedBy, reference earlier same-feature tickets by requestId object. Verify the returned numbers before using them across batches. Batch patches must be independent, with one item per target and unique requestId values. Verify the target before submitting any source synchronization separately. Include the user\'s confirmed, absolute workspace root on every call. Ask when the root is unclear. Do not infer it from the server cwd, MCP roots, or panel history. For field-only updates a complete, error-free compact list with unambiguous fields can supply expectedDigest. Relist to verify. Otherwise, including body changes, comments and conflicts, call issue_get and pass its latest digest as expectedDigest. When replacing the body, pass the same digest as bodyDigest. For localized body changes, issue_patch accepts edits: [{oldText, newText}, ...]; each oldText must occur exactly once in the body and ranges must not overlap. Pass the same bodyDigest for edits. Check examples and fenced code, extending anchors as needed. Preserve surrounding text and line endings. Do not replay edits after changing only a digest: reread and reconcile against the current body first. On conflict, reread and compare before retrying. The tools maintain Updated. Read back every saved change and report rejected or partially saved writes. Keep the original requests, intent and pre-write evidence in the conversation. Missing receipts do not establish non-execution. Verify each target, preserve subsequent edits and retry only confirmed missing, still authorized work. For comments prove prior entries survived and exactly one matching entry was added. Pause on ambiguity.';
+const CODEX_TODO_INSTRUCTIONS = [
+  'Project todos capture ideas without committing to implementation. Read on demand for inquiries, duplicate checks or discussion. Never routinely scan for implementation, debugging or commits.',
+  'When users ask to record an idea, express a future wish or select a suggestion for transfer, first page through todo_list summaries across all statuses at one version until the scan is complete. Restart on change. For possible duplicates the user chooses reuse, amendment or creation. Ask before recording inferred ideas. Use todo_create to append new ideas. Direct deletion requests to the panel only.',
+  'Use todo_patch only for authorized changes with the latest whole-file digest. For title edits a summary digest suffices given an unambiguous ID and original title. Before replacing notes read complete notes from the same version via todo_get. Use todo_get to check current refs before any ref change. Require explicit permission to clear notes, unlink or link other existing objects.',
+  'After authorized ticket creation from selected todos, independently verify the new tickets by reading them back, then append relative paths only to todos they cover. Preserve original text and refs.',
+  'Verify every write by independent readback. On conflict reread and reconcile. For unknown outcomes compare against the pre-write baseline, retry only confirmed missing and still authorized changes, and pause if evidence is insufficient.',
+].join(' ');
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function rpcError(id, code, message) {
@@ -310,7 +317,7 @@ export function createMcpSession({
       }
     }
     return dispatchMessage(message, activeTools(), {
-      instructions: codexPlugin ? CODEX_ISSUE_INSTRUCTIONS : undefined,
+      instructions: codexPlugin ? `${CODEX_ISSUE_INSTRUCTIONS}\n\n${CODEX_TODO_INSTRUCTIONS}` : undefined,
       serverInfo,
       resourcesEnabled: uiEnabled,
       resourceDiscoveryEnabled: uiEnabled || codexPlugin,

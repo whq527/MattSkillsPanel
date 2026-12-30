@@ -189,6 +189,18 @@ test('buildAntigravityPlugin outputs a clean, valid, self-contained plugin bundl
   assert.match(rulesText, /matt-panel_matt/);
   assert.match(rulesText, /open_panel/);
   assert.match(rulesText, /root/);
+  for (const name of ['todo_list', 'todo_get', 'todo_create', 'todo_patch']) {
+    assert.ok(rulesText.includes(name), name);
+  }
+  assert.match(rulesText, /实施、排错、提交不例行扫描/);
+  assert.match(rulesText, /用户确认的工作区绝对路径.*root/);
+  assert.match(rulesText, /同一版本.*全部状态.*查重.*用户选择/);
+  assert.match(rulesText, /模型推测.*征询.*删除.*仅.*面板/);
+  assert.match(rulesText, /ID.*原标题.*精简列表指纹/);
+  assert.match(rulesText, /同版完整备注.*引用.*单读/);
+  assert.match(rulesText, /清空备注、解除引用、关联其他已有对象.*明确授权/);
+  assert.match(rulesText, /独立读回核实.*票.*按实际承接/);
+  assert.match(rulesText, /写后独立读回.*冲突.*重读.*写前基线.*证据不足.*暂停/);
 
   const readmeText = await readFile(path.join(outDir, 'README.md'), 'utf8');
   assert.match(readmeText, /MATT_PANEL_DATA_DIR/);

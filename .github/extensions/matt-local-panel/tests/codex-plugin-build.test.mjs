@@ -82,6 +82,22 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     assert.ok(modelTools.find(({ name }) => name === 'issue_list').inputSchema.properties.compact);
     assert.equal(modelTools.find(({ name }) => name === 'issue_get_many').annotations.readOnlyHint, true);
     assert.match(initialized.result.instructions, /issue_get_many/);
+    const skill = await readFile(path.join(plugin, 'skills', 'issue-operations', 'SKILL.md'), 'utf8');
+    for (const guidance of [initialized.result.instructions, skill]) {
+      for (const tool of ['todo_list', 'todo_get', 'todo_create', 'todo_patch']) {
+        assert.ok(guidance.includes(tool), tool);
+      }
+      assert.match(guidance, /confirmed,? absolute workspace .?root/i);
+      assert.match(guidance, /future wish.*suggestion.*inferred ideas/i);
+      assert.match(guidance, /never routinely scan for implementation, debugging or commits/i);
+      assert.match(guidance, /all statuses.*one version.*user chooses/i);
+      assert.match(guidance, /title.*summary digest.*ID.*original title/i);
+      assert.match(guidance, /complete notes.*same version.*todo_get.*ref/i);
+      assert.match(guidance, /explicit permission.*clear notes.*unlink.*existing/i);
+      assert.match(guidance, /deletion.*panel only/i);
+      assert.match(guidance, /independently verify.*tickets.*only.*cover/i);
+      assert.match(guidance, /independent readback.*conflict.*reread.*pre-write baseline.*pause/i);
+    }
     const resources = await request('resources/list');
     assert.equal(resources.result.resources[0].mimeType, 'text/html;profile=mcp-app');
     const html = await request('resources/read', { uri: resources.result.resources[0].uri });

@@ -1,6 +1,6 @@
 ---
 name: issue-operations
-description: Use when listing, reading, creating, or updating local Markdown specs, maps, or tickets through Matt Panel.
+description: Use when listing, reading, creating, or updating project todos, local Markdown specs, maps, or tickets through Matt Panel.
 ---
 
 # Matt issue operations
@@ -10,6 +10,17 @@ In Codex, use `$matt-panel:issue-operations` to invoke this skill explicitly. Us
 Call `issue_create`, `issue_create_many`, `issue_get`, `issue_get_many`, `issue_list`, `issue_patch` and `issue_patch_many` under `mcp__matt` (flat form `mcp__matt__issue_*`).
 
 Pass the user's confirmed absolute workspace `root` every time. Ask if the root is unclear. Verify it independently of the server cwd, MCP roots, and panel history. Make all ticket writes through the tools. They maintain `Updated`.
+
+## Project todos
+
+Project todos capture ideas without committing to implementation. Read on demand for inquiries, duplicate checks or discussion. Never routinely scan for implementation, debugging or commits.
+
+- When users ask to record an idea, express a future wish or select a suggestion for transfer, first page through `todo_list` summaries across all statuses at one version until the scan is complete. Restart on change. For possible duplicates the user chooses reuse, amendment or creation. Ask before recording inferred ideas. Use `todo_create` to append new ideas. Direct deletion requests to the panel only.
+- Use `todo_patch` only for authorized changes with the latest whole-file digest. For title edits a summary digest suffices given an unambiguous ID and original title. Before replacing notes read complete notes from the same version via `todo_get`. Use `todo_get` to check current refs before any ref change. Require explicit permission to clear notes, unlink or link other existing objects.
+- After authorized ticket creation from selected todos, independently verify the new tickets by reading them back, then append relative paths only to todos they cover. Preserve original text and refs.
+- Verify every write by independent readback. On conflict reread and reconcile. For unknown outcomes compare against the pre-write baseline, retry only confirmed missing and still authorized changes, and pause if evidence is insufficient.
+
+## Markdown tickets
 
 - `issue_list` with `{"root":"C:/work/project","feature":"example"}`.
 - `issue_get_many` with `{"root":"C:/work/project","items":[{"feature":"example","kind":"ticket","number":1}]}`.
