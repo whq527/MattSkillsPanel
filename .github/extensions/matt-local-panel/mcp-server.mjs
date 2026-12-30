@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
 import { createIssueTools } from './tools.mjs';
+import { createTodoTools } from './todo-tools.mjs';
 import { createPanelService } from './panel-service.mjs';
 import {
   McpRpcError,
@@ -250,7 +251,10 @@ export function createMcpSession({
 } = {}) {
   const pluginVersion = codexPlugin ? readCodexPluginVersion() : null;
   const serverInfo = pluginVersion ? { ...SERVER_INFO, version: pluginVersion } : SERVER_INFO;
-  const issueTools = createIssueTools({ now, requireRoot: codexPlugin, pluginVersion });
+  const publicTools = [
+    ...createIssueTools({ now, requireRoot: codexPlugin, pluginVersion }),
+    ...createTodoTools({ now }),
+  ];
   let uiEnabled = Boolean(enableUi);
   let ownedPanelServicePromise = null;
   let ownedPanelService = null;
@@ -283,11 +287,11 @@ export function createMcpSession({
 
   let panelTools = null;
   const activeTools = () => {
-    if (!uiEnabled && !codexPlugin) return issueTools;
+    if (!uiEnabled && !codexPlugin) return publicTools;
     if (!panelTools) {
       panelTools = createPanelMcpTools({ getPanelService, codexPlugin });
     }
-    return uiEnabled ? [...issueTools, ...panelTools] : [...issueTools, panelTools[0]];
+    return uiEnabled ? [...publicTools, ...panelTools] : [...publicTools, panelTools[0]];
   };
 
   const readResource = (uri) => readPanelUiResource({

@@ -401,6 +401,18 @@ test('suggestion review copies a read-only workspace discussion or the edited pr
   }).text, custom);
 });
 
+test('suggestion review checks all todos and verifies the chosen target before syncing sources', () => {
+  const { text } = buildShortcutPrompt('suggestionReview');
+  assert.match(text, /todo_list.*status: all.*nextCursor.*scanComplete.*同一版本.*重新扫描/);
+  assert.match(text, /按需.*todo_get.*备注和引用.*重复.*相关想法.*关联票据.*不逐条要求决策/);
+  assert.match(text, /已转待办.*跳过/);
+  assert.match(text, /写入待办清单.*由我决定复用、补充或新增.*共用同一 ID/);
+  assert.match(text, /简洁标题.*必要备注.*来源票路径.*建议编号.*不.*承接引用/);
+  assert.match(text, /todo_create.*todo_patch.*todo_get 独立读回.*核实目标后.*逐张.*issue_get.*issue_patch.*issue_get/s);
+  assert.match(text, /已转待办.*待办 ID.*标题.*清单路径.*原票状态/);
+  assert.match(text, /部分失败.*已核实.*只补.*确定未写.*授权.*证据不足.*暂停/);
+});
+
 function ticketPromptCases() {
   return [
     ['needs-triage', ['bug']], ['ready-for-human', []], ['needs-info', []], ['open', ['bug']],

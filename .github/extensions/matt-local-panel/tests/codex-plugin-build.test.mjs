@@ -78,7 +78,7 @@ test('Codex package builds portably and its actual stdio server round-trips tick
     assert.match(initialized.result.instructions, /bodyDigest/);
     const listed = await request('tools/list');
     const modelTools = listed.result.tools.filter((tool) => !tool._meta?.ui?.visibility || tool._meta.ui.visibility.includes('model'));
-    assert.deepEqual(modelTools.map((tool) => tool.name).sort(), ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many']);
+    assert.deepEqual(modelTools.map((tool) => tool.name).sort(), ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many', 'todo_create', 'todo_get', 'todo_list', 'todo_patch']);
     assert.ok(modelTools.find(({ name }) => name === 'issue_list').inputSchema.properties.compact);
     assert.equal(modelTools.find(({ name }) => name === 'issue_get_many').annotations.readOnlyHint, true);
     assert.match(initialized.result.instructions, /issue_get_many/);

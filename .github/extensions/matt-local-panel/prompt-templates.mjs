@@ -141,11 +141,20 @@ function sharesSection(text, target, sections, visited = new Set()) {
   return false;
 }
 
+function sharedConsumers(definitions, configuration, sectionName, sections) {
+  const consumers = definitions.filter((entry) => !entry.shared
+    && sharesSection(promptTemplateText(configuration, entry.id), sectionName, sections));
+  // 待办入口在模板外拼接规则，既有 newSpec 覆盖无需增加占位符。
+  if (sharesSection('{{shared:todoDiscussion}}', sectionName, sections)) {
+    consumers.push({ label: '待办 · 复制讨论提示词', runtimeParameters: ['repo'] });
+  }
+  return consumers;
+}
+
 function supportedParameters(definition, configuration, sections) {
   if (!definition.shared) return new Set(definition.runtimeParameters);
   const sectionName = definition.id.slice('shared.'.length);
-  const consumers = definitionsFor(configuration).filter((entry) => !entry.shared
-    && sharesSection(promptTemplateText(configuration, entry.id), sectionName, sections));
+  const consumers = sharedConsumers(definitionsFor(configuration), configuration, sectionName, sections);
   if (!consumers.length) return new Set();
   return consumers.slice(1).reduce(
     (supported, entry) => new Set([...supported].filter((name) => entry.runtimeParameters.includes(name))),
@@ -170,12 +179,7 @@ export function listPromptTemplates(configuration) {
     group,
     text: promptTemplateText(configuration, id),
     ...(shared ? {
-      usedBy: definitions
-        .filter((entry) => !entry.shared && sharesSection(
-          promptTemplateText(configuration, entry.id),
-          id.slice('shared.'.length),
-          sharedSections,
-        ))
+      usedBy: sharedConsumers(definitions, configuration, id.slice('shared.'.length), sharedSections)
         .map((entry) => entry.label),
     } : {}),
   }));

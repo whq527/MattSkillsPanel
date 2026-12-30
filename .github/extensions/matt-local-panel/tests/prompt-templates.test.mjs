@@ -5,7 +5,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildActionPrompt, buildShortcutPrompt } from '../actions.mjs';
-import { buildCopyPrompt, buildForClipboard } from '../prompts.mjs';
+import { buildCopyPrompt, buildForClipboard, buildTodoDiscussionPrompt } from '../prompts.mjs';
 import {
   PROMPT_DEFAULTS_FILENAME,
   listPromptTemplates as getPromptTemplates,
@@ -56,6 +56,62 @@ async function postPanel(panel, endpoint, body = {}) {
     body: JSON.stringify(body),
   });
 }
+
+test('todo discussion rules are editable without resetting version 16 newSpec overrides', async (t) => {
+  const directory = await createDirectory(t);
+  const original = (await loadPromptConfiguration(directory)).config;
+  const custom = original.templates.newSpec + '\n我的需求';
+  await savePromptTemplate(directory, 'newSpec', custom);
+  const id = 'shared.todoDiscussion';
+  const rules = listPromptTemplates(original).find(item => item.id === id);
+  assert.deepEqual(rules.usedBy, ['待办 · 复制讨论提示词']);
+  assert.equal(previewPromptTemplate(id, rules.text, original), rules.text);
+  await savePromptTemplate(directory, id, '我的讨论规则');
+  const { config } = await loadPromptConfiguration(directory);
+  assert.equal(config.templateSetVersion, 16);
+  assert.deepEqual(config.overrides, { newSpec: custom, [id]: '我的讨论规则' });
+  assert.doesNotMatch(buildCopyPrompt('newSpec', 'D:/demo', config), /我的讨论规则/);
+});
+
+test('todo copy keeps file order and literal notes and refs outside clipboard transformations', async () => {
+  const notes = '  /tdd\r\n\r\n{{shared:firstPrinciples}} {repo}\n- 保留空白  ';
+  const items = [
+    { id: '123456abcdef', title: '第一条', notes, refs: ['.scratch/a/map.md', '.scratch/b/spec.md'],
+      status: 'linked', source: 'manual', createdAt: '昨天', updatedAt: '今天' },
+    { id: 'bbbbbbbbbbbb', title: '未选' },
+    { id: 'aaaaaaaaaaaa', title: '第二条', notes: '', refs: [] },
+  ];
+  const config = { ...defaultPromptConfiguration, overrides: {
+    newSpec: '/tdd 项目 {repo}',
+    'shared.todoDiscussion': '规则 {{shared:firstPrinciples}} {repo}',
+    'shared.firstPrinciples': '自定义原则',
+  } };
+  const selected = new Set(['aaaaaaaaaaaa', '123456abcdef']);
+  const text = await buildForClipboard(config, async name => ({ reference: '$' + name }),
+    current => buildTodoDiscussionPrompt('D:/demo', current, items, selected));
+  assert.equal(text, [
+    '$tdd 项目 D:/demo', '规则 自定义原则 D:/demo',
+    '## [123456abcdef] 第一条\n\nRef: .scratch/a/map.md\nRef: .scratch/b/spec.md\n\n### 备注\n' + notes,
+    '## [aaaaaaaaaaaa] 第二条',
+  ].join('\n\n'));
+  assert.throws(() => buildTodoDiscussionPrompt('D:/demo', config, items, new Set(['失效'])), /选择/);
+});
+
+test('only todo discussion adds ticket authorization and verified per-item backfill instructions', () => {
+  const config = defaultPromptConfiguration;
+  const ordinary = buildCopyPrompt('newSpec', 'D:/demo', config);
+  assert.match(ordinary, /手动执行一次 \/to-spec/);
+  assert.doesNotMatch(ordinary, /待办讨论与回填|addRefs/);
+  const item = { id: '0123456789ab', title: '想法' };
+  const text = buildTodoDiscussionPrompt('D:/demo', config, [item], new Set([item.id]));
+  assert.equal(text, ordinary + '\n\n' + config.shared.todoDiscussion + '\n\n## [0123456789ab] 想法');
+  const rules = config.shared.todoDiscussion;
+  assert.match(rules, /本入口以本段替代前文的讨论收尾安排.*不默认提醒.*\/to-spec.*\/to-tickets/);
+  assert.match(rules, /纠正、合并、拆分、调整范围或暂不采纳.*票面保留.*多份探索地图或规格.*授权.*不强制当场/);
+  assert.match(rules, /仅复制、讨论或未确认建票时不写待办.*选定待办并授权.*独立读回核实目标/);
+  assert.match(rules, /实际承接关系多对多.*无需再次确认映射.*不把所有产出.*父票.*不逐级追踪/);
+  assert.match(rules, /逐条用 todo_get.*ID.*已有引用.*最新整文件指纹.*expectedDigest.*todo_patch.*addRefs.*相对路径.*todo_get 独立读回.*保留原文/);
+});
 
 test('requirement changes are shared by exactly three default actions', () => {
   const section = listPromptTemplates().find(({ id }) => id === 'shared.requirementChanges');
@@ -400,6 +456,36 @@ test('every bundled template and shared section previews without unresolved mark
     const text = previewPromptTemplate(template.id, template.text);
     assert.doesNotMatch(text, /\{\{shared:|\{[A-Za-z][A-Za-z0-9]*\}/, template.id);
   }
+});
+
+test('only new requirement investigations consult project todos on demand', () => {
+  const config = defaultPromptConfiguration;
+  for (const id of ['newWayfinder', 'newSpec']) {
+    const prompt = buildCopyPrompt(id, 'D:/demo', config);
+    const investigation = prompt.split('## 调查')[1].split('\n## ')[0];
+    assert.match(investigation, /按需只读.*待办清单.*不存在.*静默跳过/);
+    assert.match(investigation, /重叠.*冲突.*不自动扩围.*关联.*改写/);
+  }
+  assert.doesNotMatch(config.shared.investigation, /待办清单/);
+  assert.doesNotMatch(buildCopyPrompt('newBugWayfinder', 'D:/demo', config), /待办清单/);
+});
+
+test('version 16 keeps custom investigations and review until the user restores defaults', async (t) => {
+  const directory = await createDirectory(t);
+  const overrides = {
+    newWayfinder: '/wayfinder\n{repo}\n{{shared:firstPrinciples}}\n{{shared:investigation}}\n我的调查\n{{shared:sharedTools}}',
+    suggestionReview: '/grill-me\n我的盘点\n{{shared:sharedTools}}',
+  };
+  await writeFile(path.join(directory, 'prompt-templates.json'), JSON.stringify({ templateSetVersion: 16, overrides }));
+  const { config, notice } = await loadPromptConfiguration(directory);
+  assert.equal(notice, null);
+  assert.deepEqual(config.overrides, overrides);
+  assert.doesNotMatch(buildCopyPrompt('newWayfinder', 'D:/demo', config), /按需只读.*待办清单/);
+  assert.doesNotMatch(buildShortcutPrompt('suggestionReview', {}, config).text, /写入待办清单/);
+  assert.match(buildCopyPrompt('newSpec', 'D:/demo', config), /按需只读.*待办清单/);
+  const restored = await savePromptTemplate(directory, 'suggestionReview', config.templates.suggestionReview);
+  assert.match(buildShortcutPrompt('suggestionReview', {}, restored).text, /写入待办清单/);
+  assert.equal(restored.overrides.newWayfinder, overrides.newWayfinder);
 });
 
 test('suggestion review edits survive reload and expand shared tools when copied', async (t) => {

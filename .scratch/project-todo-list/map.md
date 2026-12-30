@@ -2,7 +2,7 @@
 
 Status: open
 Label: wayfinder:map
-Updated: 2026-12-29 16:30:52
+Updated: 2026-12-30 11:16:00
 
 ## Destination
 
@@ -13,13 +13,18 @@ Updated: 2026-12-29 16:30:52
 - 目标仓库：`e:\ai\MattSkillsPanel`。后续推进各决策票时请查阅 `GLOSSARY.md`（已登记「待办清单」「待办条目」）、`docs/adr/0009-panel-data-directory.md`、`docs/adr/0016-cross-process-write-consistency.md`、`docs/adr/0019-personal-mcp-write-scope.md`，并按需使用 `/grilling`、`/domain-modeling` 与 `/prototype`。
 - 本图已对齐的前置共识：
   - 定位：项目级前置轻量草稿清单，与既有票内「后续建议 / 建议盘点」并存并互为补充；允许 MCP 扫描让会话知道用户预计还要做什么，支持会话补充与用户手动录入，成功建票后允许编辑或挂载票据引用，并允许用户手动删除。
-  - 存储与权限：以 `.scratch/` 根下的单文件结构化 Markdown 随项目保存（已核实 `scanWorkspace` 仅扫描 `.scratch/` 子目录，不与票据扫描冲突）；面板「待办」一级视图与 MCP 工具双端可写，共用同一套读写与并发校验内核；Agent 默认可读写与挂载引用，未经明确授权不得擅自删除。
+  - 存储与权限：以 `.scratch/` 根下的单文件结构化 Markdown 随项目保存（已核实 `scanWorkspace` 仅扫描 `.scratch/` 子目录，不与票据扫描冲突）；面板「待办」一级视图与 MCP 工具双端可写，共用同一套读写与并发校验内核；Agent 按需读取、按授权新增、编辑及增减引用，删除仅由用户在面板手动执行。
   - 模板与交互：面板新增第 4 个一级视图标签页「待办」（与「任务 | 文档 | Git」并列）；多选条目带入 `grill-with-docs` 沿用全宿主一致的「复制提示词」边界，复用 `newSpec` 模板并保留用户自定义覆盖；首版联动三处模板（多选带入 `newSpec`、`suggestionReview` 建议盘点、`newWayfinder`/`newSpec` 调查提示）。
 - 本图仅作探索与决策，不直接实施产品代码。
 
 ## Decisions so far
 
 <!-- 每关闭一张决策票后在此追加一行指针：- [票的标题](相对路径): 一句话结论 -->
+
+- [敲定待办清单数据模型、Markdown 存储格式与双端并发策略](issues/01-敲定待办清单数据模型-markdown-存储格式与双端并发策略.md): 每项目 `.scratch/todos.md` 采用稳定短 ID 分块与多引用派生状态，保真修改、结构异常只读、双端共用轻量指纹与原子写入、首版不加跨进程锁，落点和首次创建规则见 [ADR 0020](../../docs/adr/0020-project-todo-markdown-storage.md)。
+- [确定待办清单 MCP 工具契约、权限边界与多宿主说明同步](issues/02-确定待办清单-mcp-工具契约-权限边界与多宿主说明同步.md)：随手记不承诺实施，会话按需使用 `todo_list`、`todo_get`、`todo_create`、`todo_patch`，删除仅限用户在面板操作，各端共用读写服务并同步授权规则，见 [ADR 0021](../../docs/adr/0021-project-todo-mcp-boundary.md)。
+
+- [确定待办清单与提示词模板及工作流的联动规则](issues/03-确定待办清单与提示词模板及工作流的联动规则.md)：待办复用 `newSpec` 与自定义覆盖，追加专用片段和选中条目，讨论须留票并核实后按实际关系回填，建议盘点先核实待办再同步「已转待办」，新需求按需只读查阅。
 
 ## Not yet specified
 
@@ -33,3 +38,7 @@ Updated: 2026-12-29 16:30:52
 - 不实现自动发送消息或直接向各宿主会话输入框注入文本（严格沿用「复制提示词」约定）。
 - 不开放面板对既有「任务」「文档」「Git」三个只读视图的项目文件写权限。
 - 不引入独立数据库或跨项目全局待办池。
+
+## 交棒记录
+
+- 2026-12-30 已交棒至[项目级待办清单与会话联动规格](./spec.md)。

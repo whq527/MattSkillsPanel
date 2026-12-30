@@ -39,6 +39,10 @@ export function buildCopyPrompt(kind, root, configuration) {
     throw new Error('未知提示词类型；未复制任何内容。');
   }
   const template = promptTemplateText(configuration, kind);
+  return renderCopyPrompt(kind, template, root, configuration);
+}
+
+function renderCopyPrompt(kind, template, root, configuration) {
   const shared = promptSharedSections(configuration);
   const source = expandShared(template, shared);
   const text = configuration.transformPromptText?.(source) ?? source;
@@ -47,6 +51,22 @@ export function buildCopyPrompt(kind, root, configuration) {
     return assertExpanded(expandRepo(text, root));
   }
   return assertExpanded(text);
+}
+
+// items 由面板按清单原序提供，selectedIds 是跨筛选保留的 ID 集合。
+export function buildTodoDiscussionPrompt(root, configuration, items, selectedIds) {
+  const selected = items.filter(item => selectedIds.has(item.id));
+  if (!selected.length) throw new Error('请先选择要讨论的待办。');
+  const template = promptTemplateText(configuration, 'newSpec') + '\n\n{{shared:todoDiscussion}}';
+  const instructions = renderCopyPrompt('newSpec', template, root, configuration);
+  // 在模板和技能引用展开后追加，避免将原始备注中的命令或占位符当作指令处理。
+  const materials = selected.map(({ id, title, notes, refs }) => {
+    const parts = [`## [${id}] ${title}`];
+    if (refs?.length) parts.push(refs.map(ref => `Ref: ${ref}`).join('\n'));
+    if (notes) parts.push(`### 备注\n${notes}`);
+    return parts.join('\n\n');
+  });
+  return [instructions, ...materials].join('\n\n');
 }
 
 // 只匹配独立的斜杠命令，跳过已有 Markdown 链接，避免修改路径、网址和普通分隔符。
