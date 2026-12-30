@@ -187,6 +187,7 @@ test('single-file HTML build produces CSP-safe artifact under 10 MiB without ext
     'panel_resolve_git_file',
     'panel_get_ui_preferences',
     'panel_save_ui_preferences',
+    'panel_project_badges',
     'panel_git_status',
     'panel_git_diff',
     'panel_git_commits',

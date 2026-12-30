@@ -954,6 +954,27 @@ export function createPanelMcpTools({ getPanelService, codexPlugin = false }) {
       }),
     },
     {
+      name: 'panel_project_badges',
+      title: '读取项目标签数量',
+      description: '仅应用内部调用：读取当前或最近项目的未处理父子票数量与未提交文件数。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['instanceId', 'root'],
+        properties: {
+          instanceId: { type: 'string' },
+          root: { type: 'string' },
+        },
+      },
+      _meta: APP_ONLY_META,
+      rawResult: true,
+      handler: wrapAppTool(async (args) => {
+        const instanceId = requireInstanceId(args);
+        const service = await getPanelService();
+        return service.getProjectBadges(args.root, instanceId);
+      }),
+    },
+    {
       name: 'panel_git_status',
       title: '读取 Git 只读状态与未提交变更清单',
       description: '仅应用内部调用：只读采集当前工作区（或白名单内关联工作树）的仓库状态、分支、进行中操作与未提交变更清单。',

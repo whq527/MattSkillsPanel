@@ -305,6 +305,24 @@ button {
   transition: color var(--ease), background-color var(--ease), outline-color var(--ease);
 }
 .project-tab-name:last-child { padding-right: 10px; }
+.project-badges {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+}
+.project-badge {
+  padding: 1px 3px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--surface);
+  background: var(--info);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--surface) 55%, transparent);
+}
+.project-badge-git { background: var(--warning); }
 .project-tab-label { display: flex; align-items: baseline; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .project-tab-name-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-tab-parent {
@@ -2258,6 +2276,16 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   .toolbar-end .toolbar-button-label { display: none; }
   .toolbar-end .toolbar-button-icon { display: inline-block; }
   .project-tab { max-width: var(--tab-max-narrow); }
+  .project-tab-name:has(.project-badges) {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    padding-inline: 4px;
+    line-height: 14px;
+  }
+  .project-tab-name:has(.project-badges) .project-tab-label { max-width: 100%; }
+  .project-badges { margin-left: 0; gap: 2px; }
+  .project-badge { font-size: 10px; line-height: 11px; padding: 0 2px; }
   /* 溢出时两端箭头占位 64px、窄栏固定占位合计约 256px：再把单标签上限压到标签视口能完整容纳的宽度。
      第一行宽 = 容器宽 - 24px（shell 内边距）；360px 时封顶约 104px，带 × 标签仍完整可见。 */
   .project-strip[data-overflow="true"] .project-tab,

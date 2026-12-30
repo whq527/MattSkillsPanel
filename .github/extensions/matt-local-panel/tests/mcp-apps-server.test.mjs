@@ -256,6 +256,7 @@ test('UI mode enabled via flag or MCP Apps capability exposes resources, 6 model
         'panel_list_skills',
         'panel_open_workspace',
         'panel_preview_prompt_template',
+        'panel_project_badges',
         'panel_read_doc',
         'panel_read_object',
         'panel_refresh',

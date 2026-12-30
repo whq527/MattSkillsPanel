@@ -671,6 +671,7 @@ export function createMcpAppHostAdapter(options = {}) {
       getHandoff: () => callTool('panel_get_handoff', { instanceId }),
       listDocs: () => callTool('panel_list_docs', { instanceId }),
       readDoc: (docPath) => callTool('panel_read_doc', { instanceId, path: docPath }),
+      getProjectBadges: (root) => callTool('panel_project_badges', { instanceId, root }, { allowRecovery: false }),
       getGitStatus: (params = {}) => callTool(
         'panel_git_status',
         params?.worktreeId !== undefined && params.worktreeId !== null

@@ -1255,7 +1255,17 @@ function emptyStatusPayload(root, overrides = {}) {
   };
 }
 
-export async function getGitStatus(confirmedRoot, { worktreeId, gitRunner, env } = {}) {
+export async function getGitStatus(confirmedRoot, options = {}) {
+  return readGitStatus(confirmedRoot, options);
+}
+
+export async function countProjectChanges(root, { gitRunner, env } = {}) {
+  // 标签只看项目本身。按路径去重必须覆盖超过视图条数上限的记录。
+  const status = await readGitStatus(root, { gitRunner, env }, true);
+  return status.fileCount ?? null;
+}
+
+async function readGitStatus(confirmedRoot, { worktreeId, gitRunner, env }, countOnly = false) {
   const gitOptions = { gitRunner, env };
   const target = await resolveGitTarget(confirmedRoot, { worktreeId, allowFallback: true }, gitOptions);
 
@@ -1318,10 +1328,18 @@ export async function getGitStatus(confirmedRoot, { worktreeId, gitRunner, env }
     });
   }
 
-  const [parsed, inProgressOp] = await Promise.all([
-    Promise.resolve(parseStatusPorcelainV2(statusResult.stdoutBuffer, { scopePrefix: target.scopePrefix })),
-    detectInProgressOperation(target.gitDir),
-  ]);
+  const parsed = parseStatusPorcelainV2(statusResult.stdoutBuffer, {
+    scopePrefix: target.scopePrefix,
+    maxEntries: countOnly ? Infinity : GIT_STATUS_MAX_ENTRIES,
+  });
+  if (countOnly) {
+    const paths = new Set();
+    for (const group of Object.values(parsed.groups)) {
+      for (const entry of group) paths.add(entry.path);
+    }
+    return { fileCount: paths.size };
+  }
+  const inProgressOp = await detectInProgressOperation(target.gitDir);
 
   return emptyStatusPayload(confirmedRoot, {
     ...base,

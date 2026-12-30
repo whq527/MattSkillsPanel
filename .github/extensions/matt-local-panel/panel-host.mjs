@@ -68,6 +68,7 @@ export const REQUIRED_TRANSPORT_METHODS = Object.freeze([
   'getHandoff',
   'listDocs',
   'readDoc',
+  'getProjectBadges',
   'getGitStatus',
   'getGitDiff',
   'listGitCommits',

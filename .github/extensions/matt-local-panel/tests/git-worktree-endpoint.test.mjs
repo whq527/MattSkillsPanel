@@ -467,6 +467,11 @@ test('MCP Apps panel_git_status supports linked worktree observation, rejects in
   assert.equal(linkedPayload.observedWorktreeId, linked.id);
   assert.equal(linkedPayload.branch, 'mcp-linked');
   assert.deepEqual(linkedPayload.groups.untracked.map((e) => e.path), ['mcp-wt-file.txt']);
+  const badges = await session.dispatchMessage({
+    jsonrpc: '2.0', id: 30, method: 'tools/call',
+    params: { name: 'panel_project_badges', arguments: { instanceId, root: repo } },
+  });
+  assert.equal(badges.result.structuredContent.git, 0, '临时观测的工作树不计入主项目标签');
 
   // Invalid worktreeId -> 400
   const invalidCall = await session.dispatchMessage({

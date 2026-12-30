@@ -192,6 +192,7 @@ export function createHttpHostAdapter(options = {}) {
       getHandoff: () => postJson('/api/handoff', {}),
       listDocs: () => postJson('/api/docs/list', {}),
       readDoc: (docPath) => postJson('/api/docs/read', { path: docPath }),
+      getProjectBadges: (root) => postJson('/api/project-badges', { root }, { allowRecovery: false }),
       getGitStatus: (params = {}, requestOptions = {}) => postJson(
         '/api/git/status',
         params?.worktreeId !== undefined && params.worktreeId !== null ? { worktreeId: params.worktreeId } : {},

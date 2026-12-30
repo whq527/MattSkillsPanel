@@ -6,6 +6,74 @@ import { NO_WORKSPACE_LABEL, workspaceLabel } from './directory-control.mjs';
 
 export { NO_WORKSPACE_LABEL as NO_PROJECT_LABEL };
 
+export function projectBadgeLabels(data) {
+  const compact = n => n > 99 ? '...' : String(n);
+  const badges = [];
+  const { parents, tickets } = data?.tasks ?? {};
+  if (parents || tickets) badges.push({
+    kind: 'tasks',
+    text: `${compact(parents)}[${compact(tickets)}]`,
+    title: `未处理父票 ${parents}，未处理子票 ${tickets}`,
+  });
+  if (data?.git > 0) badges.push({
+    kind: 'git', text: compact(data.git), title: `Git 未提交文件 ${data.git}`,
+  });
+  return badges;
+}
+
+// 每个标签只保留最新请求。切换项目时优先处理，移除后丢弃迟到的响应。
+export function createProjectBadgeQueue(load, publish) {
+  const entries = new Map();
+  let active = 0;
+  let paused = false;
+
+  async function read(entry) {
+    active++;
+    entry.pending = false;
+    entry.running = true;
+    try {
+      let result;
+      try { result = await load(entry.root); } catch { result = null; }
+      if (entries.get(entry.key) !== entry || entry.pending) return;
+      const labels = projectBadgeLabels(result);
+      if (labels.length === entry.labels.length && labels.every((label, i) => label.title === entry.labels[i].title)) return;
+      entry.labels = labels;
+      publish(entry.root, entry.labels);
+    } finally {
+      active--;
+      entry.running = false;
+      pump();
+    }
+  }
+
+  function pump() {
+    if (paused) return;
+    const ready = [...entries.values()].filter(item => item.pending && !item.running);
+    ready.sort((a, b) => Number(b.current) - Number(a.current));
+    for (const entry of ready) {
+      if (active >= 2) break;
+      void read(entry);
+    }
+  }
+
+  return {
+    sync(tabs, refresh = 'new') {
+      const keys = new Set(tabs.map(tab => tab.key));
+      for (const key of entries.keys()) if (!keys.has(key)) entries.delete(key);
+      for (const { key, root, current } of tabs) {
+        const entry = entries.get(key) ?? { key, root, pending: true, labels: [] };
+        entry.current = current;
+        if ((refresh === 'all' && !entry.running) || (refresh === 'current' && current)) entry.pending = true;
+        entries.set(key, entry);
+      }
+      queueMicrotask(pump);
+    },
+    labels: key => entries.get(key)?.labels ?? [],
+    pause(value) { paused = value; },
+    dispose() { entries.clear(); paused = true; },
+  };
+}
+
 function detectPlatform() {
   const fromProcess = typeof globalThis.process?.platform === 'string' ? globalThis.process.platform : '';
   if (fromProcess) return fromProcess;

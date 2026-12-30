@@ -6,7 +6,7 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   resolveTicketParentKind, parseMattMarkdown, parseTicketNumber,
-  isCompletedStatus, isProgressCompleteStatus, unownedReasonFor,
+  isCompletedStatus, isProgressCompleteStatus, parentKindForType, unownedReasonFor,
 } from './markdown.mjs';
 import {
   MAX_MARKDOWN_BYTES, RequestError, findLatestHandoffDocument, hashMarkdown,
@@ -36,7 +36,7 @@ import {
   getGitCommitDetail as queryGitCommitDetail,
   getGitCommitFileDiff as queryGitCommitFileDiff,
   getGitDiff as queryGitDiff,
-  getGitStatus as queryGitStatus,
+  countProjectChanges, getGitStatus as queryGitStatus,
   listGitCommits as queryGitCommits,
   resolveOpenableGitFile,
 } from './git-readonly.mjs';
@@ -186,7 +186,15 @@ function hiddenErrorPath(featureName, name) {
   return `.scratch/${featureName}/${name}`;
 }
 
-export async function scanWorkspace(root) {
+export function countProjectTasks({ parents, tickets, errors }) {
+  if (errors.length || parents.some(item => item.readError) || tickets.some(item => item.readError)) return null;
+  return {
+    parents: parents.filter(item => !item.virtual && !isCompletedStatus(item.status)).length,
+    tickets: tickets.filter(item => parentKindForType(item.ticketType) && !isCompletedStatus(item.status)).length,
+  };
+}
+
+export async function scanWorkspace(root, { countsOnly = false } = {}) {
   const result = {
     root,
     scratchPresent: false,
@@ -287,13 +295,13 @@ export async function scanWorkspace(root) {
         const { raw, bytes, mtimeMs } = await readCandidate(root, scratchRoot, absolutePath, MAX_TOTAL_SCAN_BYTES - scannedBytes);
         scannedBytes += bytes;
         const parsed = parseMattMarkdown({ ...context, markdown: raw });
-        const record = { ...parsed, ...context, contentHash: hashMarkdown(raw) };
+        const record = { ...parsed, ...context, contentHash: countsOnly ? null : hashMarkdown(raw) };
         record.updatedAt = resolveUpdatedAt(parsed, mtimeMs);
         record.fileMtimeMs = mtimeMs;
         candidateParents.push(record);
         parentsByKind.set(kind, record);
         internals.set(id, { ...context, ticketNumbers: [] });
-        bodies.set(id, { contentHash: record.contentHash, markdown: raw });
+        if (!countsOnly) bodies.set(id, { contentHash: record.contentHash, markdown: raw });
       } catch (error) {
         const record = unreadableObject({ ...context, reason: error.message });
         candidateParents.push(record);
@@ -479,14 +487,17 @@ export async function scanWorkspace(root) {
       const parsed = parseMattMarkdown({ ...ticketContext, markdown: raw });
       const record = finalizeTicketRecord(parsed, ticketContext);
       record.updatedAt = resolveUpdatedAt(parsed, mtimeMs);
-      record.contentHash = hashMarkdown(raw);
       result.tickets.push(record);
+      if (countsOnly) continue;
+      record.contentHash = hashMarkdown(raw);
       internals.set(ticketContext.id, ticketContext);
       bodies.set(ticketContext.id, { contentHash: record.contentHash, markdown: raw });
     }
     if (virtualParent) virtualParent.virtualReason = virtualReasons.join('；');
   }
 
+  // 标签统计只需要类型和状态，跳过关系计算和项目调研文档扫描。
+  if (countsOnly) return { result, internals, bodies };
   for (const parent of result.parents) parent.childIds = [];
   const parentsById = new Map(result.parents.map((parent) => [parent.id, parent]));
   for (const ticket of result.tickets) {
@@ -1444,6 +1455,21 @@ export async function createPanelService({
         }
         return { relativePath, requested: true, message: '已请求在 VS Code 中打开项目文档。' };
       });
+    },
+    getProjectBadges: async (requestedRoot, rawInstanceId) => {
+      const instance = resolveExistingInstance(rawInstanceId);
+      const recent = await loadRecentWorkspaces(effectiveRecentWorkspacesDir);
+      const key = projectRootKey(requestedRoot);
+      const candidate = projectCandidates(recent, instance.root).find(root => projectRootKey(root) === key);
+      if (!candidate) throw new RequestError(403, '只能读取项目标签中的目录。');
+      const root = await validatePanelWorkspaceRoot(candidate);
+      if (root !== candidate) throw new RequestError(409, '项目实际路径已改变。');
+      // 独立读取，不切换实例、写入历史或替换前台扫描快照。
+      const [tasks, git] = await Promise.all([
+        scanWorkspace(root, { countsOnly: true }).then(({ result }) => countProjectTasks(result)).catch(() => null),
+        countProjectChanges(root, sharedGitOptions).catch(() => null),
+      ]);
+      return { tasks, git };
     },
     // Git 只读状态、Diff 与提交历史：经独立每实例并发限流执行，不阻塞任务/文档与切项目。
     getGitStatus: async (params, rawInstanceId) => {

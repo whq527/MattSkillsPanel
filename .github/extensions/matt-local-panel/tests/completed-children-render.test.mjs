@@ -114,6 +114,7 @@ function searchList() {
     findObject: id => snapshot.tickets.find(ticket => ticket.id === id),
     dropExcludedPreview: () => assert.fail('收起已完成区不应清除预览'),
     captureListScrollAnchor: noop, promptConfiguration: {}, rootInput: {}, preview: new FakeElement('div'),
+    projectBadges: null,
     syncViewVisibility: noop, updateDirectoryButton: noop, syncDocsWithSnapshot: noop, syncGitWithSnapshot: noop,
     gitTargetContext: {}, gitSharedContext: {}, switchSharedGitProject: () => ({ changed: false }), clearGitPromptDisplay: noop,
     gitLinkState: {}, gitTicketLinkState: {},

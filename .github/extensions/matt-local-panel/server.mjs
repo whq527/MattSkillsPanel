@@ -345,6 +345,10 @@ export async function createPanelServer({
       return jsonResponse(response, 200, { relativePath, url: docUrl });
     }
 
+    if (url.pathname === '/api/project-badges') {
+      return jsonResponse(response, 200, await service.getProjectBadges(body.root, readInstanceIdHeader(request)));
+    }
+
     if (url.pathname === '/api/git/status') {
       const instanceId = readInstanceIdHeader(request);
       return jsonResponse(response, 200, await service.getGitStatus({ worktreeId: body.worktreeId }, instanceId));

@@ -90,6 +90,7 @@ import {
   syncGitCommitLinkTarget,
 } from './git-link-view-state.mjs';
 import { moveProjectTabStep, NO_PROJECT_LABEL, projectRootKey, sanitizeProjectOrder, shouldShowResetProjectOrder, visibleProjectTabs } from './project-tabs.mjs';
+import { createProjectBadgeQueue } from './project-tabs.mjs';
 import { moveProjectTabToIndex, projectDragInsertionIndex } from './project-tabs.mjs';
 import { formatDocumentTitle } from './tab-instance.mjs';
 import { noticeDismissPolicy, noticeKindFor } from './notice-state.mjs';
@@ -1185,6 +1186,48 @@ async function resetProjectOrderToDefault() {
   });
 }
 
+let projectBadges;
+
+function paintProjectBadges(button, labels) {
+  button.querySelector('.project-badges')?.remove();
+  if (!labels.length) return;
+  const badges = makeElement('span', 'project-badges');
+  for (const { kind, text, title } of labels) {
+    const badge = makeElement('span', `project-badge project-badge-${kind}`, text);
+    badge.title = title;
+    badge.setAttribute('aria-label', title);
+    badges.append(badge);
+  }
+  button.append(badges);
+}
+
+function startProjectBadges() {
+  const queue = createProjectBadgeQueue(root => host.transport.getProjectBadges(root), (root, labels) => {
+    const button = findProjectTabName(root);
+    if (!button || projectDrag) return;
+    paintProjectBadges(button, labels);
+    scheduleProjectStripLayoutRefresh();
+  });
+  projectBadges = queue;
+  const refresh = () => queue.sync(visibleProjectTabs(tabOrderContext()), 'all');
+  let timer;
+  function visibilityChanged() {
+    window.clearInterval(timer);
+    queue.pause(document.hidden);
+    if (document.hidden) return;
+    refresh();
+    timer = window.setInterval(refresh, 60_000);
+  }
+  document.addEventListener('visibilitychange', visibilityChanged);
+  visibilityChanged();
+  return () => {
+    document.removeEventListener('visibilitychange', visibilityChanged);
+    window.clearInterval(timer);
+    queue.dispose();
+    projectBadges = null;
+  };
+}
+
 // 项目标签条只读 projectOrder（服务端规范化后的顺序）来排；最近历史与当前项目只决定谁有资格显示。
 // 顺序本身不在这里改：点击已有标签、切换回旧项目都不重排，新项目由服务端排第一。
 function renderProjectTabs() {
@@ -1195,6 +1238,7 @@ function renderProjectTabs() {
   const focusedTab = activeElement?.closest('.project-tab-name')?.dataset.projectRoot ?? null;
   const focusedRemove = activeElement?.closest('.project-tab-remove')?.dataset.projectRoot ?? null;
   const tabs = visibleProjectTabs(tabOrderContext());
+  projectBadges?.sync(tabs);
   if (!tabs.length) {
     const empty = makeElement('span', 'project-strip-empty', NO_PROJECT_LABEL);
     empty.title = '尚未选择项目；请从首个菜单选择项目目录';
@@ -1216,6 +1260,7 @@ function renderProjectTabs() {
       // 只有模型判定重名时才追加低强调的最短父目录链；完整路径始终留在 title 上。
       if (tab.parent) label.append(makeElement('span', 'project-tab-parent', `· ${tab.parent}`));
       nameButton.append(label);
+      paintProjectBadges(nameButton, projectBadges?.labels(tab.key) ?? []);
       nameButton.addEventListener('click', () => selectProjectTab(tab.root));
       item.append(nameButton);
       // 只有确实还在最近历史里的标签才带原生 ×；它是名称按钮的兄弟，不嵌套、不触发切换或拖动。
@@ -1429,6 +1474,9 @@ function cleanupProjectDragDom(drag) {
   projectStrip?.classList.remove('is-dragging', 'is-drag-invalid');
   document.documentElement.classList.remove('is-project-dragging');
   releaseProjectPointerCapture(drag.pointerId, drag.sourceButton);
+  for (const button of projectTabsTrack.querySelectorAll('.project-tab-name')) {
+    paintProjectBadges(button, projectBadges?.labels(projectRootKey(button.dataset.projectRoot)) ?? []);
+  }
 }
 
 function cancelProjectDrag(announce = true, { pointerStillDown = false } = {}) {
@@ -2976,6 +3024,7 @@ function renderSnapshot(nextSnapshot) {
   applySharedGitProjectSnapshot(snapshot?.root ?? null);
   syncViewVisibility();
   updateDirectoryButton(snapshot);
+  projectBadges?.sync(visibleProjectTabs(tabOrderContext()), 'current');
   syncDocsWithSnapshot();
   syncGitWithSnapshot();
   if (!snapshot?.root) {
@@ -10194,6 +10243,7 @@ export function startPanel(adapter) {
     void applyExternalRoot(nextRoot);
   });
   hostDisposers = [unbindHostTheme, unbindUnload, unbindExternalRoot];
+  hostDisposers.push(startProjectBadges());
 
   void restoreSessionState();
   applyScrollbarRailWidth();

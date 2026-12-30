@@ -107,6 +107,9 @@ test('POST /api/git/status reports ready dirty repo with staged, unstaged, MM, r
   const dirtyRes = await post(panel, '/api/git/status');
   assert.equal(dirtyRes.status, 200);
   const dirty = await dirtyRes.json();
+  const badges = await post(panel, '/api/project-badges', { root: repo });
+  assert.equal(badges.status, 200);
+  assert.equal((await badges.json()).git, 5, 'MM 文件只计一次，重命名只计一个路径');
   assert.equal(dirty.repoState, 'ready');
   assert.equal(dirty.isClean, false);
   assert.equal(dirty.entriesTruncated, false);
@@ -160,6 +163,7 @@ test('POST /api/git/status detects merge conflict and MERGE in-progress sentinel
   const status = await res.json();
   assert.equal(status.repoState, 'ready');
   assert.equal(status.inProgressOp, 'MERGE');
+  assert.equal((await (await post(panel, '/api/project-badges', { root: repo })).json()).git, 1);
   assert.equal(status.groups.conflict.length, 1);
   assert.equal(status.groups.conflict[0].path, 'base.txt');
   assert.equal(status.groups.conflict[0].code, 'U');
