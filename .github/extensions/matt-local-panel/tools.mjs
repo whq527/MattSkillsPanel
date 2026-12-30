@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { BLOCKED_BY_FIELD_PATTERN, STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, UPDATED_FIELD_PATTERN, blockedValues, fieldListBlock, formatUpdatedValue, normalized, parentKindForType, parseFieldLine, parseMattMarkdown, parseTicketNumber, parseUpdatedValue, resolveTicketParentKind, unownedReasonFor, valueOfFieldLine, withoutFencedCode } from './markdown.mjs';
-import { appendComment, atomicWrite, locateLine, readDocument, replaceHeaderField, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
+import { recordSections, BLOCKED_BY_FIELD_PATTERN, STATUS_FIELD_PATTERN, TICKET_TYPE_VALUES, TYPE_FIELD_PATTERN, UPDATED_FIELD_PATTERN, blockedValues, fieldListBlock, formatUpdatedValue, normalized, parentKindForType, parseFieldLine, parseMattMarkdown, parseTicketNumber, parseUpdatedValue, resolveTicketParentKind, unownedReasonFor, valueOfFieldLine, withoutFencedCode } from './markdown.mjs';
+import { ensureBlankSeparator, appendComment, atomicWrite, locateLine, readDocument, replaceHeaderField, replaceHeading, replaceMetadataField, replaceVisibleField, splitHeaderAndBody, writeDocument } from './document.mjs';
 import { ensureDirectoryWithin, isWithin, MAX_MARKDOWN_BYTES, validateWorkspaceRoot } from './workspace.mjs';
 import { scanWorkspace } from './panel-service.mjs';
 
@@ -10,7 +10,7 @@ const KINDS = new Set(['spec', 'map', 'ticket']);
 const TICKET_TYPES = new Set(['research', 'prototype', 'grilling', 'task']);
 const TRIAGE = ['needs-triage', 'needs-info', 'ready-for-agent', 'ready-for-human', 'wontfix'];
 const FEATURE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const WRITE_FIELDS = ['type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'edits', 'comment'];
+const WRITE_FIELDS = ['type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'edits', 'comment', 'humanNotes'];
 const BLOCKED_BY_SCHEMA = {
   type: 'array',
   description: '票据可用同目录正整数票号；规格和实施票可用指向 .scratch 内 spec.md 或具体任务票的相对路径。',
@@ -387,14 +387,18 @@ function safeComment(comment) {
   if (typeof comment.text !== 'string' || !comment.text.trim()) throw new Error('comment.text 必须是非空文本。');
   return { author, text: comment.text };
 }
-async function dependencyGraphError(root, relativePath, feature, kind, ticketNumber, references, graph) {
-  if (!references.length) return null;
-  const result = graph ?? (await scanWorkspace(root)).result;
+function dependencyIndex(result) {
   const records = [...result.parents, ...result.tickets];
-  const recordsByPath = new Map(records.map((record) => [record.relativePath.toLowerCase(), record]));
+  const recordsByPath = new Map();
+  const duplicates = new Set();
+  for (const record of records) {
+    const key = record.relativePath.toLowerCase();
+    if (recordsByPath.has(key)) duplicates.add(key);
+    recordsByPath.set(key, record);
+  }
   const ticketsByFeature = new Map();
   for (const record of result.tickets) {
-    if (!record.ticketNumber) continue;
+    if (!record.ticketNumber || !record.featureName) continue;
     const featureKey = record.featureName.toLowerCase();
     if (!ticketsByFeature.has(featureKey)) ticketsByFeature.set(featureKey, new Map());
     const numbers = ticketsByFeature.get(featureKey);
@@ -403,11 +407,7 @@ async function dependencyGraphError(root, relativePath, feature, kind, ticketNum
     numbers.set(record.ticketNumber, group);
   }
   const referenceTickets = (featureKey, number) => ticketsByFeature.get(featureKey)?.get(number) || [];
-  const sourcePath = relativePath.toLowerCase();
-  const source = recordsByPath.get(sourcePath) || {
-    relativePath, featureName: feature, kind: kind === 'map-ticket' ? 'ticket' : kind, ticketNumber, blockedBy: [],
-  };
-  const resolve = (owner, reference) => {
+  const resolve = (owner, reference, source = null) => {
     const number = typeof reference === 'number'
       ? String(reference).padStart(2, '0')
       : (/^\d+$/.test(String(reference)) ? String(reference).padStart(2, '0') : null);
@@ -419,9 +419,21 @@ async function dependencyGraphError(root, relativePath, feature, kind, ticketNum
     }
     const normalizedPath = String(reference).replaceAll('\\', '/');
     const targetPath = (normalizedPath.startsWith('.scratch/') ? normalizedPath : `.scratch/${normalizedPath}`).toLowerCase();
-    const target = targetPath === sourcePath ? source : recordsByPath.get(targetPath);
+    const target = targetPath === source?.relativePath.toLowerCase() ? source : recordsByPath.get(targetPath);
     return { number: null, path: targetPath, records: target ? [target] : [] };
   };
+  return { recordsByPath, duplicates, resolve };
+}
+
+async function dependencyGraphError(root, relativePath, feature, kind, ticketNumber, references, graph) {
+  if (!references.length) return null;
+  const result = graph ?? (await scanWorkspace(root)).result;
+  const { recordsByPath, resolve: lookup } = dependencyIndex(result);
+  const sourcePath = relativePath.toLowerCase();
+  const source = recordsByPath.get(sourcePath) || {
+    relativePath, featureName: feature, kind: kind === 'map-ticket' ? 'ticket' : kind, ticketNumber, blockedBy: [],
+  };
+  const resolve = (owner, reference) => lookup(owner, reference, source);
   const display = (record) => record.kind === 'ticket' && record.featureName.toLowerCase() === feature.toLowerCase()
     ? record.ticketNumber ?? record.relativePath
     : record.relativePath;
@@ -784,8 +796,21 @@ async function createIssue(root, args, now = () => new Date()) {
     });
   });
 }
-async function getIssue(root, args) {
-  assertKeys(args, ['feature', 'kind', 'number', 'includeBody']);
+const VIEW_SCHEMA = {
+  type: 'string', enum: ['working', 'human', 'full', 'summary'],
+  description: '正式区、含标记的附录、全文或执行摘要，仅返回一份 markdown。缺失或异常时按 reason 和 readView 补读。',
+};
+
+function selectView(markdown, view) {
+  if (!VIEW_SCHEMA.enum.includes(view)) throw new Error('view 无效。');
+  const sections = recordSections(markdown);
+  if (sections.reason) return { view: 'full', markdown, reason: sections.reason };
+  const reason = view === 'summary' ? sections.summaryReason : view === 'human' && !sections.human ? 'missing_human' : null;
+  return { view, markdown: view === 'full' ? markdown : sections[view], ...(reason ? { reason, readView: 'working' } : {}) };
+}
+
+async function readIssue(root, args) {
+  assertKeys(args, ['feature', 'kind', 'number', 'includeBody', 'view']);
   if (args.includeBody !== undefined && typeof args.includeBody !== 'boolean') throw new Error('includeBody 必须是布尔值。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
@@ -809,7 +834,10 @@ async function getIssue(root, args) {
     status: parsed.status, statusSource: parsed.statusSource, assignee: parsed.assignee, labels: parsed.labels, blockedBy: parsed.blockedBy,
     recognition: parsed.recognition, ownershipConfirmed: parsed.ownershipConfirmed, findings: parsed.findings,
     updatedAt: parsed.fieldUpdatedAt,
-    markdown: doc.text, ...(args.includeBody === false ? {} : { body: splitHeaderAndBody(doc.text).bodyText }), digest: digest(doc.text),
+    digest: digest(doc.text),
+    ...(args.view === undefined
+      ? { markdown: doc.text, ...(args.includeBody === false ? {} : { body: splitHeaderAndBody(doc.text).bodyText }) }
+      : selectView(doc.text, args.view)),
   });
 }
 
@@ -817,14 +845,52 @@ const BATCH_LIMIT = 25;
 const MIN_BATCH_CHARS = 1024;
 const MAX_BATCH_CHARS = 256000;
 
-async function getManyIssues(root, args) {
-  assertKeys(args, ['items', 'maxChars']);
-  const { items, maxChars = 64000 } = args;
-  if (!Array.isArray(items) || !items.length) throw new Error('items 必须是非空事项数组。');
+function checkBudget(maxChars) {
   if (!Number.isSafeInteger(maxChars) || maxChars < MIN_BATCH_CHARS || maxChars > MAX_BATCH_CHARS) {
     throw new Error(`maxChars 必须是 ${MIN_BATCH_CHARS} 到 ${MAX_BATCH_CHARS} 的整数。`);
   }
 
+}
+
+// 预算已扣除外层回执。游标跨单读与批读通用，旧请求保留原游标格式。
+function pageView(root, data, cursor, remaining, defer = false) {
+  const { relativePath, digest: version, markdown, view } = data;
+  const cursorAt = (offset) => offset + '.' + digest(JSON.stringify([root, relativePath, version, offset, ...(view ? [view] : [])]));
+  const start = cursor === undefined ? 0 : Number(String(cursor).split('.', 1)[0]);
+  if (cursor !== undefined && (!Number.isSafeInteger(start) || start <= 0 || start >= markdown.length || cursor !== cursorAt(start))) {
+    throw new Error('续读位置无效、事项或视图不匹配或版本已变化，请丢弃旧片段并从头重读。');
+  }
+  const item = { ...data, markdown: markdown.slice(start), nextCursor: null };
+  if (JSON.stringify(item).length <= remaining) return item;
+  if (defer) return null;
+  let low = start, high = Math.min(markdown.length - 1, start + remaining);
+  while (low < high) {
+    const end = Math.ceil((low + high) / 2);
+    const part = { ...item, markdown: markdown.slice(start, end), nextCursor: cursorAt(end) };
+    if (JSON.stringify(part).length <= remaining) low = end;
+    else high = end - 1;
+  }
+  if (low > start && /[\uD800-\uDBFF]/.test(markdown[low - 1])) low--;
+  if (low === start) throw new Error('预算不足以容纳此项及续读位置，请调高 maxChars。');
+  return { ...item, markdown: markdown.slice(start, low), nextCursor: cursorAt(low) };
+}
+
+async function getIssue(root, args) {
+  if (args.view === undefined) return readIssue(root, args);
+  const { cursor, maxChars = 64000, ...identity } = args;
+  checkBudget(maxChars);
+  const response = await readIssue(root, identity);
+  if (response.status !== 'saved') return response;
+  const overhead = JSON.stringify({ ...response, data: null }).length - 4;
+  response.data = pageView(root, response.data, cursor, maxChars - overhead);
+  return response;
+}
+
+async function getManyIssues(root, args) {
+  assertKeys(args, ['items', 'maxChars']);
+  const { items, maxChars = 64000 } = args;
+  if (!Array.isArray(items) || !items.length) throw new Error('items 必须是非空事项数组。');
+  checkBudget(maxChars);
   const data = { items: [], nextIndex: 0 };
   const response = receipt('saved', '批读结果按请求下标返回，请核对失败项和续读位置。', data);
   for (let index = 0; index < Math.min(items.length, BATCH_LIMIT); index += 1) {
@@ -834,30 +900,11 @@ async function getManyIssues(root, args) {
     let item;
     try {
       const { cursor, ...identity } = items[index];
-      const read = await getIssue(root, identity);
+      const read = await readIssue(root, { ...identity, includeBody: false });
       if (read.status !== 'saved') throw new Error(read.message);
-      const { relativePath, digest: version, markdown } = read.data;
-      const cursorAt = (offset) => offset + '.' + digest(JSON.stringify([root, relativePath, version, offset]));
-      const start = cursor === undefined ? 0 : Number(String(cursor).split('.', 1)[0]);
-      if (cursor !== undefined && (!Number.isSafeInteger(start) || start <= 0 || start >= markdown.length || cursor !== cursorAt(start))) {
-        throw new Error('续读位置无效、事项不匹配或版本已变化，请丢弃旧片段并从头重读。');
-      }
-      item = { index, relativePath, digest: version, markdown: markdown.slice(start), nextCursor: null };
-      if (JSON.stringify(item).length > remaining) {
-        if (index) break;
-        let low = start;
-        let high = Math.min(markdown.length - 1, start + remaining);
-        while (low < high) {
-          const end = Math.ceil((low + high) / 2);
-          const part = { ...item, markdown: markdown.slice(start, end), nextCursor: cursorAt(end) };
-          if (JSON.stringify(part).length <= remaining) low = end;
-          else high = end - 1;
-        }
-        if (low > start && /[\uD800-\uDBFF]/.test(markdown[low - 1])) low -= 1;
-        if (low === start) throw new Error('预算不足以容纳此项及续读位置，请调高 maxChars。');
-        item.markdown = markdown.slice(start, low);
-        item.nextCursor = cursorAt(low);
-      }
+      const { relativePath, digest, markdown, view, reason, readView } = read.data;
+      item = pageView(root, { index, relativePath, digest, markdown, ...(view && { view }), ...(reason && { reason }), ...(readView && { readView }) }, cursor, remaining, index > 0);
+      if (!item) break;
     } catch (error) {
       item = { index, reason: errorMessage(error) };
       if (JSON.stringify(item).length > remaining) {
@@ -868,6 +915,176 @@ async function getManyIssues(root, args) {
     data.items.push(item);
     data.nextIndex = nextIndex;
     if (item.nextCursor) break;
+  }
+  return response;
+}
+
+function scanIdentity({ featureName, kind, ticketNumber, duplicateTicketNumber }) {
+  const number = Number(ticketNumber);
+  featureValue(featureName);
+  if (kind === 'ticket') {
+    if (duplicateTicketNumber) throw new Error('票号重复，无法唯一读取。');
+    if (!Number.isSafeInteger(number) || number < 1 || String(number).padStart(2, '0') !== ticketNumber) {
+      throw new Error('文件名缺少可直接读取的规范票号。');
+    }
+  }
+  return { feature: featureName, kind, ...(kind === 'ticket' ? { number } : {}) };
+}
+
+async function issueContext(root, args) {
+  assertKeys(args, ['feature', 'kind', 'number', 'maxChars']);
+  const feature = featureValue(args.feature);
+  const kind = kindValue(args.kind);
+  const { number, maxChars = 64000 } = args;
+  checkBudget(maxChars);
+  if (kind === 'ticket' ? !Number.isSafeInteger(number) || number < 1 : number !== undefined) {
+    throw new Error('仅票据必须提供正整数 number。');
+  }
+  const { result, bodies } = await scanWorkspace(root);
+  const records = [...result.parents, ...result.tickets].filter(r => !r.virtual);
+  const matches = records.filter(r => r.featureName === feature && r.kind === kind &&
+    (kind !== 'ticket' || Number(r.ticketNumber) === number));
+  if (matches.length !== 1 || !bodies.has(matches[0].id)) {
+    return receipt('rejected', '目标缺失、不可读或不唯一，请用 issue_list 核对。',
+      { reason: matches.length > 1 ? 'ambiguous' : 'unavailable', scanComplete: false });
+  }
+  const target = matches[0];
+  scanIdentity(target);
+  const errors = [...result.errors];
+  const { resolve, duplicates, recordsByPath } = dependencyIndex(result);
+  const identities = new Map();
+  const sections = new Map();
+  function sectionsOf(record) {
+    if (!sections.has(record)) {
+      const parts = recordSections(bodies.get(record.id).markdown);
+      sections.set(record, parts);
+      if (parts.reason) errors.push({ relativePath: record.relativePath, reason: parts.reason });
+    }
+    return sections.get(record);
+  }
+  for (const r of records) {
+    if (!bodies.has(r.id)) continue;
+    try {
+      identities.set(r, scanIdentity(r));
+    } catch (error) {
+      errors.push({ relativePath: r.relativePath, reason: errorMessage(error) });
+    }
+    // 边界异常时旧解析器保留全文，不能把附录示例误报为接入方。
+    const raw = bodies.get(r.id).markdown;
+    if (raw.includes('matt:human-notes:')) sectionsOf(r);
+    if (fieldFindings('blockedBy', r).length && !r.blockedBy.length) {
+      errors.push({ relativePath: r.relativePath, reason: 'invalid_blocked_by' });
+    }
+  }
+
+  const related = new Map();
+  function include(record, relation) {
+    if (!record) return;
+    if (!related.has(record)) related.set(record, new Set());
+    related.get(record).add(relation);
+  }
+  include(target, 'self');
+  const parent = records.find(r => r.id === target.parentId);
+  if (target.ownershipConfirmed && !sections.get(target)?.reason) include(parent, 'parent');
+  else if (parent || target.typeIssue) errors.push({ relativePath: target.relativePath, reason: 'uncertain_parent' });
+
+  const edges = new Map();
+  for (const r of records) {
+    const dependencies = new Set();
+    edges.set(r, dependencies);
+    if (sections.get(r)?.reason) continue;
+    for (const ref of r.blockedBy) {
+      const match = resolve(r, ref);
+      const ambiguous = match.records.length > 1 || duplicates.has(match.path);
+      const dependency = match.records[0];
+      if (ambiguous || !dependency) {
+        errors.push({ relativePath: r.relativePath, reference: ref, reason: ambiguous ? 'ambiguous' : 'missing' });
+        continue;
+      }
+      dependencies.add(dependency);
+      if (r === target) include(dependency, 'prerequisite');
+      if (dependency === target) include(r, 'dependent');
+    }
+  }
+  // 只沿索引边检查是否回到当前事项，不展开间接事项的正文。
+  const reachable = new Set(edges.get(target));
+  for (const r of reachable) {
+    if (r === target) break;
+    for (const next of edges.get(r) ?? []) reachable.add(next);
+  }
+  const cycle = reachable.has(target);
+  // 只定位直接事项正式区中的显式链接。ADR 不打开，也不从链接文字推断决定。
+  const decisions = [];
+  const direct = [...related.keys()];
+  for (const r of direct) {
+    if (!identities.has(r)) continue;
+    const parts = sectionsOf(r);
+    if (parts.reason) continue;
+    const source = r.relativePath;
+    const seen = new Set();
+    for (const line of withoutFencedCode(parts.working)) {
+      for (const [, href] of line.matchAll(/\[[^\]\[]*\]\(([^\s()?#]+\.md)(?:#[^\s()]*)?\)/gi)) {
+        if (/^(?:\/|[a-z]+:)|\\/i.test(href)) continue;
+        const relativePath = path.posix.join(path.posix.dirname(source), href);
+        if (seen.has(relativePath)) continue;
+        seen.add(relativePath);
+        const key = relativePath.toLowerCase();
+        const linked = recordsByPath.get(key);
+        if (/^docs\/adr\/[^/]+\.md$/i.test(relativePath)) {
+          decisions.push({ source, relativePath });
+        } else if (duplicates.has(key)) {
+          errors.push({ relativePath: source, reference: href, reason: 'ambiguous' });
+        } else if (linked && (linked.kind === 'map' || isDecisionType(linked.ticketType))) {
+          decisions.push({ source, relativePath: linked.relativePath });
+          include(linked, 'decision');
+        } else if (!linked && /^\.scratch\/[^/]+\/(?:map|issues\/[^/]+)\.md$/i.test(relativePath)) {
+          errors.push({ relativePath: source, reference: href, reason: 'missing' });
+        }
+      }
+    }
+  }
+  const items = [];
+  for (const [r, relations] of related) {
+    if (!identities.has(r)) continue;
+    const raw = bodies.get(r.id).markdown;
+    const parts = sectionsOf(r);
+    const reason = parts.reason || parts.summaryReason;
+    items.push({ ...identities.get(r), relativePath: r.relativePath, relations: [...relations],
+      ...(!parts.reason && { title: r.title, status: r.status }), digest: raw.startsWith('\uFEFF') ? digest(raw.slice(1)) : r.contentHash,
+      ...(reason ? { reason, readView: parts.reason ? 'full' : 'working' } : { summary: parts.summary }) });
+  }
+  return contextReceipt({ items, cycle, errors, decisions }, maxChars);
+}
+
+function contextReceipt({ items, cycle, errors, decisions }, maxChars) {
+  // 先保留关系和定位信息，再按剩余预算放入整段摘要。false 比 true 多占一个字符。
+  const data = { items: [], cycle, scanComplete: !errors.length, errors: [], decisions: [], truncated: false };
+  const response = receipt('saved', '仅列直接关系及已有记录。截断时增大预算或用 issue_list 和 issue_get_many 补读。', data);
+  let remaining = maxChars - JSON.stringify(response).length;
+  const pending = [];
+  for (const [name, rows] of Object.entries({ items, errors, decisions })) {
+    for (const row of rows) {
+      const { summary, ...entry } = row;
+      if (summary) entry.readView = 'summary';
+      const size = JSON.stringify(entry).length + (data[name].length ? 1 : 0);
+      if (size > remaining) {
+        data.truncated = true;
+        continue;
+      }
+      remaining -= size;
+      data[name].push(entry);
+      if (summary) pending.push({ entry, summary });
+    }
+  }
+  for (const { entry, summary } of pending) {
+    const extra = JSON.stringify({ summary }).length - JSON.stringify({ readView: 'summary' }).length;
+    if (extra > remaining) {
+      data.truncated = true;
+      continue;
+    }
+    remaining -= extra;
+    delete entry.readView;
+    entry.summary = summary;
   }
   return response;
 }
@@ -905,24 +1122,18 @@ async function listIssues(root, args) {
   const errors = [...result.errors];
   const totals = { spec: 0, map: 0, ticket: 0, total: 0 };
   for (const record of records) {
-    const { id, featureName, kind, relativePath, title, status, ticketNumber, duplicateTicketNumber } = record;
+    const { id, kind, relativePath, title, status } = record;
     const raw = bodies.get(id)?.markdown;
     if (raw === undefined) continue; // 读取失败已由 scanWorkspace 逐项记录。
-    const number = Number(ticketNumber);
+    let identity;
     try {
-      featureValue(featureName);
-      if (kind === 'ticket') {
-        if (duplicateTicketNumber) throw new Error('票号重复，无法唯一读取。');
-        if (!Number.isSafeInteger(number) || number < 1 || String(number).padStart(2, '0') !== ticketNumber) {
-          throw new Error('文件名缺少可直接读取的规范票号。');
-        }
-      }
+      identity = scanIdentity(record);
     } catch (error) {
       errors.push({ relativePath, reason: errorMessage(error) });
       continue;
     }
     items.push({
-      feature: featureName, kind, ...(kind === 'ticket' ? { number } : {}), relativePath, title, status,
+      ...identity, relativePath, title, status,
       ticketType: record.ticketType ?? null, assignee: record.assignee, blockedBy: record.blockedBy,
       blocked: record.blocked, recognition: record.recognition,
       digest: raw.startsWith('\uFEFF') ? digest(raw.slice(1)) : record.contentHash,
@@ -944,7 +1155,7 @@ async function listIssues(root, args) {
 }
 
 function checkedPatch(args) {
-  assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'requestId', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'edits', 'bodyDigest', 'comment']);
+  assertKeys(args, ['feature', 'kind', 'number', 'expectedDigest', 'requestId', 'type', 'title', 'status', 'assignee', 'labels', 'blockedBy', 'body', 'edits', 'bodyDigest', 'comment', 'humanNotes']);
   if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !args.requestId.trim())) throw new Error('requestId 必须是非空文本。');
   const feature = featureValue(args.feature);
   const kind = kindValue(args.kind);
@@ -952,6 +1163,7 @@ function checkedPatch(args) {
   if (!changedFields.length) throw new Error('patch 至少需要一个可写字段。');
   if (kind === 'ticket' && (!Number.isSafeInteger(args.number) || args.number < 1)) throw new Error('修改票据时必须提供正整数 number。');
   if (args.expectedDigest !== undefined && typeof args.expectedDigest !== 'string') throw new Error('expectedDigest 必须是文本。');
+  if (Object.hasOwn(args, 'humanNotes') && typeof args.humanNotes !== 'string') throw new Error('humanNotes 必须是完整附录文本或空字符串。');
   if (Object.hasOwn(args, 'body') && typeof args.body !== 'string') throw new Error('body 必须是文本。');
   if (Object.hasOwn(args, 'edits') && Object.hasOwn(args, 'body')) throw new Error('edits 与整段 body 替换互斥。');
   if (Object.hasOwn(args, 'edits') && (!Array.isArray(args.edits) || !args.edits.length)) throw new Error('edits 必须是非空数组。');
@@ -969,7 +1181,7 @@ async function patchIssue(root, args, now = () => new Date()) {
   const checked = checkedPatch(args);
   if (checked.status === 'rejected') return checked;
   const { feature, kind, changedFields } = checked;
-  if ((Object.hasOwn(args, 'body') || Object.hasOwn(args, 'edits')) && args.bodyDigest !== args.expectedDigest) {
+  if ((Object.hasOwn(args, 'body') || Object.hasOwn(args, 'edits') || Object.hasOwn(args, 'humanNotes')) && args.bodyDigest !== args.expectedDigest) {
     return receipt('rejected', '替换正文必须提供与 expectedDigest 完全相同的 bodyDigest。', { expectedDigest: args.expectedDigest ?? null, bodyDigest: args.bodyDigest ?? null });
   }
   const { featureDirectory, issuesDirectory } = featurePaths(root, feature);
@@ -993,7 +1205,11 @@ async function patchIssue(root, args, now = () => new Date()) {
     if (!args.expectedDigest || args.expectedDigest !== actualDigest) {
       return receipt('rejected', '文件指纹缺失或已变化，未写入任何内容。', { relativePath, expectedDigest: args.expectedDigest ?? null, actualDigest, digestAfter: actualDigest });
     }
-    const parsed = await parseRecord(root, { feature, kind, relativePath, markdown: before.text, number, entries });
+    // 指纹与原子替换校验始终覆盖全文，字段定位和正文修改只在正式区进行。
+    const sections = recordSections(before.text);
+    if (sections.reason) return receipt('rejected', '记录边界异常，请核对全文后修复。', { reason: sections.reason });
+    const working = sections.working;
+    const parsed = await parseRecord(root, { feature, kind, relativePath, markdown: working, number, entries });
     if (parsed.recognition === '格式冲突') return receipt('rejected', '文件存在格式冲突，未执行写入。', { findings: parsed.findings });
     if (Object.hasOwn(args, 'status') && kind === 'ticket' && parsed.typeIssue) {
       return receipt('rejected', '票据 Type 无法确定，不能安全写入 Status。', { typeIssue: parsed.typeIssue, findings: parsed.findings });
@@ -1009,7 +1225,12 @@ async function patchIssue(root, args, now = () => new Date()) {
     if (Object.hasOwn(args, 'assignee')) expected.assignee = checkedFieldString(args.assignee, 'assignee');
     if (Object.hasOwn(args, 'labels')) expected.labels = checkedLabels(args.labels);
     if (Object.hasOwn(args, 'blockedBy')) expected.blockedBy = checkedBlockedBy(args.blockedBy, kind, effectiveType);
-    if (Object.hasOwn(args, 'body')) expected.body = args.body;
+    if (Object.hasOwn(args, 'body')) {
+      // 旧客户端可能回传完整 body。只接受原样带回的附录，仍从磁盘拼回原始字节。
+      const body = recordSections(args.body);
+      if (body.human && body.human !== sections.human) return receipt('rejected', '请通过 humanNotes 显式维护附录。', { reason: 'protected_human' });
+      expected.body = body.working;
+    }
     if (Object.hasOwn(args, 'edits')) expected.edits = args.edits;
     if (Object.hasOwn(args, 'comment')) expected.comment = safeComment(args.comment);
     const explicitLabels = Object.hasOwn(expected, 'labels');
@@ -1025,7 +1246,7 @@ async function patchIssue(root, args, now = () => new Date()) {
       ? labelChangeSummary(parsed.labels, expected.labels)
       : null;
 
-    let lines = before.text.split(/(?<=\n)/);
+    let lines = working.split(/(?<=\n)/);
     let fieldLocations = patchFieldLocations(lines);
     for (const field of ['title', 'status', 'assignee', 'labels', 'blockedBy']) {
       if (!Object.hasOwn(expected, field)) continue;
@@ -1061,7 +1282,7 @@ async function patchIssue(root, args, now = () => new Date()) {
       }
     }
     if (insertionRows.length) {
-      insertVisibleFields(lines, headerText, insertionRows, before.eol, before.text.endsWith('\n'));
+      insertVisibleFields(lines, headerText, insertionRows, before.eol, working.endsWith('\n'));
       fieldLocations = patchFieldLocations(lines);
     }
     if (Object.hasOwn(expected, 'blockedBy')) {
@@ -1095,7 +1316,7 @@ async function patchIssue(root, args, now = () => new Date()) {
     }
     if (Object.hasOwn(expected, 'blockedBy')) {
       const value = expected.blockedBy.length ? normalizeBlocked(expected.blockedBy).join(', ') : '—';
-      if (fieldLocations.blockedBy.visible) replaceBlockedField(updatedLines, expected.blockedBy, before.eol, before.text.endsWith('\n'));
+      if (fieldLocations.blockedBy.visible) replaceBlockedField(updatedLines, expected.blockedBy, before.eol, working.endsWith('\n'));
       if (fieldLocations.blockedBy.metadata) replaceMetadataField(updatedLines, 'DSH-BLOCKED-BY', value);
     }
     let updated = updatedLines.join('');
@@ -1133,13 +1354,22 @@ async function patchIssue(root, args, now = () => new Date()) {
         result = result.slice(0, start) + edit.newText.replace(/\r\n|\r|\n/g, before.eol) + result.slice(end);
       }
       expectedBody = result;
-      if (bodyText !== splitHeaderAndBody(before.text).bodyText) return receipt('rejected', '编辑前正文解析不稳定，未写入。', { field: 'edits', reason: 'body_parse_changed' });
+      if (bodyText !== splitHeaderAndBody(working).bodyText) return receipt('rejected', '编辑前正文解析不稳定，未写入。', { field: 'edits', reason: 'body_parse_changed' });
       updated = `${headerText}${result}`;
     }
     if (Object.hasOwn(expected, 'body')) {
       const { headerText } = splitHeaderAndBody(updated);
       expectedBody = normalizedNewlines(expected.body, before.eol);
-      const candidate = `${headerText}` + normalizedNewlines(expected.body, before.eol);
+      if (sections.comments) {
+        const replacement = recordSections(expectedBody);
+        if (sections.comments !== 1 || replacement.comments !== 1 ||
+            replacement.commentText !== normalizedNewlines(sections.commentText, before.eol)) {
+          return receipt('rejected', '替换正文须原样保留唯一的 Comments 区，追加评论请使用 comment。', { field: 'body', reason: 'protected_comments' });
+        }
+        // 接受传输时的换行转换，写回时保留原评论中的混合换行。
+        expectedBody = expectedBody.slice(0, -replacement.commentText.length) + sections.commentText;
+      }
+      const candidate = headerText + expectedBody;
       if (splitHeaderAndBody(candidate).bodyText !== expectedBody) {
         return receipt('rejected', '正文开头会被识别为文件头字段，无法按原样替换。', { field: 'body' });
       }
@@ -1169,7 +1399,7 @@ async function patchIssue(root, args, now = () => new Date()) {
       if (field === 'blockedBy') return normalizeBlocked(expected.blockedBy).join('|') === normalizeBlocked(parsed.blockedBy).join('|');
       return false;
     });
-    const editsOnlyNoop = Object.hasOwn(expected, 'edits') && editedBody === splitHeaderAndBody(before.text).bodyText && fieldsUnchanged;
+    const editsOnlyNoop = Object.hasOwn(expected, 'edits') && editedBody === splitHeaderAndBody(working).bodyText && fieldsUnchanged;
     const noContentChange = editsOnlyNoop && !Object.hasOwn(expected, 'comment');
     if (noContentChange) return receipt('saved', '请求无需写入。', {
       requestId: args.requestId ?? null, feature, kind, ...(kind === 'ticket' ? { number: Number(number) } : {}), relativePath,
@@ -1187,6 +1417,15 @@ async function patchIssue(root, args, now = () => new Date()) {
       updatedLines = updated.split(/(?<=\n)/);
       replaceHeaderField(updatedLines, UPDATED_FIELD_PATTERN, stamp, before.eol);
       updated = updatedLines.join('');
+    }
+    const human = args.humanNotes ?? sections.human;
+    if (human) updated = ensureBlankSeparator(updated, before.eol) + human;
+    const candidateSections = recordSections(updated);
+    if (candidateSections.reason || candidateSections.human !== human) {
+      return receipt('rejected', '附录必须完整，普通修改不得改变附录或破坏记录边界。', { reason: candidateSections.reason || 'protected_human' });
+    }
+    if (commentInfo && candidateSections.comments !== 1) {
+      return receipt('rejected', '追加后无法唯一定位 Comments，请核对原文。', { reason: 'ambiguous_comments' });
     }
     const newBuffer = writeDocument({ text: updated, bom: before.bom });
     try {
@@ -1396,7 +1635,7 @@ async function preflightPatches(root, items, results) {
       safeComment(item.comment);
       assertKeys(item.comment, ['author', 'text']);
     }
-    if (('body' in item || 'edits' in item || 'bodyDigest' in item) && typeof item.bodyDigest !== 'string') throw new Error('bodyDigest 必须为文本。');
+    if (('body' in item || 'edits' in item || 'humanNotes' in item || 'bodyDigest' in item) && typeof item.bodyDigest !== 'string') throw new Error('bodyDigest 必须为文本。');
     let relativePath;
     if (kind === 'ticket') {
       const number = String(item.number).padStart(2, '0');
@@ -1463,9 +1702,21 @@ const schemas = {
     properties: {
       root: { type: 'string', description: '工作区根的本地绝对路径；省略时使用 MCP server 进程的当前目录。' },
       feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] }, number: { type: 'integer', minimum: 1 },
+      view: VIEW_SCHEMA,
+      cursor: { type: 'string', description: '指定 view 时续读相同视图。' },
+      maxChars: { type: 'integer', minimum: MIN_BATCH_CHARS, maximum: MAX_BATCH_CHARS, description: '指定 view 时 JSON 回执字符预算，默认 64000。' },
       includeBody: { type: 'boolean', default: true, description: 'false 时保留一份 markdown，但省略重复拆分的 body 字段。' },
     },
     required: ['feature', 'kind'],
+  },
+  context: {
+    type: 'object', additionalProperties: false, required: ['root', 'feature', 'kind'],
+    properties: {
+      root: { type: 'string', description: '用户确认的本地绝对工作区根路径。' },
+      feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] },
+      number: { type: 'integer', minimum: 1, description: '仅票据必填。' },
+      maxChars: { type: 'integer', minimum: MIN_BATCH_CHARS, maximum: MAX_BATCH_CHARS, description: 'JSON 回执字符预算，默认 64000。' },
+    },
   },
   getMany: {
     type: 'object', additionalProperties: false, required: ['items'],
@@ -1477,7 +1728,7 @@ const schemas = {
           type: 'object', additionalProperties: false, required: ['feature', 'kind'],
           properties: {
             feature: { type: 'string' }, kind: { type: 'string', enum: ['spec', 'map', 'ticket'] },
-            number: { type: 'integer', minimum: 1 }, cursor: { type: 'string', description: '同一事项上一段的 nextCursor。' },
+            number: { type: 'integer', minimum: 1 }, view: VIEW_SCHEMA, cursor: { type: 'string', description: '同一事项上一段的 nextCursor。' },
           },
         },
       },
@@ -1504,7 +1755,9 @@ const schemas = {
       title: { type: 'string' }, status: { type: 'string' }, assignee: { type: 'string' },
       labels: { type: 'array', items: { type: 'string' } },
       blockedBy: BLOCKED_BY_SCHEMA,
-      body: { type: 'string' }, bodyDigest: { type: 'string' },
+      body: { type: 'string', description: '替换正式区正文，须原样带回已有 Comments 区，追加用 comment。保留末尾附录。' },
+      humanNotes: { type: 'string', description: '仅经明确授权传入含分隔线和标记的完整附录，空字符串删除。' },
+      bodyDigest: { type: 'string', description: 'body、edits 或 humanNotes 必须与 expectedDigest 同传相同整票指纹。' },
       edits: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false, required: ['oldText', 'newText'], properties: { oldText: { type: 'string', minLength: 1 }, newText: { type: 'string' } } } },
       comment: { type: 'object', additionalProperties: false, properties: { author: { type: 'string', minLength: 1 }, text: { type: 'string', minLength: 1 } }, required: ['author', 'text'] },
     }, required: ['feature', 'kind', 'expectedDigest'],
@@ -1532,7 +1785,7 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false, 
       ...(rest.kind === 'ticket' && Number.isSafeInteger(rest.number) ? { number: rest.number } : {}),
       operation: writeKind, relativePath: null, digestBefore: rest.expectedDigest ?? null, digestAfter: null,
     } : {};
-    if (requireRoot && !isAbsoluteWorkspaceRoot(requestedRoot)) {
+    if ((requireRoot || operation === issueContext) && !isAbsoluteWorkspaceRoot(requestedRoot)) {
       return receipt('rejected', '每次调用都必须提供用户确认的本地绝对工作区路径 root。', writeKind ? { ...writeIdentity, execution: 'not_executed', verification: 'not_required', reason: 'root_required', blockedBy: 'root' } : { reason: 'root_required' });
     }
     let root;
@@ -1556,6 +1809,9 @@ export function createIssueTools({ now = () => new Date(), requireRoot = false, 
   const create = wrap(createIssue, 'create');
   const patch = wrap(patchIssue, 'patch');
   return [
+    { name: 'issue_context', annotations: { readOnlyHint: true }, title: '查询事项项目上下文',
+      description: '只读，返回父级、前置、直接接入方、决策引用和已有摘要。核对 scanComplete、errors、truncated，按 readView 补读。',
+      parameters: schemas.context, handler: wrap(issueContext) },
     { name: 'issue_create', title: '创建本地 Markdown 事项', description: '在指定工作区根的 .scratch 中创建 spec、map 或票据；时间字段 Updated 由工具时钟自动写入。', parameters: schema(schemas.create), handler: create },
     { name: 'issue_create_many', title: '按依赖顺序批量创建事项', description: '每项 requestId 唯一，blockedBy 可用 {requestId} 引用本批前序同目录票据。逐项核实真实票号。',
       parameters: batchSchema(schemas.create, { blockedBy: { type: 'array', items: { anyOf: [

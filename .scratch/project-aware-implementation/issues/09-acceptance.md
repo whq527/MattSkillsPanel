@@ -1,10 +1,11 @@
 # 09: 核对多宿主兼容性、历史票据与完整实施流程
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: done
+Label: enhancement
 Blocked by: 08
-Updated: 2026-12-30 10:25:56
+Assignees: Codex
+Updated: 2026-12-30 16:17:05
 
 ## 目标
 
@@ -19,3 +20,40 @@ Updated: 2026-12-30 10:25:56
 逐项记录宿主、版本、样例、预期、实际证据与缺口。核实旧票无强制改写、摘要完整、附录保护、依赖可查、成本可比较。提供用户验证步骤，不默认代跑编译测试。仅凭静态检查不能宣称实机通过，缺项保留待办。
 
 关联 [主规格](../spec.md)。实施前按项目规则确认方案。
+
+## 实施期间需求变更
+
+2026-12-30 原要求「按当前支持矩阵覆盖 Codex、VS Code/Copilot、Antigravity 的模板投递、工具发现和兼容回退」。用户在本次 #09 会话明确「agent只只需要codex通过即可」。Agent 实机验收只要求 Codex。VS Code/Copilot、Antigravity 不再要求实机通过，不计作已通过。历史兼容、完整流程和双仓核对保留。
+
+## 验收记录
+
+2026-12-30，Windows Codex 包 26.1218.14179.0，Matt 版本取 issue_list 的 pluginVersion。下列实机证据来自本会话，不包含自动编译、运行测试或部署。
+
+|样例|预期|实际证据与缺口|
+|---|---|---|
+|Codex 0.7.8 → 0.7.9|旧版能读全，新版能发现分层能力|升级前 7 项 issue 工具，无 context、view、humanNotes，列表及批读已取回主规格与前置票。用户更新重启后可见 8 项，单读、批读有 view，单改暴露 humanNotes。两版 #09 认领前指纹相同。|
+|默认实施模板|复制时带当前票路径、项目上下文、确认与记录要求|client.js 的 copyObjectAction 刷新配置，经 buildActionPrompt、buildForClipboard 生成并复制。0.7.9 缓存默认 JSON、prompts、prompt-templates、tools、markdown、document、mcp-server 与工作区按 LF 一致。用户重启后贴回 #09「实施」按钮复制的原文，技能链接和票路径正确，含「项目上下文与确认」、issue_context、兼容回退、分阶段记录及附录保护，投递通过。|
+|历史票 antigravity-mcp-app-plugin #01（2026-12-02）|无摘要和附录仍能接手，不迁移原文|summary / human 分别提示 missing_summary / missing_human，working、full 各 1839 码元，四视图同指纹。跨目录精简清单 258 项，scanComplete=true、errors=[]、nextCursor=null，复列一致。|
+|依赖及中断续接|找回当前、父级、前置和直接接入方|issue_context(#09) 返回自身、规格、已完成 #08。#05 返回前置 #04、接入 #06/#07 及父级。两次均扫描完整、无错误、无环、未截断。重启后重读 #09 再认领并读回，未重复写入。未模拟回执丢失。|
+|摘要及追溯|快速取得有效决定，必要时能回查原文|#01–08 的 summary 均非空、无续页，与 working 同指纹且原文包含摘要。#02 原摘要仅 287 码元，停在早期方案，遗漏后续取消两处 /tdd 和最终 45/45。working 的「实施期间需求变更」可找回决定。按契约遇下一标题停止，未发现解析截断。#01 的 Todo 复核须结合 #08，不能沿用初版总数。用户在本会话将是否补正交由代理决定。已仅补充 #02 摘要，独立读回 full 和 summary 确认最终决定与 45/45 可见，原文、依赖和 done 状态保留。|
+|附录与评论|普通写入保留附录，异常边界拒写，长文不进上下文|全仓 258 项 human 批读均为 missing_human，主规格同名人读章节未加标记，仍属正式区。无现成正样本。markdown-tools.test.mjs 第 2268–2462 行附近覆盖分层、批写、评论、边界、整票指纹和上下文隔离。#05 三文件 170 通过、1 跳过，#06 五文件 155/155，均为前次汇总。未在真实票上制造异常或改附录。|
+
+### 四个流程的判断依据
+
+- 普通修复沿用 #02 空标题样例。只改列表回退，保留已有标题和存储方式。首张架构票按三域规划留公共入口，只接 PCB，先说明双入口代价并确认。方向缺失先追问。两例为规则推演，#08 模板及动作测试 117/117 为既有证据，未实测模型完成两项开发。
+- 迁移中断后先读当前正式区及评论，再查前置与接入方。按 #07 示例，原理图和系统未迁完时保留旧入口，PCB 不重复注册。结果不明先对照写前记录，仅补已证实遗漏的授权项。旧决策按 #02 实际回查，移除提示词内 /tdd 不取消非平凡逻辑的测试要求。
+
+### 基线与成本
+
+沿用主规格双仓基线。MattSkillsPanel 从 1bea5fcc79bb74d8317ccdc3e7d29c7fc4525282 到 52ab614f23bf422a9e71871effe9b26871bb9b86，期间另有 Todo 提交。认领前未暂存 21 项、未跟踪 docs/agents/issue-record-contract.md、无暂存，含 #04–08、分层工具、模板、文档及用例。本轮只改 #09 和 #02 的验收记录与摘要。workflow-agents 仍为 d8152b631ffa2b598e7010e5514dee6919a36b55，仅 guidance.md 与 source/rules/AGENTS.md 未暂存，保留确认豁免和独立授权。未核实全局规则已同步。
+
+缓存默认 JSON 的 LF SHA-256 为 f0197fb2d1c04b72623d1f29085d91d4965b5575754a1c54b58a20c0d3e5df06，与 [#08](08-cost.md) C 一致。沿用该票同输入 UTF-16 计量，31 项预览 A/B/C 共 82221/88224/78574。普通修复累计 15404、架构实施 15563，较 B 少 492/501，较 A 多 1757/1464。未重新计量，未含真实工具往返、覆盖与模型账单。
+
+### 用户验证步骤
+
+1. 本次用户已完成。复核时可在重启后的 Codex 面板复制未关闭实施票的「实施」提示词，粘贴到草稿即可，无需发送执行。核对票路径、项目上下文与确认、issue_context、分阶段执行摘要及附录保护。若匹配旧版，先核对个人模板覆盖，保留原配置。
+2. 如需独立复核，在项目根运行 `node --test .github/extensions/matt-local-panel/tests/markdown-tools.test.mjs .github/extensions/matt-local-panel/tests/prompt-templates.test.mjs .github/extensions/matt-local-panel/tests/actions.test.mjs`，关注附录保留、异常拒写、上下文与按钮展开。仅用隔离样例，不改历史票。
+
+## 执行摘要
+
+2026-12-30 按用户确认的 Codex 单端范围完成验收。用户回传的 #09 按钮文本符合新版要求，Matt 0.7.9 工具发现、分层读取、旧票回退、依赖和决策追溯已核实。#02 摘要已补正并读回。双仓基线和成本见上文。附录保护依据 #05/#06 既有测试，无存量标记样本。普通修复与架构场景为规则推演，未模拟丢失回执，未实测其他宿主。本轮未改产品或代跑编译测试。全部子票完成，主规格待收口。

@@ -1,10 +1,11 @@
 # 05: 实现 MCP 分层读取并保护人读记录
 
 Type: task
-Status: ready-for-agent
-Label: enhancement, ready-for-agent
+Status: done
+Label: enhancement
 Blocked by: 04
-Updated: 2026-12-30 10:25:54
+Assignees: Codex
+Updated: 2026-12-30 15:45:53
 
 ## 目标
 
@@ -19,3 +20,11 @@ Updated: 2026-12-30 10:25:54
 覆盖单改、批改、正文替换、局部 edits、追加评论、状态变更及独立读回。评论位于附录前。仅附录变化也拒绝旧指纹。重复或残缺边界不能静默覆盖。核对旧票、长文分页、围栏、换行及摘要缺失。
 
 关联 [主规格](../spec.md)。实施前按项目规则确认方案。
+
+## 执行摘要
+
+2026-12-30 用户确认方案后已完成代码及测试用例，沿用主规格 #01 基线。单读及批读每项可选 working、summary、human、full，旧调用保留全文。列表保持精简，分层读取按 JSON 字符预算续读，游标绑定事项、版本和视图。缺失或歧义摘要按 readView 补读，附录边界异常返回全文并拒绝写入。#06 可复用 markdown.mjs 的 recordSections，不需要扫描附录生成摘要。
+
+普通正文替换、edits、状态及评论操作使用正式区，拼回附录原文。评论在附录之前，重复评论标题不猜位置。维护附录须明确授权并传 humanNotes（完整标记块含分隔线，空字符串删除）及与 expectedDigest 相同的 bodyDigest。整票指纹、替换前核对及写后读回保留。已同步工具参数、记录契约和两端调用说明。未改场景模板、未迁移旧票、未部署。
+
+规范和规格两项独立静态审查均未发现问题。用户回传 markdown-tools、markdown-server、write-sessions 三个测试文件的运行汇总，共 171 项，通过 170 项，跳过 1 项，失败、取消、待办均为 0，耗时 8260.2211 ms。汇总未列跳过项名称，按源码核对，三份文件中仅 markdown-server.test.mjs 的 .scratch 目录不可读测试设有跳过分支，Windows 下因 POSIX 权限位无法模拟 ACL 而跳过，不影响本票验收。代理未代跑。#05 验收完成，跨宿主实测留 #09。

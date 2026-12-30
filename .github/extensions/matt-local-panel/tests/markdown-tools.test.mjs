@@ -321,12 +321,12 @@ test('create rejects an authorized reuse when explicit creation constraints diff
 
 test('schemas expose non-destructive tools and require root for batches', () => {
   const tools = makeTools();
-  assert.deepEqual(tools.map((tool) => tool.name), ['issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many']);
+  assert.deepEqual(tools.map((tool) => tool.name), ['issue_context', 'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many']);
   for (const tool of tools) {
     assert.equal(tool.parameters.type, 'object');
     assert.equal(Object.hasOwn(tool.parameters.properties, 'root'), true);
     assert.equal(tool.parameters.properties.root.type, 'string');
-    assert.equal(tool.parameters.required?.includes('root') ?? false, ['issue_create_many', 'issue_patch_many'].includes(tool.name));
+    assert.equal(tool.parameters.required?.includes('root') ?? false, ['issue_context', 'issue_create_many', 'issue_patch_many'].includes(tool.name));
     for (const forbidden of ['parent', 'progress']) assert.equal(Object.hasOwn(tool.parameters.properties, forbidden), false);
   }
   for (const name of ['issue_create', 'issue_patch']) {
@@ -1743,9 +1743,17 @@ test('MCP tools/list exposes exactly the Markdown tools and their schemas', asyn
   const tools = makeTools();
   const response = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, tools);
   assert.deepEqual(response.result.tools.map((tool) => tool.name), [
-    'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many',
+    'issue_context', 'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many',
   ]);
   assert.ok(response.result.tools.every((tool) => tool.inputSchema?.type === 'object'));
+  const schema = Object.fromEntries(response.result.tools.map(tool => [tool.name, tool.inputSchema.properties]));
+  for (const fields of [schema.issue_get, schema.issue_get_many.items.items.properties]) {
+    assert.deepEqual(fields.view.enum, ['working', 'human', 'full', 'summary']);
+    assert.equal(fields.cursor.type, 'string');
+  }
+  for (const fields of [schema.issue_patch, schema.issue_patch_many.items.items.properties]) {
+    assert.equal(fields.humanNotes.type, 'string');
+  }
 });
 
 test('MCP tools/call converts null, string, and array arguments to empty objects', async () => {
@@ -2251,4 +2259,263 @@ test('source sync interruption preserves verified source and resumes only missin
     assert.equal(await readFile(file, 'utf8'), final.data.items[i].markdown);
     if (i < 2) assert.equal(final.data.items[i].digest, reads.data.items[i].digest);
   }
+});
+
+const viewTarget = { feature: 'views', kind: 'spec' };
+const notes = '---\n<!-- matt:human-notes:start -->\nStatus: closed\nWhy.\n<!-- matt:human-notes:end -->';
+const formal = '# Views\n\nStatus: open\n\n~~~~markdown\n~~~\n## 执行摘要\n## Comments\n~~~~\n\n## 执行摘要\n\nKeep.\n- Limit.\n\n### Details\nMore.\n\n## Comments\n\n## 执行摘要\nIgnored.\n\n';
+
+test('views isolate summary, discussion and human notes without duplicating markdown', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'views', 'spec.md', formal + notes);
+  for (const [view, expected] of Object.entries({ full: formal + notes, working: formal, human: notes, summary: 'Keep.\n- Limit.' })) {
+    const { data } = await call(tools, 'get', { ...viewTarget, view }, root);
+    assert.equal(data.markdown, expected);
+    assert.equal(data.status, 'open');
+    assert.equal(data.digest, hash(formal + notes));
+    assert.equal('body' in data, false);
+  }
+  const legacy = await call(tools, 'get', viewTarget, root);
+  assert.equal(legacy.data.markdown, formal + notes);
+  assert.ok(legacy.data.body.endsWith(notes));
+  const list = await call(tools, 'list', { compact: true }, root);
+  assert.equal(list.data.items[0].digest, legacy.data.digest);
+  assert.equal(list.data.items[0].status, 'open');
+  assert.ok(!JSON.stringify(list).includes('Why.'));
+});
+
+test('single and batch pages share a view-bound cursor and whole-record version', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const long = '😃"\\'.repeat(1000);
+  const raw = formal.replace('Keep.', long) + notes;
+  await put(root, 'views', 'spec.md', raw);
+  const target = { ...viewTarget, view: 'summary' };
+  const first = await call(tools, 'get', { ...target, maxChars: 1200 }, root);
+  assert.ok(JSON.stringify(first).length <= 1200);
+  assert.ok(first.data.nextCursor);
+  const cursor = first.data.nextCursor;
+  assert.equal((await call(tools, 'get', { ...target, cursor, view: 'full' }, root)).status, 'rejected');
+  let part = first.data, result = part.markdown;
+  while (part.nextCursor) {
+    const page = await call(tools, 'get_many', { items: [{ ...target, cursor: part.nextCursor }], maxChars: 1200 }, root);
+    assert.ok(JSON.stringify(page).length <= 1200);
+    part = page.data.items[0];
+    assert.equal(part.view, 'summary');
+    result += part.markdown;
+  }
+  assert.equal(result, long + '\n- Limit.');
+  await put(root, 'views', 'spec.md', raw.replace('Why.', 'Changed.'));
+  assert.equal((await call(tools, 'get', { ...target, cursor }, root)).status, 'rejected');
+});
+
+test('old tickets and ambiguous summaries give actionable hints in both read paths', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  for (const [body, reason] of [['---\n## 方案与决策说明', 'missing_summary'], ['## 执行摘要\n\n### Detail', 'empty_summary'], ['## 执行摘要\nA\n## 执行摘要\nB', 'duplicate_summary']]) {
+    const raw = '# Old\n\nStatus: open\n\n' + body;
+    await put(root, 'views', 'spec.md', raw);
+    const { data } = await call(tools, 'get_many', { items: ['summary', 'working', 'human'].map(view => ({ ...viewTarget, view })) }, root);
+    assert.equal(data.items[0].reason, reason);
+    assert.equal(data.items[0].readView, 'working');
+    assert.equal(data.items[1].markdown, raw);
+    assert.equal(data.items[2].reason, 'missing_human');
+    assert.equal((await call(tools, 'get', { ...viewTarget, view: 'summary' }, root)).data.reason, reason);
+  }
+});
+
+test('body replacement protects existing discussion before appending a new comment', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const discussion = '## Comments\r\n\n### Lee — 2026-01-01T00:00:00.000Z\n\nKeep this.  \r\n\n';
+  const raw = '# Views\n\nStatus: open\n\nOld.\n\n' + discussion + notes;
+  const file = await put(root, 'views', 'spec.md', raw);
+  const request = { ...viewTarget, expectedDigest: hash(raw), bodyDigest: hash(raw), comment: { author: 'Ada', text: 'Reply.' } };
+  for (const suffix of ['', discussion.replace('Keep this.', 'Changed.'), discussion + discussion,
+    '~~~\n' + discussion + '~~~\n', discussion.replace('  \r\n', '\r\n')]) {
+    const result = await call(tools, 'patch', { ...request, body: 'New.\n\n' + suffix }, root);
+    assert.equal(result.status, 'rejected');
+    assert.equal(result.data.reason, 'protected_comments');
+    assert.equal(await readFile(file, 'utf8'), raw);
+  }
+  const body = 'New.\n\n' + discussion.replaceAll('\r\n', '\n');
+  const saved = await call(tools, 'patch', { ...request, body }, root);
+  assert.equal(saved.status, 'saved', JSON.stringify(saved));
+  const { data } = await call(tools, 'get', { ...viewTarget, view: 'full' }, root);
+  assert.ok(data.markdown.endsWith('New.\n\n' + discussion + '### Ada — 2026-11-22T04:00:00.000Z\n\nReply.\n\n' + notes));
+});
+
+test('batch body replacement rejects lost discussion without blocking independent writes', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const file = await put(root, 'views', 'spec.md', formal);
+  const other = await put(root, 'other', 'spec.md', '# Other\n\nStatus: open\n\nOld.');
+  const version = hash(await readFile(other, 'utf8'));
+  const result = await call(tools, 'patch_many', { items: [
+    { ...viewTarget, requestId: 'lost', expectedDigest: hash(formal), bodyDigest: hash(formal), body: 'New.' },
+    { feature: 'other', kind: 'spec', requestId: 'ok', expectedDigest: version, bodyDigest: version, body: 'New.' },
+  ] }, root);
+  assert.equal(result.status, 'partial', JSON.stringify(result));
+  assert.equal(result.data.items[0].reason, 'protected_comments');
+  assert.equal(result.data.items[1].execution, 'success');
+  assert.equal(await readFile(file, 'utf8'), formal);
+  assert.ok((await readFile(other, 'utf8')).endsWith('New.'));
+});
+
+test('ordinary batch writes keep original notes and place new discussion before them', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const raw = formal.replaceAll('\n', '\r\n') + notes;
+  const patches = [
+    { status: 'closed' },
+    { edits: [{ oldText: 'Keep.', newText: 'Revised.' }] },
+    { body: 'Replacement.\n\n## Comments\n\n## 执行摘要\nIgnored.\n\n' },
+    { comment: { author: 'Ada', text: 'Reply.' } },
+  ];
+  const items = [];
+  for (const [i, patch] of patches.entries()) {
+    const feature = 'view-' + i;
+    await put(root, feature, 'spec.md', '\uFEFF' + raw);
+    items.push({ feature, kind: 'spec', requestId: feature, expectedDigest: hash(raw), bodyDigest: hash(raw), ...patch });
+  }
+  const batch = await call(tools, 'patch_many', { items }, root);
+  assert.equal(batch.status, 'saved', JSON.stringify(batch));
+  for (const [i, { feature, kind }] of items.entries()) {
+    const { data } = await call(tools, 'get', { feature, kind, view: 'full' }, root);
+    assert.equal(data.digest, batch.data.items[i].digestAfter);
+    assert.equal(await readFile(path.join(root, data.relativePath), 'utf8'), '\uFEFF' + data.markdown);
+    assert.ok(data.markdown.endsWith('\r\n\r\n' + notes));
+    if (!i) assert.equal(data.status, 'closed');
+    if (i === 1) assert.ok(data.markdown.includes('Revised.'));
+    if (i === 2) assert.ok(data.markdown.endsWith('Replacement.\r\n\r\n## Comments\r\n\r\n## 执行摘要\r\nIgnored.\r\n\r\n' + notes));
+    if (i === 3) assert.ok(data.markdown.includes('Ignored.\r\n\r\n### Ada — 2026-11-22T04:00:00.000Z\r\n\r\nReply.\r\n\r\n---'));
+  }
+});
+
+test('broken boundaries preserve full source and stop unsafe writes', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  for (const suffix of [notes + '\n' + notes, notes.split('Why.')[0], notes.slice(4), notes + '\nTail', '~~~~\n' + notes]) {
+    const raw = formal + suffix;
+    const file = await put(root, 'views', 'spec.md', raw);
+    const { data } = await call(tools, 'get', { ...viewTarget, view: 'working' }, root);
+    assert.equal(data.view, 'full');
+    assert.ok(data.reason);
+    assert.equal(data.markdown, raw);
+    const write = await call(tools, 'patch', { ...viewTarget, expectedDigest: data.digest, bodyDigest: data.digest, body: 'Lost.' }, root);
+    assert.equal(write.status, 'rejected');
+    assert.equal(await readFile(file, 'utf8'), raw);
+  }
+});
+
+test('only explicit, versioned maintenance can replace or remove a complete appendix', async (t) => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const file = await put(root, 'views', 'spec.md', formal + notes);
+  const digest = hash(formal + notes);
+  const request = { ...viewTarget, expectedDigest: digest, bodyDigest: digest };
+  const replacement = notes.replace('Why.', 'Decision.');
+  for (const patch of [{ edits: [{ oldText: 'Why.', newText: 'X' }] }, { body: 'Bad\n\n' + replacement },
+    { humanNotes: replacement, bodyDigest: undefined }, { humanNotes: 'broken' }, { comment: { author: 'A', text: '## Comments' } }]) {
+    assert.equal((await call(tools, 'patch', { ...request, ...patch }, root)).status, 'rejected');
+    assert.equal(await readFile(file, 'utf8'), formal + notes);
+  }
+  const saved = await call(tools, 'patch', { ...request, humanNotes: replacement }, root);
+  assert.equal(saved.status, 'saved', JSON.stringify(saved));
+  const read = await call(tools, 'get', { ...viewTarget, view: 'full' }, root);
+  assert.equal(read.data.markdown.replace(/^Updated: .*\n/m, ''), formal + replacement);
+  const changed = read.data.markdown.replace('Decision.', 'External.');
+  await writeFile(file, changed);
+  assert.equal((await call(tools, 'patch', { ...viewTarget, expectedDigest: read.data.digest, status: 'closed' }, root)).status, 'rejected');
+  assert.equal(await readFile(file, 'utf8'), changed);
+  const remove = await call(tools, 'patch', { ...viewTarget, expectedDigest: hash(changed), bodyDigest: hash(changed), humanNotes: '' }, root);
+  assert.equal(remove.status, 'saved');
+  assert.equal((await call(tools, 'get', viewTarget, root)).data.markdown.replace(/^Updated: .*\n/m, ''), formal);
+});
+
+test('issue_context exposes direct consumers across features, parent and stored summaries only', async t => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const args = { feature: 'api', kind: 'ticket', number: 1 };
+  assert.equal((await call(tools, 'context', args)).data.reason, 'root_required');
+  await put(root, 'api', 'spec.md', '# API\n\nStatus: open\n');
+  await put(root, 'api', 'issues/01-base.md', validTask('01: Base') +
+    '\n## 执行摘要\nStable API\n\n---\n<!-- matt:human-notes:start -->\n' +
+    'private'.repeat(5000) + '\n<!-- matt:human-notes:end -->\n');
+  await put(root, 'api', 'issues/02-ui.md', validTask('02: UI', '01'));
+  await put(root, 'api', 'issues/03-more.md', validTask('03: More', '02'));
+  await put(root, 'client', 'spec.md', '# Client\n\nStatus: open\nBlocked by: .scratch/api/issues/01-base.md\n');
+  const result = await call(tools, 'context', args, root);
+  const { items, scanComplete, truncated } = result.data;
+  assert.equal(scanComplete, true);
+  assert.equal(truncated, false);
+  assert.equal(items.find(i => i.relations.includes('self')).summary, 'Stable API');
+  assert.equal(items.find(i => i.relations.includes('parent')).relativePath, '.scratch/api/spec.md');
+  assert.deepEqual(items.filter(i => i.relations.includes('dependent')).map(i => i.relativePath).sort(),
+    ['.scratch/api/issues/02-ui.md', '.scratch/client/spec.md']);
+  assert.doesNotMatch(JSON.stringify(result), /private|03-more|complete task description/);
+  const reverse = await call(tools, 'context', { feature: 'client', kind: 'spec' }, root);
+  assert.equal(reverse.data.items.find(i => i.relations.includes('prerequisite')).summary, 'Stable API');
+});
+
+test('issue_context distinguishes an independent ticket, incomplete coverage, ambiguous references and cycles', async t => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const query = number => call(tools, 'context', { feature: 'solo', kind: 'ticket', number }, root);
+  await put(root, 'solo', 'issues/01-one.md', validTask('01: One'));
+  const solo = (await query(1)).data;
+  assert.equal(solo.scanComplete, true);
+  assert.deepEqual(solo.items.map(i => i.relations), [['self']]);
+  assert.equal(solo.items[0].readView, 'working');
+  await put(root, 'solo', 'issues/01-one.md', validTask('01: One', '02, 03, 04'));
+  await put(root, 'solo', 'issues/02-two.md', validTask('02: Two', '05'));
+  await put(root, 'solo', 'issues/05-five.md', validTask('05: Five', '01'));
+  await put(root, 'solo', 'issues/03-a.md', validTask('03: A'));
+  await put(root, 'solo', 'issues/03-b.md', validTask('03: B'));
+  assert.equal((await query(3)).data.reason, 'ambiguous');
+  const data = (await query(1)).data;
+  assert.equal(data.scanComplete, false);
+  assert.equal(data.cycle, true);
+  assert.ok(data.errors.some(e => e.reference === '03' && e.reason === 'ambiguous'));
+  assert.ok(data.errors.some(e => e.reference === '04' && e.reason === 'missing'));
+  assert.deepEqual(data.items.map(i => i.number).sort(), [1, 2, 5]);
+});
+
+test('issue_context locates explicit decision links without following examples, notes or external paths', async t => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  await put(root, 'design', 'map.md', '# Design\n\nStatus: open\n');
+  await put(root, 'design', 'issues/01-choice.md', '# Choice\n\nType: grilling\nStatus: resolved\n');
+  await put(root, 'app', 'spec.md', '# App\n\nStatus: open\n\n[choice](../design/issues/01-choice.md)\n' +
+    '[ADR](../../docs/adr/0015-local-edit-fidelity.md#why)\n[external](https://example.org/docs/adr/other.md)\n' +
+    '~~~\n[example](../../docs/adr/example.md)\n~~~\n\n---\n<!-- matt:human-notes:start -->\n' +
+    '[hidden](../../docs/adr/hidden.md)\n<!-- matt:human-notes:end -->\n');
+  const { data } = await call(tools, 'context', { feature: 'app', kind: 'spec' }, root);
+  assert.deepEqual(data.decisions.map(d => d.relativePath).sort(), ['.scratch/design/issues/01-choice.md', 'docs/adr/0015-local-edit-fidelity.md']);
+  assert.equal(data.items.find(i => i.relations.includes('decision')).status, 'resolved');
+  assert.ok(data.decisions.every(d => d.source === '.scratch/app/spec.md'));
+});
+
+test('issue_context keeps the JSON budget and never falls back to full text on damaged notes', async t => {
+  const root = await createWorkspace(t);
+  const tools = makeTools();
+  const query = maxChars => call(tools, 'context', { feature: 'long', kind: 'spec', maxChars }, root);
+  await put(root, 'long', 'spec.md', '# Long\n\nStatus: open\n\n## 执行摘要\n' + '😀"'.repeat(2000));
+  assert.equal((await query(100)).status, 'rejected');
+  const small = await query(1024);
+  assert.ok(JSON.stringify(small).length <= 1024);
+  assert.equal(small.data.truncated, true);
+  assert.equal(small.data.scanComplete, true);
+  assert.equal(small.data.items[0].readView, 'summary');
+  await put(root, 'long', 'spec.md', '# Long\n\nStatus: open\n\n## 执行摘要\nUncertain\n\n---\n<!-- matt:human-notes:start -->\nSecret\nBlocked by: other/spec.md');
+  await put(root, 'other', 'spec.md', '# Other\n\nStatus: open\n');
+  const damaged = await query(1024);
+  assert.deepEqual(damaged.data.items.map(i => i.feature), ['long']);
+  const reverse = await call(tools, 'context', { feature: 'other', kind: 'spec' }, root);
+  assert.equal(reverse.data.scanComplete, false);
+  assert.deepEqual(reverse.data.items.map(i => i.feature), ['other']);
+  assert.equal(damaged.data.items[0].readView, 'full');
+  assert.equal(damaged.data.scanComplete, false);
+  assert.doesNotMatch(JSON.stringify(damaged), /Uncertain|Secret/);
 });

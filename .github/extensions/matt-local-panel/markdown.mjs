@@ -112,7 +112,7 @@ function hasLabelInMarkdown(markdown, targetLabel) {
 
 // 归属定不下来时的原因只取决于显式 Type 有没有解析出问题，这里一次给出，调用方不必再解析一遍。
 export function unownedReasonFor(raw) {
-  const markdown = typeof raw === 'string' ? raw : '';
+  const markdown = formalMarkdown(raw);
   const typeValues = visibleValues(withoutFencedCode(markdown), TYPE_FIELD_PATTERN);
   const dshKind = markerValues(markdown)[0] || '';
   // 与解析层同一顺序：冲突 → 缺失 → 无法识别（值不在固定组合里的就是「无法识别」）。
@@ -128,7 +128,7 @@ export function unownedReasonFor(raw) {
 // 缺显式 Type 或冲突时，单父目录回退到唯一父级，双父目录返回 `fallbackParentKind`。
 export function resolveTicketParentKind({ markdown, kind, availableParentKinds = [], fallbackParentKind = null }) {
   if (kind !== 'ticket') return null;
-  const raw = typeof markdown === 'string' ? markdown : '';
+  const raw = formalMarkdown(markdown);
   const typeValues = visibleValues(withoutFencedCode(raw), TYPE_FIELD_PATTERN);
   const fieldType = unique(typeValues.map(normalized)).length > 1 ? '' : normalized(typeValues[0] || '');
   const markedType = markerValues(raw)[0] || '';
@@ -163,15 +163,75 @@ export function unique(values) {
   return [...new Set(values.map((value) => String(value).trim()).filter(Boolean))];
 }
 
-export function withoutFencedCode(markdown) {
-  let inFence = false;
-  return String(markdown).split(/\r?\n/).map((line) => {
-    if (/^[ \t]*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      return '';
-    }
-    return inFence ? '' : line;
+function scanLines(markdown) {
+  let fence = '';
+  const visible = markdown.split(/\r?\n/).map((line) => {
+    const run = /^ {0,3}([\x60]{3,}|~{3,})/.exec(line);
+    if (!fence && !run) return line;
+    if (!fence) fence = run[1];
+    else if (run && run[1].startsWith(fence) && !line.slice(run[0].length).trim()) fence = '';
+    return '';
   });
+  return { visible, unclosed: !!fence };
+}
+
+export function withoutFencedCode(markdown) {
+  return scanLines(String(markdown)).visible;
+}
+
+const NOTES_START = '<!-- matt:human-notes:start -->';
+const NOTES_END = '<!-- matt:human-notes:end -->';
+
+export function recordSections(markdown) {
+  const { visible, unclosed } = scanLines(markdown);
+  const lines = markdown.split(/(?<=\n)/);
+  const starts = [], ends = [];
+  visible.forEach((line, i) => {
+    if (line === NOTES_START) starts.push(i);
+    if (line === NOTES_END) ends.push(i);
+  });
+  const invalid = (reason) => ({ working: markdown, human: '', reason });
+  if (unclosed) return invalid('unclosed_fence');
+  let limit = visible.length;
+  if (starts.length || ends.length) {
+    if (starts.length !== 1 || ends.length !== 1) return invalid('missing_or_duplicate_marker');
+    const [start] = starts, [end] = ends;
+    if (start >= end) return invalid('marker_order');
+    if (start < 2 || visible[start - 1] !== '---' || lines[start - 2].trim()) return invalid('missing_separator');
+    if (lines.slice(end + 1).join('').trim()) return invalid('text_after_notes');
+    limit = start - 1;
+  }
+  const working = lines.slice(0, limit).join('');
+  const human = markdown.slice(working.length);
+  const summaries = [];
+  let comments = 0;
+  let commentText = '';
+  for (let i = 0; i < limit; i++) {
+    const line = visible[i].trim();
+    if (line.toLowerCase() === '## comments') {
+      if (!comments) commentText = lines.slice(i, limit).join('');
+      comments++;
+    }
+    if (!comments && line === '## 执行摘要') summaries.push(i);
+  }
+  let summary = '', summaryReason;
+  if (!summaries.length) summaryReason = 'missing_summary';
+  else if (summaries.length > 1) summaryReason = 'duplicate_summary';
+  else {
+    let first = summaries[0] + 1, last = first;
+    while (last < limit && !/^#{1,6}(?:\s|$)/.test(visible[last].trimStart())) last++;
+    last = Math.min(last, lines.length);
+    while (first < last && !lines[first].trim()) first++;
+    while (last > first && !lines[last - 1].trim()) last--;
+    summary = lines.slice(first, last).join('').replace(/\r?\n$/, '');
+    if (!summary) summaryReason = 'empty_summary';
+  }
+  return { working, human, summary, summaryReason, comments, commentText };
+}
+
+function formalMarkdown(value) {
+  if (typeof value !== 'string') return '';
+  return value.includes('matt:human-notes:') ? recordSections(value).working : value;
 }
 
 export function headerLines(markdown) {
@@ -409,7 +469,7 @@ export function parseMattMarkdown({
   duplicateTicketNumber = false,
   ticketNumbers = [],
 }) {
-  const raw = typeof markdown === 'string' ? markdown : '';
+  const raw = formalMarkdown(markdown);
   const outside = withoutFencedCode(raw);
   const findings = [];
   const conflicts = [];

@@ -151,6 +151,85 @@ test('current-version overrides predating changes and suggestions remain editabl
     /缺少必需共享片段.*ponytail/);
 });
 
+test('implementation reads direct relationships before expanding and preserves the original baseline', () => {
+  const ticket = { kind: 'ticket', ticketType: 'task', status: 'ready-for-agent', labels: [],
+    relativePath: '.scratch/demo/issues/01-entry.md' };
+  for (const [id, item] of [
+    ['fix', { ...ticket, status: 'open', labels: ['bug'] }],
+    ['implement', ticket],
+    ['specExecute', { kind: 'spec', relativePath: '.scratch/demo/spec.md',
+      status: 'ready-for-agent', progress: { done: 1, total: 3 } }],
+  ]) {
+    const { actionKind, text: prompt } = buildActionPrompt(item, defaultPromptConfiguration);
+    assert.equal(actionKind, id);
+    assert.match(prompt, /issue_context.*直接前置.*接入方/, id);
+    assert.match(prompt, /working.*验收.*评论.*有效约束/, id);
+    assert.match(prompt, /issue_list.*跨目录.*issue_get_many/, id);
+    assert.match(prompt, /git rev-parse HEAD.*git status --short -uall/, id);
+    assert.match(prompt, /禁止用当前 HEAD 补猜/, id);
+    assert.match(prompt, /全局.*通俗.*影响.*代价.*推荐/, id);
+    assert.match(prompt, /编译、测试和提交.*另行授权/, id);
+    assert.match(prompt, /父子与阻塞边.*评论.*有效约束/, id);
+    assert.equal(prompt.match(/冲突(?:时)?重读合并/g)?.length, 1, id);
+    if (id === 'specExecute') {
+      assert.match(prompt, /逐票核对.*派发/, id);
+    } else {
+      assert.match(prompt, /子代理不重复认领.*依赖变化.*主代理串行/, id);
+      assert.doesNotMatch(prompt, /降级路线|逐票核对.*派发/, id);
+    }
+  }
+});
+
+test('every Matt prompt carries write safeguards even without host instructions', () => {
+  for (const [id, template] of Object.entries(defaultPromptConfiguration.templates)) {
+    if (id.startsWith('git.') || id.startsWith('tpl.handoff')) continue;
+    const prompt = previewPromptTemplate(id, template);
+    assert.match(prompt, /用户确认.*绝对.*root/, id);
+    assert.match(prompt, /issue_get.*digest.*expectedDigest.*bodyDigest.*同值/, id);
+    assert.match(prompt, /冲突.*重读合并.*独立读回/, id);
+    assert.match(prompt, /缺回执不能证明未执行.*不重放整批/, id);
+    assert.match(prompt, /恰好新增一条作者和内容匹配.*不重复追加/, id);
+    assert.match(prompt, /目标独立核实后.*来源.*单独授权.*单独核实/, id);
+  }
+});
+
+test('default prompts keep staged evidence and explanations in the relevant scenarios only', () => {
+  const scenarios = new Set(['tpl.fix', 'tpl.implement', 'specExecute', 'tpl.grill', 'tpl.diagnose']);
+  for (const [id, template] of Object.entries(defaultPromptConfiguration.templates)) {
+    const prompt = previewPromptTemplate(id, template);
+    if (!scenarios.has(id)) {
+      assert.doesNotMatch(prompt, /issue_context|matt:human-notes:start/, id);
+      continue;
+    }
+    assert.match(prompt, /已确认待实施.*实施中.*已实施.*验证结果/, id);
+    assert.match(prompt, /## 执行摘要.*## Comments.*有效决定.*缺项/, id);
+    assert.match(prompt, /简单.*合写.*省略附录/, id);
+    assert.match(prompt, /最终实际.*理由.*问答.*失效/, id);
+    assert.match(prompt, /humanNotes.*bodyDigest.*expectedDigest/, id);
+    assert.match(prompt, /\n---\n<!-- matt:human-notes:start -->\n[^]*\n<!-- matt:human-notes:end -->/, id);
+    assert.match(prompt, /旧工具.*全文.*追加评论.*暂停/, id);
+  }
+});
+
+test('version 16 overrides without project guidance survive loading and editing', async (t) => {
+  const directory = await createDirectory(t);
+  const overrides = {};
+  for (const id of ['tpl.fix', 'tpl.implement', 'specExecute', 'tpl.grill', 'tpl.diagnose']) {
+    overrides[id] = defaultPromptConfiguration.templates[id]
+      .replace('{{shared:projectContext}}', '自定义上下文')
+      .replace('{{shared:implementationBaseline}}', '')
+      .replace('{{shared:executionRecord}}', '');
+  }
+  await writeFile(path.join(directory, 'prompt-templates.json'),
+    JSON.stringify({ templateSetVersion: 16, overrides }));
+  const { config, notice } = await loadPromptConfiguration(directory);
+  assert.equal(notice, null);
+  assert.deepEqual(config.overrides, overrides);
+  const edited = overrides.specExecute.replace('自定义上下文', '保留我的流程');
+  const saved = await savePromptTemplate(directory, 'specExecute', edited);
+  assert.deepEqual(saved.overrides, { ...overrides, specExecute: edited });
+});
+
 test('the template catalog covers each existing prompt entry and shared section', () => {
   const templates = listPromptTemplates();
   const ids = new Set(templates.map(({ id }) => id));

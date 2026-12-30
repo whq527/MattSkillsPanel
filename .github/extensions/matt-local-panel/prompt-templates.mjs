@@ -106,6 +106,10 @@ const BASE_DEFINITIONS = [
   })),
 ];
 const saveQueues = new Map();
+// 同版本旧覆盖可能早于这些片段，仍允许原样加载和编辑。
+const OPTIONAL_SHARED_SECTIONS = new Set([
+  'requirementChanges', 'followUpSuggestions', 'projectContext', 'implementationBaseline', 'executionRecord',
+]);
 
 function definitionsFor(configuration) {
   const sections = configuration?.shared;
@@ -220,9 +224,8 @@ export function validatePromptTemplate(id, text, configuration) {
 
   const sectionsInText = sharedReferences(text);
   const requiredSections = [...new Set(sharedReferences(defaultTemplateText(configuration, id)))];
-  // 版本 14 的旧覆盖可能早于需求变更和后续建议片段，仍允许原样加载和编辑。
   const missingSections = requiredSections.filter((name) =>
-    name !== 'requirementChanges' && name !== 'followUpSuggestions' && !sectionsInText.includes(name));
+    !OPTIONAL_SHARED_SECTIONS.has(name) && !sectionsInText.includes(name));
   if (missingSections.length) {
     throw new Error(`缺少必需共享片段：${missingSections.join('、')}`);
   }

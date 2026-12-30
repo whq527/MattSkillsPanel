@@ -76,16 +76,17 @@ function preferredEol(lines) {
   return '\n';
 }
 
-function ensureBlankSeparator(text, eol) {
+export function ensureBlankSeparator(text, eol) {
   if (!text) return '';
-  if (text.endsWith(`${eol}${eol}`)) return text;
+  if (/\n[ \t]*\r?\n$/.test(text)) return text;
   if (/(?:\r?\n)$/.test(text)) return `${text}${eol}`;
   return `${text}${eol}${eol}`;
 }
 
 export function appendComment(lines, { author, text, now = () => new Date() }) {
   const { visible } = lineViews(lines);
-  const commentsHeading = visible.findLastIndex((line) => line.trim().toLowerCase() === '## comments');
+  const headings = visible.filter((line) => line.trim().toLowerCase() === '## comments');
+  if (headings.length > 1) throw new Error('存在重复 Comments 标题，无法安全追加评论。');
   const eol = preferredEol(lines);
   const timestampValue = typeof now === 'function' ? now() : now;
   const timestamp = timestampValue instanceof Date
@@ -94,7 +95,7 @@ export function appendComment(lines, { author, text, now = () => new Date() }) {
   const safeText = String(text).replace(/\r\n|\r|\n/g, eol);
   const block = `### ${String(author)} — ${timestamp}${eol}${eol}${safeText}${eol}${eol}`;
   let content = lines.join('');
-  if (commentsHeading < 0) {
+  if (!headings.length) {
     content = ensureBlankSeparator(content, eol);
     if (content) content += `## Comments${eol}`;
     else content = `## Comments${eol}`;

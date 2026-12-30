@@ -1281,7 +1281,7 @@ test('MCP Apps session exposes symmetric app-only link query tools whose results
   assert.equal(modelVisible.includes('panel_git_commit_links'), false);
   assert.equal(modelVisible.includes('panel_git_ticket_links'), false);
   assert.deepEqual(modelVisible, [
-    'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many', 'todo_list', 'todo_get', 'todo_create', 'todo_patch', 'open_panel',
+    'issue_context', 'issue_create', 'issue_create_many', 'issue_get', 'issue_get_many', 'issue_list', 'issue_patch', 'issue_patch_many', 'todo_list', 'todo_get', 'todo_create', 'todo_patch', 'open_panel',
   ]);
 });
 
