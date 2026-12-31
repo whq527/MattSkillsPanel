@@ -4,7 +4,7 @@
 
 ## 可用工具（`matt-panel_matt` 命名空间）
 
-1. **本地 Markdown 票据结构化读写（7 个）**：
+1. **本地 Markdown 票据结构化读写（8 个）**：
    - `issue_list`：按特性、类型、状态或阻塞关系列出 `.scratch/` 下的规格（`spec`）、探索地图（`map`）与任务票（`ticket`）。
    - `issue_get`：读取单张票据或规格的字段、正文与内容指纹 `digest`。
    - `issue_context` 查询直接关系与已有摘要，传 root、feature、kind 和票据 number。核对 scanComplete、errors、cycle、truncated 和 readView。缺工具时跨目录翻完精简列表，核对父级、正反向依赖，再批读相关事项。仍须读当前验收及评论。
