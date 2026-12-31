@@ -32,6 +32,10 @@ test('待办视图接入第四个一级标签、四端传输、面板工具与�
   ]) {
     assert.ok(html.includes(`id="${id}"`), `缺少 ${id}`);
   }
+  assert.ok(
+    html.indexOf('id="todos-quick-submit"') < html.indexOf('id="todos-quick-title"'),
+    '添加按钮应位于快记输入框左侧',
+  );
 
   assert.match(client, /todosView\.hidden = !showTabs \|\| primaryView !== 'todos';/);
   assert.match(client, /syncDocsWithSnapshot\(\);\s+syncTodosWithSnapshot\(\);\s+syncGitWithSnapshot\(\);/);
