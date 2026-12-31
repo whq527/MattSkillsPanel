@@ -323,10 +323,24 @@
     <section id="todos-view" class="todos-view" role="tabpanel" aria-labelledby="tab-todos" hidden>
       <div class="todos-toolbar">
         <div id="todos-filters" class="todos-filters" role="group" aria-label="筛选待办"></div>
-        <p id="todos-summary" class="todos-summary"></p>
+        <div class="todos-toolbar-actions">
+          <p id="todos-summary" class="todos-summary"></p>
+          <button type="button" id="todos-discussion-toggle" class="todo-button todos-discussion-toggle"
+            aria-pressed="false" title="选择待办，准备 grill-with-docs 讨论提示词">讨论</button>
+        </div>
       </div>
       <p id="todos-error" class="todos-alert" role="alert" hidden></p>
       <div id="todos-list" class="todos-list" tabindex="-1"></div>
+      <div id="todos-discussion-bar" class="todos-discussion-bar" role="region" aria-label="讨论选择操作" hidden>
+        <span id="todos-selected-count" class="todos-selected-count" aria-live="polite">已选 0 条</span>
+        <span id="todos-hidden-count" class="todos-hidden-count" hidden></span>
+        <div class="todos-discussion-actions">
+          <button type="button" id="todos-select-all" class="todo-button">全选</button>
+          <button type="button" id="todos-clear-selection" class="todo-button">清空</button>
+          <button type="button" id="todos-copy-discussion" class="todo-button todo-primary-button"
+            title="复制 grill-with-docs 讨论提示词">复制讨论提示词</button>
+        </div>
+      </div>
       <form id="todos-quick-add" class="todos-quick-add" autocomplete="off">
         <label class="sr-only" for="todos-quick-title">快速新增待办</label>
         <button type="submit" id="todos-quick-submit" class="todo-button todo-primary-button">＋ 添加</button>

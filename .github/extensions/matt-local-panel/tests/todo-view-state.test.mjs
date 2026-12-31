@@ -3,11 +3,13 @@ import test from 'node:test';
 import { parseTodos } from '../todo-markdown.mjs';
 import {
   TODO_FILTERS, TODO_FILTER_LABELS, applyTodoConflictLatest, applyTodoList, applyTodoRoot, beginTodoConflict,
-  beginTodoEdit, cancelTodoDelete, cancelTodoEdit, createTodoViewState, dismissTodoConflict, failTodoConflict,
-  firstTodoErrorLine, groupTodoItems, isTodoConflict, prepareTodoCreate, prepareTodoDelete, prepareTodoPatch,
-  requestTodoDelete, resetTodoViewState, setTodoFilter, splitTodoSourceLines, todoCanWrite, todoCardView,
-  todoConflictRetry, todoConflictView, todoCounts, todoDiagnosticSummary, todoEmptyMessage, todoErrorLines,
-  todoRepairPrompt, todoSourceCopyText, todoSourceLines, todoWriteFailed, todoWriteSucceeded, updateTodoEdit,
+  beginTodoEdit, cancelTodoDelete, cancelTodoEdit, clearTodoSelection, createTodoViewState, dismissTodoConflict,
+  failTodoConflict, firstTodoErrorLine, groupTodoItems, isTodoConflict, prepareTodoCreate, prepareTodoDelete,
+  prepareTodoPatch, requestTodoDelete, resetTodoViewState, selectAllTodoVisible, setTodoDiscussion, setTodoFilter,
+  splitTodoSourceLines, todoCanDiscuss, todoCanWrite, todoCardView, todoConflictRetry, todoConflictView, todoCounts,
+  todoDiagnosticSummary, todoEmptyMessage, todoErrorLines, todoPromptItems, todoRepairPrompt,
+  todoSelectedItems, todoSelectionSummary, todoSourceCopyText, todoSourceLines, todoWriteFailed,
+  todoWriteSucceeded, toggleTodoSelection, updateTodoEdit,
 } from '../todo-view-state.mjs';
 
 const ID = '000000000001';
@@ -672,4 +674,112 @@ test('冲突最新清单删掉目标时保留草稿并禁止重试，修复后�
   dismissTodoConflict(deleted);
   assert.equal(deleted.pendingDelete, null);
   assert.equal(deleted.conflict, null);
+});
+
+test('讨论态才可选择，全选只作用于当前筛选并保留隐藏选择', () => {
+  const linked = item({ id: ID2, title: '已关联', status: 'linked', refs: [{ path: '.scratch/demo/spec.md', available: true }] });
+  const state = readyState({
+    items: [
+      linked,
+      item({ id: ID, title: '待办一' }),
+      item({ id: '000000000003', title: '待办二' }),
+    ],
+  });
+  assert.equal(todoCanDiscuss(state), true);
+  assert.equal(toggleTodoSelection(state, ID), false);
+  assert.equal(state.selected.size, 0);
+  assert.equal(setTodoDiscussion(state, true), true);
+  assert.equal(toggleTodoSelection(state, 'ffffffffffff'), false);
+  assert.equal(toggleTodoSelection(state, ID), true);
+  assert.equal(state.selected.has(ID), true);
+  assert.equal(toggleTodoSelection(state, ID), false);
+  assert.equal(state.selected.has(ID), false);
+
+  // 先选已关联，再切到待处理并全选：隐藏选择保留，选择顺序不影响清单原序。
+  assert.equal(toggleTodoSelection(state, '000000000003'), true);
+  assert.equal(toggleTodoSelection(state, ID2), true);
+  assert.deepEqual([...state.selected], ['000000000003', ID2]);
+  setTodoFilter(state, 'pending');
+  let summary = todoSelectionSummary(state);
+  assert.equal(summary.count, 2);
+  assert.equal(summary.hiddenCount, 1);
+  assert.equal(summary.visibleCount, 2);
+  assert.deepEqual(todoSelectedItems(state).map((entry) => entry.id), [ID2, '000000000003']);
+  assert.deepEqual(selectAllTodoVisible(state), [ID, '000000000003']);
+  summary = todoSelectionSummary(state);
+  assert.equal(summary.count, 3);
+  assert.equal(summary.hiddenCount, 1);
+  setTodoFilter(state, 'linked');
+  summary = todoSelectionSummary(state);
+  assert.equal(summary.count, 3);
+  assert.equal(summary.hiddenCount, 2);
+
+  clearTodoSelection(state);
+  assert.equal(state.discussion, true);
+  assert.equal(todoSelectionSummary(state).count, 0);
+  setTodoFilter(state, 'all');
+  selectAllTodoVisible(state);
+  assert.equal(todoSelectionSummary(state).count, 3);
+  assert.equal(setTodoDiscussion(state, false), false);
+  assert.equal(state.selected.size, 0);
+  assert.equal(toggleTodoSelection(state, ID), false);
+  assert.equal(setTodoDiscussion(state, true), true);
+  assert.equal(state.selected.size, 0);
+});
+
+test('编辑、刷新和删除按 ID 保留有效选择，换项目清空讨论态', () => {
+  const state = readyState({
+    items: [
+      item({ id: ID, title: '第一条', notes: '第一行\n第二行', refs: [{ path: '.scratch/demo/spec.md', available: false }] }),
+      item({ id: ID2, title: '第二条' }),
+    ],
+  });
+  setTodoDiscussion(state, true);
+  toggleTodoSelection(state, ID);
+  toggleTodoSelection(state, ID2);
+  assert.equal(beginTodoEdit(state, ID), true);
+  updateTodoEdit(state, { title: '编辑中的草稿' });
+  assert.deepEqual([...state.selected].sort(), [ID, ID2].sort());
+  assert.equal(state.discussion, true);
+
+  // 刷新后按 ID 保留仍存在的选择，已删除条目的选择自动失效；编辑草稿也保留。
+  applyTodoList(state, {
+    exists: true,
+    digest: 'b'.repeat(64),
+    text: '刷新后的清单',
+    diagnostics: [],
+    items: [
+      item({ id: ID, title: '服务端新标题', notes: '服务端备注', refs: ['0000000000aa'] }),
+      item({ id: '000000000003', title: '新条目' }),
+    ],
+  });
+  assert.equal(state.discussion, true);
+  assert.deepEqual([...state.selected], [ID]);
+  assert.equal(state.editing.title, '编辑中的草稿');
+  assert.equal(todoSelectionSummary(state).count, 1);
+  assert.deepEqual(todoSelectedItems(state).map((entry) => entry.id), [ID]);
+
+  // 讨论材料映射回相对路径字符串，保留完整备注与清单顺序。
+  const materials = todoPromptItems(state);
+  assert.deepEqual(materials.map((entry) => entry.id), [ID, '000000000003']);
+  assert.equal(materials[0].title, '服务端新标题');
+  assert.equal(materials[0].notes, '服务端备注');
+  assert.deepEqual(materials[0].refs, ['0000000000aa']);
+  assert.equal(typeof materials[0].refs[0], 'string');
+
+  cancelTodoEdit(state);
+  assert.equal(todoWriteSucceeded(state, 'delete', {
+    status: 'saved',
+    data: { id: ID, digestAfter: 'c'.repeat(64) },
+  }), true);
+  assert.equal(state.selected.size, 0);
+  assert.equal(state.discussion, true);
+
+  // 换项目整体复位，旧项目选择不会带入新清单。
+  setTodoFilter(state, 'linked');
+  toggleTodoSelection(state, '000000000003');
+  assert.equal(applyTodoRoot(state, 'E:/other'), true);
+  assert.equal(state.discussion, false);
+  assert.equal(state.selected.size, 0);
+  assert.equal(state.filter, 'all');
 });

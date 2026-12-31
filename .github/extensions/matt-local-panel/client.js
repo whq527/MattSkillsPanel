@@ -1,5 +1,7 @@
 import { buildActionPrompt, buildMapAdvancePrompt, buildMapToSpecPrompt, buildParentClosePrompt, buildSpecImplementPrompt, buildSpecSplitPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
-import { buildCopyPrompt, buildForClipboard, buildTemplateDiscussionPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
+import {
+  buildCopyPrompt, buildForClipboard, buildTemplateDiscussionPrompt, buildTodoDiscussionPrompt, ENTRY_CARD_COPY,
+} from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import {
   anyParentExpanded, deriveCardFilterView, extraCompletedCardIds, filterCandidateIds, renderedCardIds, viewVisibleIds,
@@ -26,11 +28,13 @@ import {
 } from './docs-view-state.mjs';
 import {
   TODO_FILTERS, TODO_FILTER_LABELS, applyTodoConflictLatest, applyTodoList, applyTodoRoot, beginTodoConflict,
-  beginTodoEdit, cancelTodoDelete, cancelTodoEdit, createTodoViewState, dismissTodoConflict, failTodoConflict,
-  firstTodoErrorLine, groupTodoItems, isTodoConflict, prepareTodoCreate, prepareTodoDelete, prepareTodoPatch,
-  requestTodoDelete, resetTodoViewState, setTodoFilter, todoCanWrite, todoCardView,
-  todoConflictRetry, todoConflictView, todoCounts, todoDiagnosticSummary, todoEmptyMessage,
-  todoRepairPrompt, todoSourceCopyText, todoSourceLines, todoWriteFailed, todoWriteSucceeded, updateTodoEdit,
+  beginTodoEdit, cancelTodoDelete, cancelTodoEdit, clearTodoSelection, createTodoViewState, dismissTodoConflict,
+  failTodoConflict, firstTodoErrorLine, groupTodoItems, isTodoConflict, prepareTodoCreate, prepareTodoDelete,
+  prepareTodoPatch, requestTodoDelete, resetTodoViewState, selectAllTodoVisible, setTodoDiscussion, setTodoFilter,
+  todoCanDiscuss, todoCanWrite, todoCardView, todoConflictRetry, todoConflictView, todoCounts,
+  todoDiagnosticSummary, todoEmptyMessage, todoPromptItems, todoRepairPrompt, todoSelectedItems,
+  todoSelectionSummary, todoSourceCopyText, todoSourceLines, todoWriteFailed,
+  todoWriteSucceeded, toggleTodoSelection, updateTodoEdit,
 } from './todo-view-state.mjs';
 import {
   DEFAULT_WORKTREE_FALLBACK_MESSAGE, GIT_DIFF_SCOPE_LABELS, GIT_NARROW_HINT_TEXT, GIT_STATUS_CODE_LABELS,
@@ -271,12 +275,19 @@ const ticketLinkView = document.getElementById('ticket-link-view');
 const todosView = document.getElementById('todos-view');
 const todosFilters = document.getElementById('todos-filters');
 const todosSummary = document.getElementById('todos-summary');
+const todosDiscussionToggle = document.getElementById('todos-discussion-toggle');
 const todosError = document.getElementById('todos-error');
 const todosList = document.getElementById('todos-list');
 const todosQuickForm = document.getElementById('todos-quick-add');
 const todosQuickInput = document.getElementById('todos-quick-title');
 const todosQuickSubmit = document.getElementById('todos-quick-submit');
 const todosQuickError = document.getElementById('todos-quick-error');
+const todosDiscussionBar = document.getElementById('todos-discussion-bar');
+const todosSelectedCount = document.getElementById('todos-selected-count');
+const todosHiddenCount = document.getElementById('todos-hidden-count');
+const todosSelectAll = document.getElementById('todos-select-all');
+const todosClearSelection = document.getElementById('todos-clear-selection');
+const todosCopyDiscussion = document.getElementById('todos-copy-discussion');
 const todoDeleteDialog = document.getElementById('todo-delete-dialog');
 const todoDeleteTitle = document.getElementById('todo-delete-title');
 const todoDeleteCancel = document.getElementById('todo-delete-cancel');
@@ -3912,6 +3923,7 @@ function syncDocsWithSnapshot() {
 
 // ---- 一级「待办」视图：随手记 C v2（共享 .scratch/todos.md；异常修复见 #10、讨论选择见 #11） ----
 let todosLoadPromise = Promise.resolve();
+let todosCopyBusy = false;
 
 function loadTodos({ force = false } = {}) {
   const root = snapshot?.root;
@@ -3980,12 +3992,32 @@ function renderTodoRefs(container, view, { hint = false } = {}) {
   }
 }
 
+function todoSelectionCheckbox(view, selected, className = '') {
+  const checkbox = makeElement('input', className);
+  checkbox.type = 'checkbox';
+  checkbox.checked = selected;
+  checkbox.disabled = !todoCanDiscuss(todoState)
+    || !todoState.items.some((item) => item.id === view.id);
+  checkbox.dataset.todoSelect = view.id;
+  checkbox.setAttribute('aria-label', `选择待办：${view.title}`);
+  return checkbox;
+}
+
 function renderTodoEditor(view) {
-  const card = makeElement('article', `todo-card${view.status === 'linked' ? ' is-linked' : ''}`);
+  const selected = todoState.discussion && todoState.selected.has(view.id);
+  const card = makeElement('article',
+    `todo-card${view.status === 'linked' ? ' is-linked' : ''}${selected ? ' is-selected' : ''} is-editing`);
   card.dataset.todoId = view.id;
+  card.dataset.todoEditing = 'true';
   const form = makeElement('form', 'todo-editor');
   form.dataset.todoForm = 'edit';
   form.noValidate = true;
+  if (todoState.discussion && todoState.items.some((item) => item.id === view.id)) {
+    const selectLabel = makeElement('label', 'todo-editor-select');
+    const checkbox = todoSelectionCheckbox(view, selected);
+    selectLabel.append(checkbox, makeElement('span', '', selected ? '已选入讨论' : '选入讨论'));
+    form.appendChild(selectLabel);
+  }
   const meta = makeElement('div', 'todo-card-meta');
   meta.appendChild(makeElement('span', 'todo-chip is-linked', '编辑中'));
   meta.appendChild(makeElement('span', '', `${view.sourceLabel} · 创建 ${view.createdText} · 更新 ${view.updatedText}`));
@@ -4041,10 +4073,22 @@ function renderTodoEditor(view) {
 function renderTodoCard(item) {
   const view = todoCardView(item);
   if (todoState.editing?.id === view.id) return renderTodoEditor(view);
-  const card = makeElement('article', `todo-card${view.status === 'linked' ? ' is-linked' : ''}`);
+  const selected = todoState.discussion && todoState.selected.has(view.id);
+  const pickable = todoState.discussion;
+  const card = makeElement('article',
+    `todo-card${view.status === 'linked' ? ' is-linked' : ''}${selected ? ' is-selected' : ''}${pickable ? ' is-pickable' : ''}`);
   card.dataset.todoId = view.id;
+  if (pickable) {
+    card.tabIndex = 0;
+    card.setAttribute('role', 'group');
+    card.setAttribute('aria-label', `待办：${view.title}；按空格切换讨论选择`);
+  }
 
   const head = makeElement('div', 'todo-card-head');
+  if (pickable) {
+    const checkbox = todoSelectionCheckbox(view, selected, 'todo-select-checkbox');
+    head.appendChild(checkbox);
+  }
   head.appendChild(makeElement('div', 'todo-card-title', view.title));
   const edit = makeElement('button', 'todo-button', '编辑');
   edit.type = 'button';
@@ -4129,6 +4173,11 @@ function renderTodos() {
     todosFilters.appendChild(button);
   }
   todosSummary.textContent = `待办清单 · 本地时间${todoState.saving ? ' · 正在保存…' : ''}`;
+  const selection = todoSelectionSummary(todoState);
+  todosDiscussionToggle.disabled = !selection.canDiscuss && !todoState.discussion;
+  todosDiscussionToggle.textContent = todoState.discussion ? '取消讨论' : '讨论';
+  todosDiscussionToggle.setAttribute('aria-pressed', String(todoState.discussion));
+  todosDiscussionToggle.title = '选择待办，准备 grill-with-docs 讨论提示词';
 
   let errorMessage = '';
   if (todoState.status === 'error') {
@@ -4146,8 +4195,16 @@ function renderTodos() {
   todosQuickInput.placeholder = todoState.diagnostics.length
     ? '清单结构异常，已暂停写入'
     : (writable ? '记下一件事，回车添加' : '正在读取待办…');
-  todosQuickError.hidden = !todoState.quickError;
   todosQuickError.textContent = todoState.quickError || '';
+  todosQuickForm.hidden = todoState.discussion;
+  todosQuickError.hidden = todoState.discussion || !todoState.quickError;
+  todosDiscussionBar.hidden = !todoState.discussion;
+  todosSelectedCount.textContent = `已选 ${selection.count} 条`;
+  todosHiddenCount.hidden = selection.hiddenCount === 0;
+  todosHiddenCount.textContent = selection.hiddenCount ? `含筛选外 ${selection.hiddenCount} 条` : '';
+  todosSelectAll.disabled = !selection.canDiscuss || selection.visibleCount === 0;
+  todosClearSelection.disabled = !selection.canDiscuss || selection.count === 0;
+  todosCopyDiscussion.disabled = !selection.canDiscuss || selection.count === 0;
 
   todosList.replaceChildren();
   let recoveryPre = null;
@@ -4210,6 +4267,14 @@ function renderTodos() {
     }
   }
   renderTodoConflictDialog();
+}
+
+function renderTodosWithTodoFocus(id, { checkbox = false } = {}) {
+  renderTodos();
+  const target = checkbox
+    ? todosList.querySelector(`[data-todo-select="${id}"]`)
+    : todosList.querySelector(`.todo-card[data-todo-id="${id}"]`);
+  target?.focus({ preventScroll: true });
 }
 
 function renderTodoConflictPane(container, view) {
@@ -4358,6 +4423,52 @@ async function copyTodoRepairPrompt() {
   }
 }
 
+async function copyTodoDiscussionPrompt() {
+  if (!todoState.discussion || todosCopyBusy) return;
+  if (!snapshotStale.hidden) {
+    setNotice('当前目录刷新失败，无法确认工作区状态；请修复原因后刷新再复制讨论提示词。', true);
+    return;
+  }
+  const root = todoState.root ?? snapshot?.root;
+  if (!root) {
+    setNotice('尚无可用于提示词的项目目录。', true);
+    return;
+  }
+  const items = todoPromptItems(todoState);
+  const selectedIds = new Set(todoState.selected);
+  const count = todoSelectedItems(todoState).length;
+  if (!count) {
+    setNotice('请先选择要讨论的待办。', true);
+    return;
+  }
+  todosCopyBusy = true;
+  let configNotice = '';
+  let text = '';
+  try {
+    configNotice = await refreshPromptConfiguration();
+    if (todoState.root !== root || !todoState.discussion) return;
+    text = await prepareCopy((config) =>
+      buildTodoDiscussionPrompt(root, config, items, selectedIds));
+    if (!text) throw new Error('未能生成待办讨论提示词。');
+    if (todoState.root !== root || !todoState.discussion) return;
+    await writeClipboard(text);
+    setNotice([configNotice,
+      `已复制待办讨论提示词（${count} 条，保留选择）。仅复制，不会自动启动、预填或发送会话，也未写入待办。`,
+    ].filter(Boolean).join(' '));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (text) {
+      openManualCopyDialog(text);
+      setNotice([configNotice, `复制待办讨论提示词失败：${message}。已打开手动复制，选择仍保留。`]
+        .filter(Boolean).join(' '), true);
+    } else {
+      setNotice([configNotice, `无法生成待办讨论提示词：${message}`].filter(Boolean).join(' '), true);
+    }
+  } finally {
+    todosCopyBusy = false;
+  }
+}
+
 async function handleTodoRecoveryAction(action) {
   if (action === 'open') return openTodoFileForRepair();
   if (action === 'copy-prompt') return copyTodoRepairPrompt();
@@ -4401,6 +4512,27 @@ todosFilters.addEventListener('click', (event) => {
   renderTodos();
 });
 
+todosDiscussionToggle.addEventListener('click', () => {
+  const active = setTodoDiscussion(todoState, !todoState.discussion);
+  renderTodos();
+  if (!active && todoCanDiscuss(todoState)) todosQuickInput.focus();
+});
+
+todosSelectAll.addEventListener('click', () => {
+  selectAllTodoVisible(todoState);
+  renderTodos();
+});
+
+todosClearSelection.addEventListener('click', () => {
+  clearTodoSelection(todoState);
+  renderTodos();
+  todosSelectAll.focus();
+});
+
+todosCopyDiscussion.addEventListener('click', () => {
+  void copyTodoDiscussionPrompt();
+});
+
 todosList.addEventListener('click', (event) => {
   const recoveryAction = event.target.closest?.('[data-todo-recovery]');
   if (recoveryAction && todosList.contains(recoveryAction)) {
@@ -4425,7 +4557,35 @@ todosList.addEventListener('click', (event) => {
     return;
   }
   const ref = event.target.closest?.('[data-todo-ref]');
-  if (ref && todosList.contains(ref)) void jumpToTodoRef(ref.dataset.todoRef);
+  if (ref && todosList.contains(ref)) {
+    void jumpToTodoRef(ref.dataset.todoRef);
+    return;
+  }
+  const card = event.target.closest?.('.todo-card[data-todo-id]');
+  if (!card || !todosList.contains(card)) return;
+  if (!todoState.discussion || card.dataset.todoEditing === 'true') return;
+  const interactive = event.target.closest?.('button, a, input, textarea, select, label, [data-todo-action], [data-todo-ref], [data-todo-select]');
+  if (interactive) return;
+  toggleTodoSelection(todoState, card.dataset.todoId);
+  renderTodosWithTodoFocus(card.dataset.todoId);
+});
+
+todosList.addEventListener('change', (event) => {
+  const checkbox = event.target.closest?.('[data-todo-select]');
+  if (!checkbox || !todosList.contains(checkbox) || !todoState.discussion) return;
+  toggleTodoSelection(todoState, checkbox.dataset.todoSelect);
+  renderTodosWithTodoFocus(checkbox.dataset.todoSelect, { checkbox: true });
+});
+
+todosList.addEventListener('keydown', (event) => {
+  if (event.key !== ' ' && event.key !== 'Spacebar') return;
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const card = event.target.closest?.('.todo-card[data-todo-id]');
+  if (!card || event.target !== card || !todosList.contains(card)) return;
+  if (!todoState.discussion || card.dataset.todoEditing === 'true') return;
+  event.preventDefault();
+  toggleTodoSelection(todoState, card.dataset.todoId);
+  renderTodosWithTodoFocus(card.dataset.todoId);
 });
 
 todosList.addEventListener('input', (event) => {
@@ -9751,18 +9911,20 @@ function closeSkillDetail(restoreFocus = true) {
 }
 
 // 所有复制路径共用一处剪贴板能力检查；失败原因由调用方决定如何报告。
+function openManualCopyDialog(text) {
+  const dialog = document.getElementById('manual-copy-dialog');
+  const field = document.getElementById('manual-copy-text');
+  field.value = text;
+  if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal();
+  field.focus();
+  field.select();
+}
+
 async function writeClipboard(text) {
   try {
     return await host.writeClipboard(text);
   } catch (error) {
-    if (error?.code === MANUAL_CLIPBOARD_COPY_REQUIRED) {
-      const dialog = document.getElementById('manual-copy-dialog');
-      const field = document.getElementById('manual-copy-text');
-      field.value = text;
-      if (!dialog.open) dialog.showModal();
-      field.focus();
-      field.select();
-    }
+    if (error?.code === MANUAL_CLIPBOARD_COPY_REQUIRED) openManualCopyDialog(text);
     throw error;
   }
 }

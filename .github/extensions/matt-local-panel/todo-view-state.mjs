@@ -37,6 +37,8 @@ export function createTodoViewState() {
     deleteError: null,
     saving: false,
     conflict: null, // null | { kind, args, draft, latest, loading, error }
+    discussion: false,
+    selected: new Set(),
     request: 0,
   };
 }
@@ -60,6 +62,8 @@ export function resetTodoViewState(state) {
   state.deleteError = null;
   state.saving = false;
   state.conflict = null;
+  state.discussion = false;
+  state.selected = new Set();
   state.request += 1;
   return state;
 }
@@ -107,6 +111,10 @@ export function groupTodoItems(items, filter = 'all') {
   return groups;
 }
 
+function visibleTodoItems(state) {
+  return groupTodoItems(state.items, state.filter).flatMap((group) => group.items);
+}
+
 export function formatTodoTime(iso) {
   const date = new Date(iso);
   if (!Number.isFinite(date.getTime())) return '时间未知';
@@ -150,6 +158,10 @@ export function applyTodoList(state, payload) {
   state.items = snapshot.items;
   state.status = 'ready';
   state.error = null;
+  const validIds = new Set(state.items.map((item) => item.id));
+  for (const id of [...state.selected]) {
+    if (!validIds.has(id)) state.selected.delete(id);
+  }
   if (state.editing && !state.items.some((item) => item.id === state.editing.id)) {
     state.editing = null;
     state.editingError = null;
@@ -258,6 +270,70 @@ export function setTodoFilter(state, filter) {
   return state.filter;
 }
 
+export function todoCanDiscuss(state) {
+  return state.status === 'ready' && !(Array.isArray(state.diagnostics) && state.diagnostics.length);
+}
+
+export function setTodoDiscussion(state, active) {
+  if (active) {
+    if (todoCanDiscuss(state)) state.discussion = true;
+  } else {
+    state.discussion = false;
+    state.selected.clear();
+  }
+  return state.discussion;
+}
+
+export function toggleTodoSelection(state, id) {
+  if (!state.discussion || !todoCanDiscuss(state)) return false;
+  if (!state.items.some((item) => item.id === id)) return false;
+  if (state.selected.has(id)) state.selected.delete(id);
+  else state.selected.add(id);
+  return state.selected.has(id);
+}
+
+export function selectAllTodoVisible(state) {
+  if (!state.discussion || !todoCanDiscuss(state)) return [];
+  const visible = visibleTodoItems(state);
+  for (const item of visible) state.selected.add(item.id);
+  return visible.map((item) => item.id);
+}
+
+export function clearTodoSelection(state) {
+  state.selected.clear();
+  return state.selected.size;
+}
+
+// 按清单原序返回有效选择，供复制与选择计数共用。
+export function todoSelectedItems(state) {
+  const items = Array.isArray(state.items) ? state.items : [];
+  return items.filter((item) => state.selected.has(item.id));
+}
+
+export function todoSelectionSummary(state) {
+  const selected = todoSelectedItems(state);
+  const visible = visibleTodoItems(state);
+  const visibleIds = new Set(visible.map((item) => item.id));
+  return {
+    count: selected.length,
+    hiddenCount: selected.filter((item) => !visibleIds.has(item.id)).length,
+    visibleCount: visible.length,
+    canDiscuss: todoCanDiscuss(state),
+  };
+}
+
+// 提示词材料保留清单顺序、完整备注和相对路径；所有条目随快照一起交给当前选中集合筛选。
+export function todoPromptItems(state) {
+  const items = Array.isArray(state.items) ? state.items : [];
+  return items.map((item) => {
+    const normalized = normalizeItem(item);
+    return {
+      ...normalized,
+      refs: normalized.refs.map((ref) => ref.path).filter(Boolean),
+    };
+  });
+}
+
 export function beginTodoEdit(state, id) {
   if (!todoCanWrite(state)) return false;
   const item = state.items.find((entry) => entry.id === id);
@@ -347,6 +423,7 @@ export function todoWriteSucceeded(state, kind, result) {
     const id = typeof data.id === 'string' ? data.id : state.pendingDelete?.id;
     if (typeof id === 'string') {
       state.items = state.items.filter((item) => item.id !== id);
+      state.selected.delete(id);
       if (state.editing?.id === id) {
         state.editing = null;
         state.editingError = null;
