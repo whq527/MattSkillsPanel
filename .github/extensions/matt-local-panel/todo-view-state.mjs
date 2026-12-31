@@ -29,11 +29,11 @@ export function createTodoViewState() {
     diagnostics: [],
     items: [],
     filter: 'all',
-    editing: null, // null | { id, title, notes }
+    editing: null, // null | { id, title, notes, expectedDigest }
     editingError: null,
     quickTitle: '',
     quickError: null,
-    pendingDelete: null, // null | { id, title }
+    pendingDelete: null, // null | { id, title, expectedDigest }
     deleteError: null,
     saving: false,
     conflict: null, // null | { kind, args, draft, latest, loading, error }
@@ -338,7 +338,8 @@ export function beginTodoEdit(state, id) {
   if (!todoCanWrite(state)) return false;
   const item = state.items.find((entry) => entry.id === id);
   if (!item) return false;
-  state.editing = { id: item.id, title: item.title, notes: item.notes };
+  // 普通刷新只更新列表，不能替草稿或删除确认接受新版本。
+  state.editing = { id: item.id, title: item.title, notes: item.notes, expectedDigest: state.digest };
   state.editingError = null;
   return true;
 }
@@ -378,7 +379,7 @@ export function prepareTodoPatch(state) {
     ok: true,
     args: {
       id: state.editing.id,
-      expectedDigest: state.digest,
+      expectedDigest: state.editing.expectedDigest,
       title,
       notes: state.editing.notes,
     },
@@ -389,7 +390,7 @@ export function requestTodoDelete(state, id) {
   if (!todoCanWrite(state)) return false;
   const item = state.items.find((entry) => entry.id === id);
   if (!item) return false;
-  state.pendingDelete = { id: item.id, title: item.title };
+  state.pendingDelete = { id: item.id, title: item.title, expectedDigest: state.digest };
   state.deleteError = null;
   return true;
 }
@@ -402,7 +403,8 @@ export function cancelTodoDelete(state) {
 export function prepareTodoDelete(state) {
   if (!state.pendingDelete) return { ok: false, field: 'form', error: '没有待确认删除的待办。' };
   if (!todoCanWrite(state)) return { ok: false, field: 'form', error: todoWriteBlockedMessage(state) };
-  return { ok: true, args: { id: state.pendingDelete.id, expectedDigest: state.digest } };
+  const { id, expectedDigest } = state.pendingDelete;
+  return { ok: true, args: { id, expectedDigest } };
 }
 
 // 成功回执只清除对应成功动作的草稿/确认；失败时任何草稿都保持原样。
@@ -521,6 +523,11 @@ export function todoConflictRetry(state) {
 
 export function dismissTodoConflict(state) {
   const conflict = state.conflict;
+  // 返回编辑仅沿用核对窗口展示的有效版本，不能采纳其间后台刷新的指纹。
+  const retry = todoConflictRetry(state);
+  if (retry?.kind === 'patch' && state.editing?.id === retry.args.id) {
+    state.editing.expectedDigest = retry.args.expectedDigest;
+  }
   state.conflict = null;
   if (conflict?.kind === 'delete' && state.pendingDelete && !state.items.some((item) => item.id === state.pendingDelete.id)) {
     state.pendingDelete = null;

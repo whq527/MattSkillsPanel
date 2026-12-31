@@ -163,10 +163,15 @@ export function editTodo(text, record, args, now) {
     item.notes = notesValue(args.notes, eol);
     if (!record.notesHeader) {
       edits.unshift([record.marker, record.marker, ['### 备注', '', item.notes, '', ''].join(eol)]);
-    } else if (record.item.notes) {
-      edits.push([record.notesStart, record.notesStart + record.item.notes.length, item.notes]);
     } else {
-      edits.push([record.notesStart, record.notesStart, item.notes + eol]);
+      // 紧凑手写格式可能缺少分隔空行。仅补足解析器会消费的换行，保留备注自身的首尾换行。
+      const start = record.notesStart;
+      const end = start + record.item.notes.length;
+      const prefix = start === record.notesHeader.end && item.notes.startsWith(eol) ? eol : '';
+      const trailing = text.slice(end, record.marker).match(/\r\n|\r|\n/g)?.length ?? 0;
+      const required = !item.notes ? 0 : item.notes.endsWith(eol) ? 2 : 1;
+      const suffix = eol.repeat(Math.max(0, required - trailing));
+      edits.push([start, end, prefix + item.notes + suffix]);
     }
   }
   if (!edits.length) return { item, text };

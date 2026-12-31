@@ -143,6 +143,22 @@ test('a linked .scratch cannot be used to create or read a list outside the proj
   assert.deepEqual(await fs.readdir(external.root), []);
 });
 
+test('compact notes preserve leading and trailing newlines across edits and readback', async t => {
+  for (const eol of ['\n', '\r\n']) {
+    const text = ['## [' + id + '] title', 'Created: ' + time, 'Source: manual', 'Updated: ' + time,
+      '### 备注', 'old', '<!-- todo:end -->', 'after'].join(eol);
+    const { root } = await existing(t, text);
+    let state = await readTodos(root);
+    for (const notes of ['new' + eol, eol + 'next' + eol + eol, '', eol, 'final']) {
+      const saved = await patchTodo(root, { id, expectedDigest: state.digest, notes });
+      assert.equal(saved.status, 'saved', saved.message);
+      state = await readTodos(root);
+      assert.equal(state.items[0].notes, notes);
+      assert.ok(state.text.endsWith('<!-- todo:end -->' + eol + 'after'));
+    }
+  }
+});
+
 test('compact hand-written entry accepts notes and a task link together without reordering fields', async t => {
   const text = ['## [' + id + '] title', 'Created: ' + time, 'Source: manual', 'Updated: ' + time,
     '<!-- todo:end -->'].join('\n');

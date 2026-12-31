@@ -229,6 +229,32 @@ test('换项目整体清空状态并作废旧请求；同项目与刷新保留�
   assert.equal(state.items.length, 0);
 });
 
+test('普通刷新不替编辑和删除确认接受新指纹，核对后仅沿用已展示的版本', () => {
+  const state = readyState({ items: [item(), item({ id: ID2 })] });
+  beginTodoEdit(state, ID);
+  updateTodoEdit(state, { title: '我的草稿' });
+  requestTodoDelete(state, ID2);
+  const latest = {
+    exists: true, digest: 'b'.repeat(64), diagnostics: [],
+    items: [item({ notes: '外部更新' }), item({ id: ID2, title: '外部改名' })],
+  };
+  applyTodoList(state, latest);
+  const patch = prepareTodoPatch(state).args;
+  assert.equal(patch.expectedDigest, HASH);
+  assert.equal(patch.title, '我的草稿');
+  assert.equal(prepareTodoDelete(state).args.expectedDigest, HASH);
+
+  beginTodoConflict(state, 'patch', patch);
+  applyTodoConflictLatest(state, latest);
+  applyTodoList(state, { ...latest, digest: 'c'.repeat(64) });
+  dismissTodoConflict(state);
+  assert.equal(prepareTodoPatch(state).args.expectedDigest, latest.digest);
+  assert.equal(prepareTodoDelete(state).args.expectedDigest, HASH);
+  cancelTodoDelete(state);
+  requestTodoDelete(state, ID2);
+  assert.equal(prepareTodoDelete(state).args.expectedDigest, 'c'.repeat(64));
+});
+
 test('快记、编辑与删除确认：成功后清理对应草稿，失败保留已输入内容', () => {
   const state = readyState({ exists: false, digest: 'absent', items: [] });
   state.quickTitle = '  第一条  ';
@@ -256,7 +282,7 @@ test('快记、编辑与删除确认：成功后清理对应草稿，失败保�
   });
   assert.equal(beginTodoEdit(state, ID), true);
   assert.equal(beginTodoEdit(state, 'ffffffffffff'), false);
-  assert.deepEqual(state.editing, { id: ID, title: '示例待办', notes: '原备注' });
+  assert.deepEqual(state.editing, { id: ID, title: '示例待办', notes: '原备注', expectedDigest: HASH });
   updateTodoEdit(state, { title: '  改后标题  ', notes: '第一行\n第二行' });
   prepared = prepareTodoPatch(state);
   assert.deepEqual(prepared.args, {
@@ -625,7 +651,7 @@ test('冲突最新清单删掉目标时保留草稿并禁止重试，修复后�
   assert.equal(state.editing.title, '改稿标题');
   assert.equal(state.editing.notes, '改稿备注');
 
-  // 最新清单结构异常时草稿也不被清掉，修复并刷新后继续使用最新指纹编辑。
+  // 结构异常时没有可核对的有效版本，修复并刷新后仍须用原指纹触发冲突核对。
   const broken = readyState({ items: [item({ title: '原标题', notes: '原备注' })] });
   assert.equal(beginTodoEdit(broken, ID), true);
   updateTodoEdit(broken, { title: '修复后草稿', notes: '保留备注' });
@@ -652,7 +678,7 @@ test('冲突最新清单删掉目标时保留草稿并禁止重试，修复后�
   assert.deepEqual(broken.diagnostics, []);
   assert.equal(broken.editing.title, '修复后草稿');
   assert.equal(broken.editing.notes, '保留备注');
-  assert.equal(prepareTodoPatch(broken).args.expectedDigest, 'd'.repeat(64));
+  assert.equal(prepareTodoPatch(broken).args.expectedDigest, HASH);
 
   // 删除目标已被其他会话删除：不提供无意义的重试，关闭冲突时清理删除确认。
   const deleted = readyState({ items: [item({ title: '待删' })] });
