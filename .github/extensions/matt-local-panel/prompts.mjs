@@ -53,6 +53,16 @@ function renderCopyPrompt(kind, template, root, configuration) {
   return assertExpanded(text);
 }
 
+// 只解析讨论入口的技能引用，预览原文一直到消息末尾都属于材料。
+export function buildTemplateDiscussionPrompt(configuration, id, preview) {
+  const source = configuration.templateDiscussion;
+  if (typeof source !== 'string' || !source.includes('{id}')) {
+    throw new Error('内置模板讨论提示词缺失或无效。');
+  }
+  const instructions = configuration.transformPromptText?.(source) ?? source;
+  return instructions.replace('{id}', () => id) + '\n\n' + preview;
+}
+
 // items 由面板按清单原序提供，selectedIds 是跨筛选保留的 ID 集合。
 export function buildTodoDiscussionPrompt(root, configuration, items, selectedIds) {
   const selected = items.filter(item => selectedIds.has(item.id));

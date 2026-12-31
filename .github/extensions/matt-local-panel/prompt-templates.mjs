@@ -48,6 +48,9 @@ const SHORTCUT_LABELS = Object.freeze({
   handoff2: '交接（读交接文档）',
   fixate: '沉淀',
   suggestionReview: '建议盘点',
+  plainReply: '大白话解释',
+  explainAndRecord: '大白话解释并记录到票面',
+  recordReplies: '记录对话到票面',
   checkup: '体检',
 });
 const GIT_LABELS = Object.freeze({
@@ -275,6 +278,7 @@ function validateDefaultTemplates(data) {
 
   const configuration = {
     templateSetVersion: data.templateSetVersion,
+    templateDiscussion: data.templateDiscussion,
     templates: data.templates,
     shared: data.shared,
     overrides: {},

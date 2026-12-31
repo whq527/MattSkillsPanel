@@ -117,7 +117,7 @@
         </button>
         <div id="toolbar-more" class="toolbar-more">
           <button type="button" id="toolbar-more-toggle" class="toolbar-button toolbar-more-toggle"
-            aria-label="更多操作" title="更多操作：展开交接、沉淀、建议盘点和体检"
+            aria-label="更多操作" title="更多操作：展开解释、记录、交接、沉淀、建议盘点和体检"
             aria-haspopup="true" aria-expanded="false" aria-controls="toolbar-more-menu">
             <svg class="toolbar-button-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
               <circle cx="3.25" cy="8" r="1.35" fill="currentColor"/>
@@ -127,6 +127,15 @@
             <span class="toolbar-button-label">更多操作</span><span aria-hidden="true">▾</span>
           </button>
           <div id="toolbar-more-menu" class="toolbar-overflow-menu" aria-label="更多操作">
+            <div class="reply-actions" role="group" aria-label="大白话解释">
+              <button type="button" class="toolbar-button" id="plainReply" title="复制解释提示词，不写票">大白话解释</button>
+              <button type="button" class="toolbar-button" id="reply-toggle" aria-expanded="false"
+                aria-controls="explainAndRecord" aria-label="更多解释操作" title="更多解释操作">▾</button>
+              <button type="button" class="toolbar-button" id="explainAndRecord" hidden
+                title="复制提示词，发送后授权记录本次解释">大白话解释并记录到票面</button>
+            </div>
+            <button type="button" class="toolbar-button" id="recordReplies"
+              title="复制提示词，发送后授权原样记录回复">记录对话到票面</button>
             <button type="button" id="handoff" class="toolbar-button"
               aria-label="交接"
               title="交接：读取 .scratch/handoff 中最新的交接文档，复制读取提示词">
@@ -429,8 +438,11 @@
             <button type="button" id="prompt-template-save" disabled>保存</button>
           </div>
           <div class="prompt-template-preview-panel">
-            <h4>示例展开预览</h4>
-            <p>预览只显示文本，不会复制、创建或操作会话，也不会发送提示词。</p>
+            <div class="prompt-preview-heading">
+              <h4>示例展开预览</h4>
+              <button type="button" id="prompt-template-discuss" class="secondary-button" disabled>讨论此模板</button>
+            </div>
+            <p>预览只显示文本。讨论仅复制提示词和完整预览，不会发送或操作会话。</p>
             <div id="prompt-template-preview" class="prompt-template-preview" aria-live="polite">
               <p class="empty-note">编辑正文后点击“预览”。</p>
             </div>

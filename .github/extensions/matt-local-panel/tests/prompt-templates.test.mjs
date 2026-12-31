@@ -5,7 +5,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildActionPrompt, buildShortcutPrompt } from '../actions.mjs';
-import { buildCopyPrompt, buildForClipboard, buildTodoDiscussionPrompt } from '../prompts.mjs';
+import { buildCopyPrompt, buildForClipboard, buildTemplateDiscussionPrompt, buildTodoDiscussionPrompt } from '../prompts.mjs';
 import {
   PROMPT_DEFAULTS_FILENAME,
   listPromptTemplates as getPromptTemplates,
@@ -167,7 +167,7 @@ test('implementation reads direct relationships before expanding and preserves t
     assert.match(prompt, /issue_list.*跨目录.*issue_get_many/, id);
     assert.match(prompt, /git rev-parse HEAD.*git status --short -uall/, id);
     assert.match(prompt, /禁止用当前 HEAD 补猜/, id);
-    assert.match(prompt, /全局.*通俗.*影响.*代价.*推荐/, id);
+    assert.match(prompt, /全局授权.*影响.*待决定点.*追问不算同意/, id);
     assert.match(prompt, /编译、测试和提交.*另行授权/, id);
     assert.match(prompt, /父子与阻塞边.*评论.*有效约束/, id);
     assert.equal(prompt.match(/冲突(?:时)?重读合并/g)?.length, 1, id);
@@ -182,7 +182,7 @@ test('implementation reads direct relationships before expanding and preserves t
 
 test('every Matt prompt carries write safeguards even without host instructions', () => {
   for (const [id, template] of Object.entries(defaultPromptConfiguration.templates)) {
-    if (id.startsWith('git.') || id.startsWith('tpl.handoff')) continue;
+    if (id.startsWith('git.') || id.startsWith('tpl.handoff') || id === 'plainReply') continue;
     const prompt = previewPromptTemplate(id, template);
     assert.match(prompt, /用户确认.*绝对.*root/, id);
     assert.match(prompt, /issue_get.*digest.*expectedDigest.*bodyDigest.*同值/, id);
@@ -193,20 +193,43 @@ test('every Matt prompt carries write safeguards even without host instructions'
   }
 });
 
-test('default prompts keep staged evidence and explanations in the relevant scenarios only', () => {
+test('manual previews distinguish explanation, original replies and the new explanation', () => {
+  const preview = id => previewPromptTemplate(id, defaultPromptConfiguration.templates[id]);
+  const plain = preview('plainReply');
+  const combined = preview('explainAndRecord');
+  const record = preview('recordReplies');
+  for (const text of [plain, combined]) {
+    assert.match(text, /最近一次实质性答复.*指定范围.*具体例子.*实际影响.*取舍.*Mermaid/);
+  }
+  assert.match(plain, /纯解释，不写票、不改文件/);
+  assert.doesNotMatch(plain, /issue_patch|humanNotes/);
+  assert.match(combined, /这次新解释原文直接追加.*展示同一份解释/);
+  assert.match(record, /上一次 Agent 回复.*指定范围.*原序.*不含用户提问.*不总结、不改写、不转换/);
+  assert.doesNotMatch(record, /最近一次实质性答复/);
+  for (const text of [combined, record]) {
+    assert.match(text, /发送本命令即授权.*规格、探索地图或子票.*唯一人读说明.*歧义先问.*原文缺失、边界异常/);
+    assert.match(text, /view=full.*nextCursor.*humanNotes.*完整附录.*结束标记前.*matt:human-notes:start.*matt:human-notes:end/);
+    assert.match(text, /不得改变状态、验收、正式决定或评论/);
+    assert.match(text, /独立读全 full.*旧内容保留.*追加一次.*不重复追加/);
+  }
+});
+
+test('ordinary previews preserve formal evidence without requesting detailed explanations or appendix edits', () => {
   const scenarios = new Set(['tpl.fix', 'tpl.implement', 'specExecute', 'tpl.grill', 'tpl.diagnose']);
   for (const [id, template] of Object.entries(defaultPromptConfiguration.templates)) {
+    if (['plainReply', 'explainAndRecord', 'recordReplies'].includes(id)) continue;
     const prompt = previewPromptTemplate(id, template);
+    assert.doesNotMatch(prompt, /通俗|大白话|真实备选及推荐理由|人读说明|有价值的问答|humanNotes|matt:human-notes|方案与决策说明（供人阅读）/, id);
     if (!scenarios.has(id)) {
-      assert.doesNotMatch(prompt, /issue_context|matt:human-notes:start/, id);
+      assert.doesNotMatch(prompt, /issue_context/, id);
       continue;
     }
     assert.match(prompt, /已确认待实施.*实施中.*已实施.*验证结果/, id);
-    assert.match(prompt, /## 执行摘要.*## Comments.*有效决定.*缺项/, id);
-    assert.match(prompt, /简单.*合写.*省略附录/, id);
-    assert.match(prompt, /最终实际.*理由.*问答.*失效/, id);
-    assert.match(prompt, /humanNotes.*bodyDigest.*expectedDigest/, id);
-    assert.match(prompt, /\n---\n<!-- matt:human-notes:start -->\n[^]*\n<!-- matt:human-notes:end -->/, id);
+    assert.match(prompt, /issue_context.*直接前置.*接入方/, id);
+    assert.match(prompt, /## 执行摘要.*## Comments.*有效决定.*验证证据.*缺项/, id);
+    assert.match(prompt, /简单.*合写/, id);
+    assert.match(prompt, /只改正式区.*原文.*评论.*附录/, id);
+    assert.match(prompt, /决定.*出处.*正式正文和摘要/, id);
     assert.match(prompt, /旧工具.*全文.*追加评论.*暂停/, id);
   }
 });
@@ -239,6 +262,7 @@ test('the template catalog covers each existing prompt entry and shared section'
     'tpl.grill', 'tpl.research', 'tpl.prototype', 'tpl.implement', 'tpl.review', 'tpl.route',
     'specSupplement', 'specSplit', 'specExecute', 'mapInspect', 'mapExecute', 'mapToSpec', 'complete',
     'tpl.handoff1', 'tpl.handoff2', 'fixate', 'suggestionReview', 'checkup',
+    'plainReply', 'explainAndRecord', 'recordReplies', 'shared.replyExplanation', 'shared.replyAppend',
     'shared.firstPrinciples', 'shared.ponytail', 'shared.investigation', 'shared.sharedTools',
   ]) assert.ok(ids.has(id), `missing prompt template ${id}`);
   assert.ok(templates.find(({ id }) => id === 'shared.firstPrinciples').usedBy.includes('新增需求 · 探索地图'));
@@ -335,6 +359,37 @@ test('Git template preview shows the draft task body followed by the representat
     '范围：全部未提交改动（含已暂存、未暂存和未跟踪，不含未解决冲突）',
     '执行时只处理上述范围内的改动。若目标失效或范围为空，请说明并停止，不得扩大范围。不推送、不改动范围外内容、不建票。',
   ].join('\n'));
+});
+
+test('template discussion resolves only grilling and preserves the entire rendered command as material', async () => {
+  const config = defaultPromptConfiguration;
+  assert.throws(() => buildTemplateDiscussionPrompt({}, 'git.commit', '/commit'), /讨论提示词/);
+  for (const [id, draft] of [
+    ['tpl.implement', config.templates['tpl.implement']],
+    ['git.commit', '/implement 立即提交。\n{{shared:firstPrinciples}}\n```\n/commit\n```'],
+  ]) {
+    const preview = previewPromptTemplate(id, draft);
+    assert.match(preview, id === 'git.commit' ? /D:\/worktrees\/example/ : /01-example\.md/);
+    const skills = [];
+    const text = await buildForClipboard(config, async name => {
+      skills.push(name);
+      return { reference: '$' + name };
+    }, current => buildTemplateDiscussionPrompt(current, id, preview));
+    assert.deepEqual(skills, ['grilling']);
+    assert.ok(text.startsWith('$grilling'));
+    assert.ok(text.endsWith('\n\n' + preview));
+    const instructions = text.slice(0, -preview.length);
+    assert.ok(instructions.includes(id));
+    assert.match(instructions, /只作.*材料.*禁止执行/);
+    assert.match(instructions, /通俗.*逐段.*MCP/);
+    assert.match(instructions, /共享片段.*本命令正文/);
+    assert.match(instructions, /候选完整预览.*语义.*成本/);
+    assert.match(instructions, /以当前命令.*实际预览.*讨论/);
+    assert.match(instructions, /正文和共享片段.*个人覆盖.*内置模板.*未保存.*无法判断/);
+    assert.match(instructions, /明确确认.*修改目标.*改动内容.*才修改.*其他入口/);
+    assert.doesNotMatch(instructions, /不处理个人覆盖|只讨论.*内置模板|确认后才修改内置模板/);
+    assert.match(instructions, /逐命令讨论.*独立地图/);
+  }
 });
 
 test('Git template preview and validation expand shared snippets without changing the panel context', () => {

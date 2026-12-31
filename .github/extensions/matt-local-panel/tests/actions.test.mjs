@@ -420,7 +420,21 @@ function ticketPromptCases() {
   ];
 }
 
-test('every built-in prompt starts with the command its card shows', () => {
+test('manual reply shortcuts copy expanded text without a slash command', () => {
+  for (const [kind, label] of [
+    ['plainReply', '大白话解释'],
+    ['explainAndRecord', '大白话解释并记录到票面'],
+    ['recordReplies', '记录对话到票面'],
+  ]) {
+    const action = buildShortcutPrompt(kind);
+    assert.equal(action.label, label);
+    assert.equal(action.command, null);
+    assert.equal(action.unavailableReason, null);
+    assertFullyExpanded(action.text);
+  }
+});
+
+test('command-based prompts start with the command its card shows', () => {
   for (const [status, labels] of ticketPromptCases()) {
     const result = buildActionPrompt(ticket({ status, labels }));
     assert.equal(result.command, result.text.split('\n', 1)[0].trim(), `${status} ${labels.join(',')}`);

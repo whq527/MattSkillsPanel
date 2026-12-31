@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createPanelServer } from '../server.mjs';
 import { deriveCardFilterView } from '../card-filter.mjs';
 import { parseMattMarkdown } from '../markdown.mjs';
-import { buildCopyPrompt } from '../prompts.mjs';
+import { buildCopyPrompt, buildForClipboard, buildTemplateDiscussionPrompt } from '../prompts.mjs';
 import { loadPromptConfiguration } from '../prompt-templates.mjs';
 import { SKILLS_DIRECTORY_ENV_VAR } from '../skills.mjs';
 
@@ -1164,6 +1164,38 @@ test('the sort chips split parent and child controls under the Label group and u
   assert.match(client, /cardSort = cardSortOf\(\);/);
 });
 
+test('discussion copies the displayed preview only while it remains current', async () => {
+  const client = await readFile(path.join(extensionDirectory, 'client.js'), 'utf8');
+  const slice = (start, end) => client.slice(client.indexOf(start), client.indexOf(end));
+  const button = { disabled: true };
+  const preview = { textContent: '/commit\n仅作为示例\n' };
+  const writes = [];
+  const host = {
+    transport: { getSkillReference: async name => ({ reference: '$' + name }) },
+    writeClipboard: async text => writes.push(text),
+  };
+  const editor = new Function(
+    'host', 'promptConfiguration', 'promptTemplateDiscussButton', 'promptTemplatePreview',
+    'buildForClipboard', 'buildTemplateDiscussionPrompt', 'setNotice',
+    `let selectedPromptTemplate = 'git.commit', promptPreviewRequest = 1;
+     ${slice('async function discussPromptTemplate', 'async function savePromptDraft')}
+     ${slice('async function writeClipboard', 'async function copySkillCommand')}
+     ${slice('async function copyPreparedPrompt', 'async function copyObjectAction')}
+     return { discuss: discussPromptTemplate, invalidate() { promptPreviewRequest++; } };`,
+  )(host, defaultPromptConfiguration, button, preview, buildForClipboard, buildTemplateDiscussionPrompt,
+    (message, error) => { if (error) assert.fail(message); });
+  await editor.discuss();
+  button.disabled = false;
+  const pending = editor.discuss();
+  editor.invalidate();
+  await pending;
+  assert.deepEqual(writes, []);
+  await editor.discuss();
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].startsWith('$grilling'));
+  assert.ok(writes[0].endsWith('\n\n' + preview.textContent));
+});
+
 test('the prompt-template editor exposes explicit save, cancel and preview controls', async (t) => {
   const panel = await createPanel(t);
   const html = await (await fetch(new URL('/', panel.url))).text();
@@ -1182,6 +1214,10 @@ test('the prompt-template editor exposes explicit save, cancel and preview contr
   assert.match(html, /<summary>占位符说明<\/summary>/);
   assert.match(html, /\{repo\}.*当前项目根目录/);
   assert.match(html, /id="prompt-template-preview-button"/);
+  assert.match(promptTemplateView, /id="prompt-template-discuss"[^>]*disabled>讨论此模板<\/button>/);
+  assert.match(client, /promptTemplateDiscussButton\.addEventListener\('click', discussPromptTemplate\)/);
+  assert.match(client, /promptTemplateDiscussButton\.disabled = promptEditorBusy \|\| previewedDraft !== promptDraft/);
+  assert.match(client, /promptTemplateDiscussButton\.hidden = id\.startsWith\('shared\.'\)/);
   assert.match(html, /id="prompt-template-save"/);
   assert.match(html, /id="prompt-template-cancel"/);
   assert.doesNotMatch(promptTemplateView, /恢复默认/);
@@ -1217,11 +1253,18 @@ test('compact two-row toolbar: row one keeps the directory, tabs and right-end t
   assert.doesNotMatch(primaryRow, /id="refresh-workspace"/, '刷新已移入第二行');
   assert.doesNotMatch(primaryRow, /id="primary-tabs"/, '一级视图标签已移入第二行');
 
-  // 第二行：刷新始终在首位，随后是任务/文档/Git、新增需求、新增 Bug；末四项由「更多操作」收放同一批按钮。
+  // 第二行：刷新始终在首位，随后是任务/文档/Git、新增需求、新增 Bug；快捷操作由「更多操作」收放同一批按钮。
   const shortcutIds = [
     'refresh-workspace', 'primary-tabs', 'tab-tasks', 'tab-docs', 'tab-git', 'tab-todos',
-    'new-requirement', 'new-bug', 'toolbar-more-toggle', 'handoff', 'fixate', 'suggestionReview', 'checkup',
+    'new-requirement', 'new-bug', 'toolbar-more-toggle',
+    'plainReply', 'reply-toggle', 'explainAndRecord', 'recordReplies', 'handoff', 'fixate', 'suggestionReview', 'checkup',
   ];
+  assert.match(shortcutsRow, /id="reply-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="explainAndRecord"/);
+  assert.match(shortcutsRow, /id="explainAndRecord" hidden[^>]*>大白话解释并记录到票面/);
+  assert.match(client, /for \(const kind of \['plainReply', 'explainAndRecord', 'recordReplies'\]\)[^]*?void copyShortcut\(kind\)/);
+  assert.match(client, /!explainAndRecord.hidden\) \{\s*event.preventDefault\(\);\s*setReplyExpanded\(false\);\s*replyToggle.focus/);
+  assert.match(styles, /#explainAndRecord \{ position: static; grid-column: 1 \/ -1;/);
+
   assert.match(shortcutsRow, /id="suggestionReview"[^>]*aria-label="建议盘点"/);
   assert.match(client, /suggestionReviewButton\.addEventListener\('click', \(\) => void copyShortcut\('suggestionReview'\)\)/);
   let previous = -1;
@@ -1247,14 +1290,14 @@ test('compact two-row toolbar: row one keeps the directory, tabs and right-end t
   assert.match(styles, /\.toolbar-primary-row \{ flex-wrap: nowrap; gap: 6px; min-width: 0; \}/, '第一行不换行且间距更紧凑');
   assert.match(styles, /\.toolbar \{[^}]*container-type: inline-size;[^}]*container-name: toolbar-compact;/s, '第二行按顶栏自身宽度收拢');
   assert.match(styles, /\.toolbar-more \{ display: contents; \}/, '宽栏时更多操作不占额外节点');
-  assert.match(styles, /\.toolbar-overflow-menu \{ display: contents; \}/, '宽栏时末四项直接在第二行内联显示');
+  assert.match(styles, /\.toolbar-overflow-menu \{ display: contents; \}/, '宽栏时快捷操作直接在第二行内联显示');
   const collapseStyles = styles.slice(
-    styles.indexOf('@container toolbar-compact (max-width: 820px)'),
+    styles.indexOf('@container toolbar-compact (max-width: 1100px)'),
     styles.indexOf('@container toolbar-compact (max-width: 620px)'),
   );
   assert.match(collapseStyles, /\.toolbar-more \{ position: relative; display: flex; flex: none; \}/, '先收拢为更多操作按钮');
   assert.match(collapseStyles, /\.toolbar-more-toggle \{ display: inline-flex; \}/);
-  assert.match(collapseStyles, /\.toolbar-more\.is-open \.toolbar-overflow-menu \{ display: grid; \}/, '菜单展开时才显示末四项');
+  assert.match(collapseStyles, /\.toolbar-more\.is-open \.toolbar-overflow-menu \{ display: grid; \}/, '菜单展开时才显示快捷操作');
   const iconStyles = styles.slice(
     styles.indexOf('@container toolbar-compact (max-width: 620px)'),
     styles.indexOf('@container toolbar-compact (max-width: 440px)'),
@@ -1274,8 +1317,8 @@ test('compact two-row toolbar: row one keeps the directory, tabs and right-end t
   assert.doesNotMatch(client, /renderRecentWorkspacesMenu|toggleRecentWorkspacesMenu|directorySwitchButton|directoryOpenButton/);
   assert.match(client, /toolbarMoreToggle\.addEventListener\('click', toggleToolbarMoreMenu\);/);
   assert.match(client, /function closeToolbarMoreMenu\(restoreFocus = false\)/);
-  assert.match(client, /toolbarMoreMenu\.addEventListener\('click', \(event\) => \{\s*if \(event\.target\.closest\?\.\('\.toolbar-button'\)\) closeToolbarMoreMenu\(false\);\s*\}\);/);
-  assert.match(client, /if \(toolbarMoreOpen && !toolbarMore\.contains\(target\)\) closeToolbarMoreMenu\(false\);/);
+  assert.match(client, /toolbarMoreMenu\.addEventListener\('click', \(event\) => \{\s*if \(event\.target !== replyToggle && event\.target\.closest\?\.\('\.toolbar-button'\)\) closeToolbarMoreMenu\(false\);\s*\}\);/);
+  assert.match(client, /if \(\(toolbarMoreOpen \|\| !explainAndRecord\.hidden\) && !toolbarMore\.contains\(target\)\) closeToolbarMoreMenu\(false\);/);
   assert.match(client, /toolbarResizeObserver\.observe\(toolbarMore\.closest\('\.toolbar'\)\);/);
 });
 

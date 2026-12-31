@@ -37,6 +37,9 @@ export const SHORTCUT_LABELS = Object.freeze({
   handoff2: '交接（读交接文档）',
   fixate: '沉淀',
   suggestionReview: '建议盘点',
+  plainReply: '大白话解释',
+  explainAndRecord: '大白话解释并记录到票面',
+  recordReplies: '记录对话到票面',
   checkup: '体检',
 });
 
@@ -439,7 +442,7 @@ export function handoffTimestamp(date = new Date()) {
 export function buildShortcutPrompt(kind, options = {}, configuration) {
   if (Object.hasOwn(OTHER_TEMPLATES, kind)) {
     const template = OTHER_TEMPLATES[kind];
-    return describeAction(kind, SHORTCUT_LABELS[kind], template.template, {}, configuration);
+    return describeAction(kind, SHORTCUT_LABELS[kind], template.template, {}, configuration, template);
   }
   if (kind !== 'handoff' && kind !== 'handoff1' && kind !== 'handoff2') {
     return unavailable(`未知的独立动作「${kind}」，没有复制任何内容。`);

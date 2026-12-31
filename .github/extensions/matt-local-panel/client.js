@@ -1,5 +1,5 @@
 import { buildActionPrompt, buildMapAdvancePrompt, buildMapToSpecPrompt, buildParentClosePrompt, buildSpecImplementPrompt, buildSpecSplitPrompt, buildSpecSupplementPrompt, buildShortcutPrompt, handoffTimestamp } from './actions.mjs';
-import { buildCopyPrompt, buildForClipboard, ENTRY_CARD_COPY } from './prompts.mjs';
+import { buildCopyPrompt, buildForClipboard, buildTemplateDiscussionPrompt, ENTRY_CARD_COPY } from './prompts.mjs';
 import { classifyRefreshChange } from './refresh-change.mjs';
 import {
   anyParentExpanded, deriveCardFilterView, extraCompletedCardIds, filterCandidateIds, renderedCardIds, viewVisibleIds,
@@ -200,6 +200,8 @@ const noticeRegion = document.getElementById('notice-region');
 const noticeDismiss = document.getElementById('notice-dismiss');
 const noticeAnnouncer = document.getElementById('notice-announcer');
 const reorderAnnouncer = document.getElementById('reorder-announcer');
+const replyToggle = document.getElementById('reply-toggle');
+const explainAndRecord = document.getElementById('explainAndRecord');
 const toolbarMore = document.getElementById('toolbar-more');
 const toolbarMoreToggle = document.getElementById('toolbar-more-toggle');
 const toolbarMoreMenu = document.getElementById('toolbar-more-menu');
@@ -245,6 +247,7 @@ const promptTemplateEditor = document.getElementById('prompt-template-editor');
 const promptTemplatePreview = document.getElementById('prompt-template-preview');
 const promptTemplatePreviewError = document.getElementById('prompt-template-preview-error');
 const promptTemplatePreviewButton = document.getElementById('prompt-template-preview-button');
+const promptTemplateDiscussButton = document.getElementById('prompt-template-discuss');
 const promptTemplateSaveButton = document.getElementById('prompt-template-save');
 const promptTemplateCancelButton = document.getElementById('prompt-template-cancel');
 
@@ -907,7 +910,13 @@ function setNotice(message, isError = false, explicitKind = '') {
   if (policy.durationMs !== null) noticeTimer = window.setTimeout(clearNotice, policy.durationMs);
 }
 
+function setReplyExpanded(open) {
+  explainAndRecord.hidden = !open;
+  replyToggle.setAttribute('aria-expanded', String(open));
+}
+
 function closeToolbarMoreMenu(restoreFocus = false) {
+  setReplyExpanded(false);
   if (!toolbarMoreOpen) return;
   toolbarMoreOpen = false;
   toolbarMore.classList.remove('is-open');
@@ -1874,6 +1883,7 @@ function promptTemplateIsDirty() {
 
 function updatePromptEditorButtons() {
   promptTemplatePreviewButton.disabled = promptEditorBusy;
+  promptTemplateDiscussButton.disabled = promptEditorBusy || previewedDraft !== promptDraft;
   promptTemplateCancelButton.disabled = promptEditorBusy;
   promptTemplateSaveButton.disabled = promptEditorBusy
     || !promptTemplateIsDirty()
@@ -1964,6 +1974,7 @@ function selectPromptTemplate(id) {
   if (!item) return;
 
   selectedPromptTemplate = id;
+  promptTemplateDiscussButton.hidden = id.startsWith('shared.');
   promptDraft = item.text;
   promptBaseline = item.text;
   previewedDraft = null;
@@ -2053,6 +2064,20 @@ async function previewPromptDraft() {
       promptEditorBusy = false;
       updatePromptEditorButtons();
     }
+  }
+}
+
+async function discussPromptTemplate() {
+  if (promptTemplateDiscussButton.hidden || promptTemplateDiscussButton.disabled) return;
+  const id = selectedPromptTemplate;
+  const request = promptPreviewRequest;
+  const preview = promptTemplatePreview.textContent;
+  try {
+    const text = await prepareCopy(config => buildTemplateDiscussionPrompt(config, id, preview));
+    if (request !== promptPreviewRequest) return;
+    await copyPreparedPrompt({ text }, '讨论此模板');
+  } catch (error) {
+    setNotice(`无法生成模板讨论提示词：${error.message}`, true);
   }
 }
 
@@ -10416,6 +10441,7 @@ promptTemplateEditor.addEventListener('input', () => {
   updatePromptEditorButtons();
 });
 promptTemplatePreviewButton.addEventListener('click', () => void previewPromptDraft());
+promptTemplateDiscussButton.addEventListener('click', discussPromptTemplate);
 promptTemplateSaveButton.addEventListener('click', () => void savePromptDraft());
 promptTemplateCancelButton.addEventListener('click', closePromptTemplateEditor);
 bugButton.addEventListener('click', () => void copyPrompt('newBugWayfinder', '新增 Bug'));
@@ -10424,9 +10450,17 @@ fixateButton.addEventListener('click', () => void copyShortcut('fixate'));
 suggestionReviewButton.addEventListener('click', () => void copyShortcut('suggestionReview'));
 checkupButton.addEventListener('click', () => void copyShortcut('checkup'));
 noticeDismiss.addEventListener('click', clearNotice);
+replyToggle.addEventListener('click', () => setReplyExpanded(explainAndRecord.hidden));
+for (const kind of ['plainReply', 'explainAndRecord', 'recordReplies']) {
+  document.getElementById(kind).addEventListener('click', () => {
+    if (toolbarMoreOpen) toolbarMoreToggle.focus();
+    else if (kind === 'explainAndRecord') replyToggle.focus();
+    void copyShortcut(kind);
+  });
+}
 toolbarMoreToggle.addEventListener('click', toggleToolbarMoreMenu);
 toolbarMoreMenu.addEventListener('click', (event) => {
-  if (event.target.closest?.('.toolbar-button')) closeToolbarMoreMenu(false);
+  if (event.target !== replyToggle && event.target.closest?.('.toolbar-button')) closeToolbarMoreMenu(false);
 });
 window.addEventListener('resize', () => {
   closeToolbarMoreMenu(false);
@@ -10498,7 +10532,8 @@ document.addEventListener('pointerdown', (event) => {
     gitState.worktreeMenuOpen = false;
     renderGitView();
   }
-  if (toolbarMoreOpen && !toolbarMore.contains(target)) closeToolbarMoreMenu(false);
+  // 窄屏子菜单占一行，按下其他菜单项时等 click 后再收起，避免按钮移位。
+  if ((toolbarMoreOpen || !explainAndRecord.hidden) && !toolbarMore.contains(target)) closeToolbarMoreMenu(false);
   if (cardFilterSections.extra && !cardFilterControls.contains(target)) closeCardFilterMoreMenu(false);
 });
 
@@ -10536,6 +10571,10 @@ document.addEventListener('keydown', (event) => {
     } else if (cardFilterSections.extra) {
       event.preventDefault();
       closeCardFilterMoreMenu(true);
+    } else if (!explainAndRecord.hidden) {
+      event.preventDefault();
+      setReplyExpanded(false);
+      replyToggle.focus();
     } else if (toolbarMoreOpen) {
       event.preventDefault();
       closeToolbarMoreMenu(true);
