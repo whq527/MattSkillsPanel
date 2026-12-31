@@ -1,4 +1,7 @@
 // 「待办」一级视图的纯函数与状态迁移：无 DOM、无 Node 依赖，浏览器与测试共用。
+import { splitTodoSourceLines } from './todo-source-lines.mjs';
+
+export { splitTodoSourceLines };
 
 export const TODO_FILTERS = Object.freeze(['all', 'pending', 'linked']);
 
@@ -33,6 +36,7 @@ export function createTodoViewState() {
     pendingDelete: null, // null | { id, title }
     deleteError: null,
     saving: false,
+    conflict: null, // null | { kind, args, draft, latest, loading, error }
     request: 0,
   };
 }
@@ -55,6 +59,7 @@ export function resetTodoViewState(state) {
   state.pendingDelete = null;
   state.deleteError = null;
   state.saving = false;
+  state.conflict = null;
   state.request += 1;
   return state;
 }
@@ -125,13 +130,24 @@ function normalizeItem(item) {
   };
 }
 
+function snapshotTodoPayload(payload) {
+  return {
+    exists: Boolean(payload?.exists),
+    digest: typeof payload?.digest === 'string' ? payload.digest : null,
+    text: typeof payload?.text === 'string' ? payload.text : '',
+    diagnostics: Array.isArray(payload?.diagnostics) ? payload.diagnostics.map((entry) => ({ ...entry })) : [],
+    items: Array.isArray(payload?.items) ? payload.items.map(normalizeItem) : [],
+  };
+}
+
 // 只接受入口传入的列表快照；保留仍在清单中的编辑草稿和删除确认。
 export function applyTodoList(state, payload) {
-  state.exists = Boolean(payload?.exists);
-  state.digest = typeof payload?.digest === 'string' ? payload.digest : null;
-  state.text = typeof payload?.text === 'string' ? payload.text : '';
-  state.diagnostics = Array.isArray(payload?.diagnostics) ? payload.diagnostics : [];
-  state.items = Array.isArray(payload?.items) ? payload.items.map(normalizeItem) : [];
+  const snapshot = snapshotTodoPayload(payload);
+  state.exists = snapshot.exists;
+  state.digest = snapshot.digest;
+  state.text = snapshot.text;
+  state.diagnostics = snapshot.diagnostics;
+  state.items = snapshot.items;
   state.status = 'ready';
   state.error = null;
   if (state.editing && !state.items.some((item) => item.id === state.editing.id)) {
@@ -184,6 +200,57 @@ export function todoCanWrite(state) {
   if (state.status !== 'ready') return false;
   if (state.diagnostics.length) return false;
   return state.digest === 'absent' || (typeof state.digest === 'string' && TODO_DIGEST.test(state.digest));
+}
+
+export function todoErrorLines(state) {
+  const diagnostics = Array.isArray(state?.diagnostics) ? state.diagnostics : [];
+  return [...new Set(diagnostics
+    .map((entry) => entry?.line)
+    .filter((line) => Number.isInteger(line) && line > 0))]
+    .sort((left, right) => left - right);
+}
+
+export function firstTodoErrorLine(state) {
+  return todoErrorLines(state)[0] ?? null;
+}
+
+export function todoSourceLines(state) {
+  const errors = new Set(todoErrorLines(state));
+  return splitTodoSourceLines(state?.text).map((line) => ({ ...line, error: errors.has(line.number) }));
+}
+
+// 原文复制只给 Markdown 正文，不带任何行号或行号列。
+export function todoSourceCopyText(state) {
+  return typeof state?.text === 'string' ? state.text : '';
+}
+
+function diagnosticText(entry) {
+  const message = typeof entry?.message === 'string' && entry.message.trim()
+    ? entry.message.trim().replace(/[。.]+$/, '')
+    : '内容不符合格式';
+  return Number.isInteger(entry?.line) && entry.line > 0 ? `第 ${entry.line} 行：${message}` : message;
+}
+
+export function todoDiagnosticSummary(state) {
+  const diagnostics = Array.isArray(state?.diagnostics) ? state.diagnostics : [];
+  return [
+    ...diagnostics.map((entry) => `${diagnosticText(entry)}。`),
+    '结构化写入已暂停；请修复 .scratch/todos.md 后点击「刷新」。',
+  ].join('\n');
+}
+
+export function todoRepairPrompt(state) {
+  const diagnostics = Array.isArray(state?.diagnostics) ? state.diagnostics : [];
+  const detail = diagnostics.length
+    ? diagnostics.map((entry) => `- ${diagnosticText(entry)}`).join('\n')
+    : '- 清单内容无法解析。';
+  return [
+    '请检查当前项目 .scratch/todos.md（待办清单）的 Markdown 结构。',
+    '结构诊断：',
+    detail,
+    '请先分析并说明修复方案；确认后仅修复结构，保留原有条目内容、备注、引用与未修改的原文排版，不要重排、补写或删除条目。',
+    '修复后请重新读取并核对清单可正常解析，再回到面板点击「刷新」。',
+  ].join('\n');
 }
 
 export function setTodoFilter(state, filter) {
@@ -267,6 +334,7 @@ export function todoWriteSucceeded(state, kind, result) {
   if (!result || result.status !== 'saved') return false;
   const data = result.data ?? {};
   if (typeof data.digestAfter === 'string') state.digest = data.digestAfter;
+  state.conflict = null;
   if (kind === 'create') {
     state.quickTitle = '';
     state.quickError = null;
@@ -298,4 +366,129 @@ export function todoWriteFailed(state, kind, message) {
   else if (kind === 'patch') state.editingError = text;
   else if (kind === 'delete') state.deleteError = text;
   return text;
+}
+
+export function isTodoConflict(result) {
+  return Boolean(result && result.status !== 'saved' && result.data?.execution === 'conflict');
+}
+
+// 冲突开始时只记录草稿快照和已提交意图，不清理任何输入；最新内容由独立读取补齐。
+export function beginTodoConflict(state, kind, args) {
+  if (!['create', 'patch', 'delete'].includes(kind)) return null;
+  const input = args && typeof args === 'object' ? { ...args } : {};
+  let draft;
+  if (kind === 'create') {
+    draft = { kind, title: String(input.title ?? state.quickTitle ?? ''), notes: '' };
+  } else if (kind === 'patch') {
+    const editing = state.editing?.id === input.id ? state.editing : null;
+    draft = {
+      kind,
+      id: String(input.id ?? editing?.id ?? ''),
+      title: String(editing?.title ?? input.title ?? ''),
+      notes: String(editing?.notes ?? input.notes ?? ''),
+    };
+  } else {
+    const item = state.items.find((entry) => entry.id === input.id);
+    draft = {
+      kind,
+      id: String(input.id ?? ''),
+      title: String(state.pendingDelete?.id === input.id
+        ? state.pendingDelete.title
+        : (item?.title ?? state.pendingDelete?.title ?? input.id ?? '')),
+      notes: '',
+    };
+  }
+  state.conflict = { kind, args: input, draft, latest: null, loading: true, error: null };
+  return state.conflict;
+}
+
+export function applyTodoConflictLatest(state, payload) {
+  if (!state.conflict) return null;
+  const latest = snapshotTodoPayload(payload);
+  // 最新清单可能删掉了对应条目或暂时无法解析；核对期间保留冲突草稿，由用户决定返回还是重试。
+  const editing = state.editing;
+  const editingError = state.editingError;
+  const pendingDelete = state.pendingDelete;
+  const deleteError = state.deleteError;
+  applyTodoList(state, latest);
+  state.editing = editing;
+  state.editingError = editingError;
+  state.pendingDelete = pendingDelete;
+  state.deleteError = deleteError;
+  state.conflict.latest = latest;
+  state.conflict.loading = false;
+  state.conflict.error = null;
+  return state.conflict;
+}
+
+export function failTodoConflict(state, message) {
+  if (!state.conflict) return null;
+  state.conflict.loading = false;
+  state.conflict.error = typeof message === 'string' && message.trim()
+    ? message.trim()
+    : '无法读取最新清单。';
+  return state.conflict;
+}
+
+// 只有已重新读取到合法最新指纹、结构正常且目标仍存在时才允许重试；创建允许 absent，其余必须为整文件指纹。
+export function todoConflictRetry(state) {
+  const conflict = state.conflict;
+  if (!conflict || conflict.loading || !conflict.latest) return null;
+  if (conflict.latest.diagnostics.length) return null;
+  if (conflict.kind !== 'create' && !conflict.latest.items.some((item) => item.id === conflict.draft.id)) return null;
+  const digest = conflict.latest.digest;
+  const valid = typeof digest === 'string' && (TODO_DIGEST.test(digest) || (conflict.kind === 'create' && digest === 'absent'));
+  if (!valid) return null;
+  return { kind: conflict.kind, args: { ...conflict.args, expectedDigest: digest } };
+}
+
+export function dismissTodoConflict(state) {
+  const conflict = state.conflict;
+  state.conflict = null;
+  if (conflict?.kind === 'delete' && state.pendingDelete && !state.items.some((item) => item.id === state.pendingDelete.id)) {
+    state.pendingDelete = null;
+    state.deleteError = null;
+  }
+  return state;
+}
+
+export function todoConflictView(state) {
+  const conflict = state?.conflict;
+  if (!conflict) return null;
+  const { draft, latest } = conflict;
+  const kindLabel = draft.kind === 'create' ? '新增待办' : draft.kind === 'patch' ? '编辑待办' : '删除待办';
+  const targetMissing = Boolean(latest && !latest.diagnostics.length && draft.kind !== 'create'
+    && !latest.items.some((item) => item.id === draft.id));
+  const retry = todoConflictRetry(state);
+  let message;
+  if (latest && targetMissing) message = '已重新读取最新清单。这条待办已不在最新清单中（可能已被其他会话删除），本次操作无法继续；草稿仍会保留。';
+  else if (latest) message = '已重新读取最新清单。请核对最新内容与草稿；可返回继续编辑，或核对后用最新指纹重试。';
+  else if (conflict.error) message = '无法读取最新内容；草稿已保留，可返回继续编辑。';
+  else message = '正在重新读取最新清单…';
+  const error = conflict.error
+    || (latest?.diagnostics?.length ? '最新清单结构异常，已暂停写入；请先修复并刷新，草稿已保留。' : '')
+    || (targetMissing ? (draft.kind === 'delete' ? '最新清单中已没有这条待办，无需重试删除。' : '最新清单中已没有这条待办，无法重试本次修改；草稿已保留，可返回后继续编辑。') : '');
+  return {
+    heading: '清单已被其他会话修改 · 本次未保存',
+    message,
+    loading: Boolean(conflict.loading),
+    error,
+    canRetry: Boolean(retry),
+    retryLabel: draft.kind === 'delete' ? '已核对，重新删除' : '已核对，重试保存',
+    dismissLabel: '返回继续编辑',
+    draft: {
+      kind: draft.kind,
+      kindLabel,
+      id: draft.id || '',
+      title: draft.title,
+      notes: draft.notes || '',
+    },
+    latest: latest ? {
+      exists: latest.exists,
+      digest: latest.digest,
+      text: latest.text,
+      diagnostics: latest.diagnostics,
+      items: latest.items.map((item) => todoCardView(item)),
+    } : null,
+  };
 }

@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseTodos } from '../todo-markdown.mjs';
 import {
-  TODO_FILTERS, TODO_FILTER_LABELS, applyTodoList, applyTodoRoot, beginTodoEdit, cancelTodoDelete,
-  cancelTodoEdit, createTodoViewState, groupTodoItems, prepareTodoCreate, prepareTodoDelete,
-  prepareTodoPatch, requestTodoDelete, resetTodoViewState, setTodoFilter, todoCanWrite, todoCardView,
-  todoCounts, todoEmptyMessage, todoWriteFailed, todoWriteSucceeded, updateTodoEdit,
+  TODO_FILTERS, TODO_FILTER_LABELS, applyTodoConflictLatest, applyTodoList, applyTodoRoot, beginTodoConflict,
+  beginTodoEdit, cancelTodoDelete, cancelTodoEdit, createTodoViewState, dismissTodoConflict, failTodoConflict,
+  firstTodoErrorLine, groupTodoItems, isTodoConflict, prepareTodoCreate, prepareTodoDelete, prepareTodoPatch,
+  requestTodoDelete, resetTodoViewState, setTodoFilter, splitTodoSourceLines, todoCanWrite, todoCardView,
+  todoConflictRetry, todoConflictView, todoCounts, todoDiagnosticSummary, todoEmptyMessage, todoErrorLines,
+  todoRepairPrompt, todoSourceCopyText, todoSourceLines, todoWriteFailed, todoWriteSucceeded, updateTodoEdit,
 } from '../todo-view-state.mjs';
 
 const ID = '000000000001';
@@ -302,4 +305,371 @@ test('快记、编辑与删除确认：成功后清理对应草稿，失败保�
   assert.equal(state.deleteError, null);
   assert.equal(state.digest, 'c'.repeat(64));
   assert.equal(requestTodoDelete(state, ID), false);
+});
+
+test('结构异常按实际源行定位首错，原文复制不带行号，修复提示词带诊断与保真要求', () => {
+  const broken = [
+    '\uFEFF# 待办清单',
+    '',
+    `## [${ID}] 第一条`,
+    '',
+    'Source: manual',
+    `Created: ${TIME}`,
+    `Updated: ${TIME}`,
+    '',
+    '### 备注',
+    '',
+    '保留原文',
+    '',
+    '<!-- todo:end -->',
+    '',
+    `## [${ID2}] 未结束条目`,
+    '',
+    'Source: manual',
+    '',
+  ].join('\r\n');
+  const parsed = parseTodos(broken);
+  assert.ok(parsed.diagnostics.length > 0);
+  const diagnostics = parsed.diagnostics.map((entry) => ({ ...entry }));
+  // 解析器给出的行号指向第二个条目标题所在物理行（含前面的空行与换行）。
+  assert.equal(diagnostics[0].line, 15);
+  assert.match(diagnostics[0].message, /缺少结束标记/);
+  assert.deepEqual(parsed.records.map((record) => record.item.id), [ID]);
+
+  const state = readyState({
+    exists: true,
+    digest: HASH,
+    text: broken,
+    diagnostics,
+    items: parsed.records.map((record) => record.item),
+  });
+  const lines = todoSourceLines(state);
+  assert.equal(lines.length, 17, '末尾换行不额外生成空行');
+  assert.equal(lines[0].number, 1);
+  assert.equal(lines[0].text, '# 待办清单', 'BOM 不进入正文与行号');
+  assert.equal(lines[1].number, 2);
+  assert.equal(lines[1].text, '');
+  assert.equal(lines[2].text, `## [${ID}] 第一条`);
+  assert.equal(lines[14].number, 15);
+  assert.equal(lines[14].text, `## [${ID2}] 未结束条目`);
+  assert.equal(lines[14].error, true);
+  assert.equal(lines.filter((line) => line.error).length, todoErrorLines(state).length);
+  assert.equal(firstTodoErrorLine(state), 15);
+  assert.deepEqual(todoErrorLines(state), [15]);
+
+  // 诊断顺序打乱后首错仍取最小行号，高亮行与提示行号一致。
+  const reversed = { ...state, diagnostics: [{ line: 15, message: '后一错误' }, { line: 3, message: '前一错误' }] };
+  assert.deepEqual(todoErrorLines(reversed), [3, 15]);
+  assert.equal(firstTodoErrorLine(reversed), 3);
+  assert.deepEqual(todoSourceLines(reversed).filter((line) => line.error).map((line) => line.number), [3, 15]);
+  assert.equal(todoSourceLines(reversed).find((line) => line.number === 15).text, `## [${ID2}] 未结束条目`);
+  assert.equal(firstTodoErrorLine(readyState()), null);
+
+  // 原文复制等于源文本，不含行号列。
+  assert.equal(todoSourceCopyText(state), broken);
+  assert.doesNotMatch(todoSourceCopyText(state), /^\s*15\s/m);
+  assert.equal(todoSourceCopyText({ text: null }), '');
+
+  // 摘要与修复提示词使用同一行号与诊断。
+  assert.match(todoDiagnosticSummary(state), /第 15 行：缺少结束标记/);
+  assert.match(todoDiagnosticSummary(state), /结构化写入已暂停/);
+  const prompt = todoRepairPrompt(state);
+  assert.match(prompt, /\.scratch\/todos\.md/);
+  assert.match(prompt, /第 15 行：缺少结束标记/);
+  assert.match(prompt, /保留原有条目内容、备注、引用/);
+  assert.match(prompt, /「刷新」/);
+  assert.equal(state.text, broken);
+  assert.equal(todoCanWrite(state), false);
+
+  // 非诊断文本按同样规则拆分：单个换行结尾不多编号，CR-only 也算行。
+  assert.deepEqual(splitTodoSourceLines('a\rb\n\nc\n').map((line) => [line.number, line.text]), [
+    [1, 'a'], [2, 'b'], [3, ''], [4, 'c'],
+  ]);
+});
+
+test('异常期间停写，修复后刷新恢复卡片与可写状态', () => {
+  const state = readyState({
+    exists: true,
+    digest: HASH,
+    text: '坏内容',
+    diagnostics: [{ line: 1, message: '缺少结束标记' }],
+    items: [],
+  });
+  assert.equal(todoCanWrite(state), false);
+  state.quickTitle = '异常期间草稿';
+  assert.equal(prepareTodoCreate(state).ok, false);
+  assert.equal(beginTodoEdit(state, ID), false);
+  assert.equal(requestTodoDelete(state, ID), false);
+  assert.match(todoDiagnosticSummary(state), /第 1 行/);
+
+  // 修复后重新读取：诊断清空，卡片与写入同时恢复。
+  applyTodoList(state, {
+    exists: true,
+    digest: 'b'.repeat(64),
+    text: '修好的内容',
+    diagnostics: [],
+    items: [item({ title: '恢复的卡片' })],
+  });
+  assert.deepEqual(state.diagnostics, []);
+  assert.deepEqual(state.items.map((entry) => entry.title), ['恢复的卡片']);
+  assert.equal(state.text, '修好的内容');
+  assert.equal(todoCanWrite(state), true);
+  assert.equal(todoEmptyMessage(state), '');
+  assert.deepEqual(prepareTodoCreate(state), {
+    ok: true,
+    args: { title: '异常期间草稿', expectedDigest: 'b'.repeat(64) },
+  });
+  assert.equal(beginTodoEdit(state, ID), true);
+});
+
+test('保存冲突保留草稿、并列展示最新内容并用最新指纹重试', () => {
+  const state = readyState({ items: [item({ title: '原标题', notes: '原备注' })] });
+  assert.equal(beginTodoEdit(state, ID), true);
+  updateTodoEdit(state, { title: '我的改稿', notes: '第一行\n第二行' });
+  const prepared = prepareTodoPatch(state);
+  assert.equal(prepared.ok, true);
+  const conflictResult = {
+    status: 'rejected',
+    message: '清单版本冲突，请重新读取。',
+    data: { id: ID, operation: 'patch', execution: 'conflict', digestBefore: HASH, digestAfter: null },
+  };
+  assert.equal(isTodoConflict(conflictResult), true);
+  assert.equal(isTodoConflict({ status: 'saved', data: { execution: 'conflict' } }), false);
+  assert.equal(isTodoConflict({ status: 'rejected', data: { execution: 'not_executed' } }), false);
+  assert.equal(isTodoConflict(null), false);
+
+  const conflict = beginTodoConflict(state, 'patch', prepared.args);
+  assert.ok(conflict);
+  assert.equal(state.editing.title, '我的改稿');
+  assert.equal(state.editing.notes, '第一行\n第二行');
+  let view = todoConflictView(state);
+  assert.equal(view.loading, true);
+  assert.equal(view.canRetry, false);
+  assert.equal(view.latest, null);
+  assert.equal(view.draft.kindLabel, '编辑待办');
+  assert.equal(view.draft.title, '我的改稿');
+  assert.equal(view.draft.notes, '第一行\n第二行');
+  assert.equal(todoConflictRetry(state), null);
+
+  const latestDigest = 'c'.repeat(64);
+  applyTodoConflictLatest(state, {
+    exists: true,
+    digest: latestDigest,
+    text: '最新原文',
+    diagnostics: [],
+    items: [item({ title: '其他会话标题', notes: '其他会话备注', updatedAt: '2026-02-03T04:05:06.000Z' })],
+  });
+  assert.equal(state.digest, latestDigest);
+  assert.equal(state.editing.title, '我的改稿', '最新内容落地不覆盖草稿');
+  assert.equal(state.editing.notes, '第一行\n第二行');
+  view = todoConflictView(state);
+  assert.equal(view.loading, false);
+  assert.equal(view.canRetry, true);
+  assert.equal(view.latest.digest, latestDigest);
+  assert.equal(view.latest.items[0].title, '其他会话标题');
+  assert.equal(view.latest.items[0].notes, '其他会话备注');
+  assert.equal(view.draft.title, '我的改稿');
+  assert.equal(view.draft.notes, '第一行\n第二行');
+  assert.match(view.retryLabel, /重试保存/);
+  assert.match(view.dismissLabel, /返回继续编辑/);
+  const retry = todoConflictRetry(state);
+  assert.deepEqual(retry, {
+    kind: 'patch',
+    args: { id: ID, expectedDigest: latestDigest, title: '我的改稿', notes: '第一行\n第二行' },
+  });
+
+  // 返回继续编辑：草稿仍在，后续保存使用已读到的最新指纹。
+  dismissTodoConflict(state);
+  assert.equal(state.conflict, null);
+  assert.equal(state.editing.title, '我的改稿');
+  assert.deepEqual(prepareTodoPatch(state).args.expectedDigest, latestDigest);
+
+  // 再次冲突后重试成功：清理草稿、冲突状态并采用新指纹。
+  beginTodoConflict(state, 'patch', prepareTodoPatch(state).args);
+  applyTodoConflictLatest(state, {
+    exists: true,
+    digest: 'd'.repeat(64),
+    text: '',
+    diagnostics: [],
+    items: [item({ title: '再次变化', notes: '再次变化的备注' })],
+  });
+  assert.equal(state.editing.title, '我的改稿');
+  assert.equal(todoWriteSucceeded(state, 'patch', { status: 'saved', data: { id: ID, digestAfter: 'e'.repeat(64) } }), true);
+  assert.equal(state.conflict, null);
+  assert.equal(state.editing, null);
+  assert.equal(state.digest, 'e'.repeat(64));
+});
+
+test('新增、删除冲突与最新读取失败都保留草稿，最新结构异常时禁止重试', () => {
+  const state = readyState({ digest: 'absent', exists: false, items: [] });
+  state.quickTitle = '  新想法  ';
+  const prepared = prepareTodoCreate(state);
+  assert.equal(prepared.ok, true);
+  assert.equal(beginTodoConflict(state, 'create', prepared.args).kind, 'create');
+  assert.equal(state.quickTitle, '  新想法  ');
+  let view = todoConflictView(state);
+  assert.equal(view.draft.kindLabel, '新增待办');
+  assert.equal(view.draft.title, '新想法');
+
+  // 最新读取失败：保留草稿与错误，不能盲目重试。
+  failTodoConflict(state, '网络中断');
+  view = todoConflictView(state);
+  assert.equal(view.loading, false);
+  assert.equal(view.canRetry, false);
+  assert.match(view.error, /网络中断/);
+  assert.match(view.message, /草稿已保留/);
+  assert.equal(todoConflictRetry(state), null);
+  assert.equal(state.quickTitle, '  新想法  ');
+
+  // 重新读取成功后可重试，指纹来自最新内容而不是失败前草稿。
+  const latestDigest = 'f'.repeat(64);
+  applyTodoConflictLatest(state, {
+    exists: true,
+    digest: latestDigest,
+    text: '最新原文',
+    diagnostics: [],
+    items: [item({ title: '其他会话新增' })],
+  });
+  assert.deepEqual(todoConflictRetry(state), {
+    kind: 'create',
+    args: { title: '新想法', expectedDigest: latestDigest },
+  });
+  assert.equal(todoConflictView(state).latest.items[0].title, '其他会话新增');
+  dismissTodoConflict(state);
+  assert.equal(state.quickTitle, '  新想法  ');
+  assert.equal(prepareTodoCreate(state).args.expectedDigest, latestDigest);
+
+  // 删除冲突保留待确认草稿，按最新指纹与同一 ID 重试。
+  assert.equal(requestTodoDelete(state, ID), true);
+  const deletePrepared = prepareTodoDelete(state);
+  assert.equal(deletePrepared.ok, true);
+  beginTodoConflict(state, 'delete', deletePrepared.args);
+  assert.equal(state.pendingDelete.id, ID);
+  applyTodoConflictLatest(state, {
+    exists: true,
+    digest: '1'.repeat(64),
+    text: '',
+    diagnostics: [],
+    items: [item({ title: '最新标题' })],
+  });
+  view = todoConflictView(state);
+  assert.equal(view.draft.kindLabel, '删除待办');
+  assert.equal(view.draft.title, '其他会话新增', '删除草稿记录冲突时的待删标题');
+  assert.equal(view.draft.id, ID);
+  assert.match(view.retryLabel, /重新删除/);
+  assert.deepEqual(todoConflictRetry(state), {
+    kind: 'delete',
+    args: { id: ID, expectedDigest: '1'.repeat(64) },
+  });
+  assert.equal(state.pendingDelete.id, ID);
+  assert.equal(todoWriteSucceeded(state, 'delete', { status: 'saved', data: { id: ID, digestAfter: '2'.repeat(64) } }), true);
+  assert.equal(state.conflict, null);
+  assert.equal(state.pendingDelete, null);
+  assert.equal(state.items.length, 0);
+
+  // 最新清单仍有结构异常：不能结构化重试，草稿保留等待修复刷新。
+  state.quickTitle = '缺字段草稿';
+  beginTodoConflict(state, 'create', prepareTodoCreate(state).args);
+  applyTodoConflictLatest(state, {
+    exists: true,
+    digest: '3'.repeat(64),
+    text: '## [bad] 坏条目\r\n',
+    diagnostics: [{ line: 1, message: '缺少或非法的 ID / 标题' }],
+    items: [],
+  });
+  view = todoConflictView(state);
+  assert.equal(view.canRetry, false);
+  assert.equal(todoConflictRetry(state), null);
+  assert.match(view.error, /结构异常/);
+  assert.equal(view.draft.title, '缺字段草稿');
+  assert.equal(state.quickTitle, '缺字段草稿');
+  assert.equal(todoCanWrite(state), false);
+  assert.equal(view.latest.diagnostics[0].line, 1);
+  assert.equal(view.latest.text, '## [bad] 坏条目\r\n');
+
+  // 换项目整体复位冲突。
+  resetTodoViewState(state);
+  assert.equal(state.conflict, null);
+  assert.equal(todoConflictView(state), null);
+});
+
+test('冲突最新清单删掉目标时保留草稿并禁止重试，修复后仍能恢复编辑', () => {
+  // 编辑目标已被其他会话删除：返回继续编辑仍保留草稿，不再盲目重试。
+  const state = readyState({ items: [item({ title: '原标题', notes: '原备注' })] });
+  assert.equal(beginTodoEdit(state, ID), true);
+  updateTodoEdit(state, { title: '改稿标题', notes: '改稿备注' });
+  const prepared = prepareTodoPatch(state);
+  assert.equal(prepared.ok, true);
+  beginTodoConflict(state, 'patch', prepared.args);
+  applyTodoConflictLatest(state, {
+    exists: true,
+    digest: 'b'.repeat(64),
+    text: '最新原文',
+    diagnostics: [],
+    items: [item({ id: ID2, title: '另一条' })],
+  });
+  assert.equal(state.editing.id, ID);
+  assert.equal(state.editing.title, '改稿标题');
+  assert.equal(state.editing.notes, '改稿备注');
+  let view = todoConflictView(state);
+  assert.equal(view.canRetry, false);
+  assert.equal(todoConflictRetry(state), null);
+  assert.match(view.error, /没有这条待办/);
+  assert.match(view.message, /草稿仍会保留/);
+  assert.equal(view.draft.title, '改稿标题');
+  assert.equal(view.draft.notes, '改稿备注');
+  dismissTodoConflict(state);
+  assert.equal(state.conflict, null);
+  assert.equal(state.editing.title, '改稿标题');
+  assert.equal(state.editing.notes, '改稿备注');
+
+  // 最新清单结构异常时草稿也不被清掉，修复并刷新后继续使用最新指纹编辑。
+  const broken = readyState({ items: [item({ title: '原标题', notes: '原备注' })] });
+  assert.equal(beginTodoEdit(broken, ID), true);
+  updateTodoEdit(broken, { title: '修复后草稿', notes: '保留备注' });
+  beginTodoConflict(broken, 'patch', prepareTodoPatch(broken).args);
+  applyTodoConflictLatest(broken, {
+    exists: true,
+    digest: 'c'.repeat(64),
+    text: '## [bad] 坏条目\r\n',
+    diagnostics: [{ line: 1, message: '缺少或非法的 ID / 标题' }],
+    items: [],
+  });
+  assert.equal(broken.editing.title, '修复后草稿');
+  assert.equal(broken.editing.notes, '保留备注');
+  assert.equal(todoConflictView(broken).canRetry, false);
+  dismissTodoConflict(broken);
+  assert.equal(broken.editing.title, '修复后草稿');
+  applyTodoList(broken, {
+    exists: true,
+    digest: 'd'.repeat(64),
+    text: '修好的清单',
+    diagnostics: [],
+    items: [item({ title: '最新原标题' })],
+  });
+  assert.deepEqual(broken.diagnostics, []);
+  assert.equal(broken.editing.title, '修复后草稿');
+  assert.equal(broken.editing.notes, '保留备注');
+  assert.equal(prepareTodoPatch(broken).args.expectedDigest, 'd'.repeat(64));
+
+  // 删除目标已被其他会话删除：不提供无意义的重试，关闭冲突时清理删除确认。
+  const deleted = readyState({ items: [item({ title: '待删' })] });
+  assert.equal(requestTodoDelete(deleted, ID), true);
+  beginTodoConflict(deleted, 'delete', prepareTodoDelete(deleted).args);
+  applyTodoConflictLatest(deleted, {
+    exists: true,
+    digest: 'e'.repeat(64),
+    text: '',
+    diagnostics: [],
+    items: [item({ id: ID2, title: '另一条' })],
+  });
+  view = todoConflictView(deleted);
+  assert.equal(view.canRetry, false);
+  assert.equal(todoConflictRetry(deleted), null);
+  assert.match(view.error, /无需重试删除/);
+  assert.equal(view.draft.title, '待删');
+  assert.equal(deleted.pendingDelete.id, ID);
+  dismissTodoConflict(deleted);
+  assert.equal(deleted.pendingDelete, null);
+  assert.equal(deleted.conflict, null);
 });

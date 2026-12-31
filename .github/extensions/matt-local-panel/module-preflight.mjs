@@ -27,6 +27,7 @@ const MODULES = [
   'tab-instance.mjs',
   'back-to-parent.mjs',
   'docs-view-state.mjs',
+  'todo-source-lines.mjs',
   'todo-view-state.mjs',
   'git-view-state.mjs',
   'git-link-view-state.mjs',

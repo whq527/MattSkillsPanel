@@ -494,6 +494,19 @@
       </form>
     </dialog>
 
+    <dialog id="todo-conflict-dialog" class="path-dialog todo-conflict-dialog" aria-labelledby="todo-conflict-heading">
+      <div class="todo-conflict-body">
+        <h2 id="todo-conflict-heading">清单已被其他会话修改 · 本次未保存</h2>
+        <p id="todo-conflict-message" class="dialog-copy"></p>
+        <div id="todo-conflict-columns" class="todo-conflict-columns"></div>
+        <p id="todo-conflict-error" class="todos-field-error todo-conflict-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" id="todo-conflict-dismiss" class="secondary-button">返回继续编辑</button>
+          <button type="button" id="todo-conflict-retry" class="todo-button todo-primary-button">已核对，重试保存</button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog id="panel-settings-dialog" class="path-dialog settings-dialog" aria-labelledby="panel-settings-heading">
       <div class="dialog-heading">
         <h2 id="panel-settings-heading">面板设置</h2>

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { splitTodoSourceLines } from './todo-source-lines.mjs';
 
 const END = '<!-- todo:end -->';
 const ID = /^[a-f0-9]{12}$/;
@@ -21,13 +22,8 @@ function notesValue(notes, eol) {
 
 function* visibleLines(text) {
   let fence;
-  let line = 0;
-  for (const match of text.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g)) {
-    if (!match[0]) break;
-    line++;
-    const start = match.index + Number(!match.index && text.startsWith('\uFEFF'));
-    const end = match.index + match[0].length;
-    const raw = text.slice(start, end).replace(/[\r\n]+$/, '');
+  for (const row of splitTodoSourceLines(text)) {
+    const { start, end, number, text: raw } = row;
     if (fence) {
       if (fence.test(raw)) fence = null;
       continue;
@@ -37,7 +33,7 @@ function* visibleLines(text) {
       fence = new RegExp('^ {0,3}' + opener[1][0] + '{' + opener[1].length + ',}[ \\t]*$');
       continue;
     }
-    yield { start, end, raw, line };
+    yield { start, end, raw, line: number };
   }
 }
 

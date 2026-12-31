@@ -2813,7 +2813,8 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 .todos-view .todo-ref.is-unavailable { color: var(--danger); text-decoration: line-through; }
 .todo-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .todos-view .todo-button,
-.todo-delete-dialog .todo-button {
+.todo-delete-dialog .todo-button,
+.todo-conflict-dialog .todo-button {
   min-height: 28px;
   padding: 2px 10px;
   border: 1px solid var(--line-strong);
@@ -2828,7 +2829,8 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   white-space: nowrap;
 }
 .todos-view .todo-button:hover:not(:disabled),
-.todo-delete-dialog .todo-button:hover:not(:disabled) {
+.todo-delete-dialog .todo-button:hover:not(:disabled),
+.todo-conflict-dialog .todo-button:hover:not(:disabled) {
   color: var(--button-hover-ink);
   background: var(--button-hover);
   border-color: var(--line-strong);
@@ -2836,7 +2838,8 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
   transform: none;
 }
 .todos-view .todo-button:disabled,
-.todo-delete-dialog .todo-button:disabled { cursor: not-allowed; opacity: .55; }
+.todo-delete-dialog .todo-button:disabled,
+.todo-conflict-dialog .todo-button:disabled { cursor: not-allowed; opacity: .55; }
 .todos-view .todo-danger-button,
 .todo-delete-dialog .todo-danger-button {
   color: var(--danger);
@@ -2904,8 +2907,125 @@ button.browser-item:active:not(:disabled) { transform: none; box-shadow: none; }
 .todos-quick-add .todo-primary-button { min-height: 34px; padding: 4px 14px; }
 .todo-delete-title { font-weight: 700; overflow-wrap: anywhere; white-space: pre-wrap; }
 .todo-delete-dialog { max-width: min(480px, calc(100vw - 24px)); }
+.todos-recovery { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.todos-draft-note {
+  margin: 0 0 10px;
+  color: var(--danger);
+  font-size: .78rem;
+  line-height: 1.5;
+}
+
+.todos-recovery-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.todos-raw {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+.todos-raw-title {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--surface-muted);
+  font-size: .78rem;
+  font-weight: 650;
+}
+.todos-raw-pre,
+.todo-conflict-raw {
+  margin: 0;
+  padding: 8px 0;
+  overflow: auto;
+  color: var(--ink);
+  background: var(--surface);
+  font: .79rem/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 每行一个块：折行只发生在正文内，不会让同一源行重复编号。 */
+.todos-raw-pre [data-todo-line],
+.todo-conflict-raw [data-todo-line] {
+  display: block;
+  position: relative;
+  min-height: 1.5em;
+  padding: 0 10px 0 4.6em;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 行号由伪元素显示且不可选中，复制正文时不带行号。 */
+.todos-raw-pre [data-todo-line]::before,
+.todo-conflict-raw [data-todo-line]::before {
+  content: attr(data-todo-line);
+  position: absolute;
+  left: 0;
+  width: 3.4em;
+  padding-right: .5em;
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .72rem;
+  text-align: right;
+  user-select: none;
+  pointer-events: none;
+}
+.todos-raw-pre [data-todo-line].is-error,
+.todo-conflict-raw [data-todo-line].is-error {
+  background: var(--warning-bg);
+  box-shadow: inset 3px 0 var(--danger);
+}
+.todos-raw-pre [data-todo-line].is-error::before,
+.todo-conflict-raw [data-todo-line].is-error::before {
+  color: var(--danger);
+  font-weight: 700;
+}
+.todo-conflict-dialog {
+  width: min(880px, calc(100vw - 24px));
+  max-width: min(880px, calc(100vw - 24px));
+}
+.todo-conflict-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.todo-conflict-body h2 { margin: 0; }
+.todo-conflict-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.todo-conflict-pane {
+  min-width: 0;
+  max-height: min(46vh, 360px);
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.todo-conflict-pane-title { margin: 0 0 6px; font-size: .82rem; font-weight: 750; }
+.todo-conflict-draft-kind { margin-bottom: 4px; color: var(--muted); font-size: .74rem; font-weight: 650; }
+.todo-conflict-item + .todo-conflict-item { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.todo-conflict-item-title { font-size: .86rem; font-weight: 700; overflow-wrap: anywhere; }
+.todo-conflict-item-meta { margin-top: 2px; color: var(--muted); font-size: .74rem; overflow-wrap: anywhere; }
+.todo-conflict-item-notes {
+  margin-top: 3px;
+  font-size: .84rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.todo-conflict-item-notes.is-empty { color: var(--muted); font-style: italic; }
+.todo-conflict-note { margin: 0; color: var(--muted); font-size: .8rem; }
+.todo-conflict-error {
+  padding: 5px 8px;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 @media (max-width: 800px) {
   .todos-grid { grid-template-columns: 1fr; }
+  .todo-conflict-columns { grid-template-columns: 1fr; }
+  .todo-conflict-pane { max-height: min(30vh, 240px); }
 }
 
 /* ---- 一级「Git」视图（定版视觉：原型变体 D · 混搭 A+B） ---- */

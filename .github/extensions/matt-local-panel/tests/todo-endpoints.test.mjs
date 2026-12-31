@@ -288,6 +288,64 @@ test('清单结构异常时列表给出定位诊断，创建、编辑与删除�
     assert.ok(Array.isArray(rejected.body.data.diagnostics) && rejected.body.data.diagnostics.length > 0, endpoint);
     assert.equal(await readFile(file, 'utf8'), brokenText, endpoint);
   }
+
+  // 修复文件后刷新读取恢复条目，并以最新指纹继续写入。
+  const repairedText = entry({ title: '修复后的条目' });
+  await writeFile(file, repairedText);
+  const repaired = await postJson(panel, '/api/todos/list');
+  assert.equal(repaired.status, 200);
+  assert.deepEqual(repaired.body.diagnostics, []);
+  assert.equal(repaired.body.text, repairedText);
+  assert.notEqual(repaired.body.digest, listed.body.digest);
+  assert.deepEqual(repaired.body.items.map((item) => item.title), ['修复后的条目']);
+  const savedAfterRepair = await postJson(panel, '/api/todos/patch', {
+    id: ENTRY_ID,
+    expectedDigest: repaired.body.digest,
+    title: '修复后更新',
+  });
+  assert.equal(savedAfterRepair.body.status, 'saved');
+  assert.equal(savedAfterRepair.body.data.verification, 'verified');
+});
+
+test('保存冲突后重新读取最新内容与指纹，再用最新指纹重试', async (t) => {
+  const root = await createWorkspace(t);
+  const file = path.join(root, '.scratch', 'todos.md');
+  await writeFile(file, entry({ title: '面板草稿前' }));
+  const panel = await createPanel(t);
+  await postJson(panel, '/api/select-root', { root });
+  const stale = await postJson(panel, '/api/todos/list');
+
+  // 另一会话先改清单：旧指纹保存被拒，磁盘内容不被覆盖。
+  const externalText = entry({ title: '外部修改' });
+  await writeFile(file, externalText);
+  const conflict = await postJson(panel, '/api/todos/patch', {
+    id: ENTRY_ID,
+    expectedDigest: stale.body.digest,
+    title: '面板草稿',
+    notes: '面板备注',
+  });
+  assert.equal(conflict.status, 200);
+  assert.equal(conflict.body.status, 'rejected');
+  assert.equal(conflict.body.data.execution, 'conflict');
+  assert.equal(await readFile(file, 'utf8'), externalText);
+
+  // 重叠展示所需的最新内容与指纹来自重新读取。
+  const latest = await postJson(panel, '/api/todos/list');
+  assert.notEqual(latest.body.digest, stale.body.digest);
+  assert.equal(latest.body.text, externalText);
+  assert.equal(latest.body.items[0].title, '外部修改');
+
+  const retried = await postJson(panel, '/api/todos/patch', {
+    id: ENTRY_ID,
+    expectedDigest: latest.body.digest,
+    title: '面板草稿',
+    notes: '面板备注',
+  });
+  assert.equal(retried.body.status, 'saved');
+  assert.equal(retried.body.data.verification, 'verified');
+  const after = await postJson(panel, '/api/todos/list');
+  assert.equal(after.body.items[0].title, '面板草稿');
+  assert.equal(after.body.items[0].notes, '面板备注');
 });
 
 test('仅 App 可见的 panel_* 待办工具与 HTTP 端点共享读取、编辑、删除与冲突回执', async (t) => {

@@ -121,6 +121,7 @@ const STATIC_ASSETS = [
   ['/tab-instance.mjs', 'tab-instance.mjs', 'text/javascript; charset=utf-8'],
   ['/back-to-parent.mjs', 'back-to-parent.mjs', 'text/javascript; charset=utf-8'],
   ['/docs-view-state.mjs', 'docs-view-state.mjs', 'text/javascript; charset=utf-8'],
+  ['/todo-source-lines.mjs', 'todo-source-lines.mjs', 'text/javascript; charset=utf-8'],
   ['/todo-view-state.mjs', 'todo-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/git-view-state.mjs', 'git-view-state.mjs', 'text/javascript; charset=utf-8'],
   ['/git-link-view-state.mjs', 'git-link-view-state.mjs', 'text/javascript; charset=utf-8'],

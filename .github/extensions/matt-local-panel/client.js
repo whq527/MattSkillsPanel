@@ -25,10 +25,12 @@ import {
   formatDocMtime, formatDocSize, planFeatureDocsJump, resetDocsViewState,
 } from './docs-view-state.mjs';
 import {
-  TODO_FILTERS, TODO_FILTER_LABELS, applyTodoList, applyTodoRoot, beginTodoEdit, cancelTodoDelete,
-  cancelTodoEdit, createTodoViewState, groupTodoItems, prepareTodoCreate, prepareTodoDelete,
-  prepareTodoPatch, requestTodoDelete, resetTodoViewState, setTodoFilter, todoCanWrite, todoCardView,
-  todoCounts, todoEmptyMessage, todoWriteFailed, todoWriteSucceeded, updateTodoEdit,
+  TODO_FILTERS, TODO_FILTER_LABELS, applyTodoConflictLatest, applyTodoList, applyTodoRoot, beginTodoConflict,
+  beginTodoEdit, cancelTodoDelete, cancelTodoEdit, createTodoViewState, dismissTodoConflict, failTodoConflict,
+  firstTodoErrorLine, groupTodoItems, isTodoConflict, prepareTodoCreate, prepareTodoDelete, prepareTodoPatch,
+  requestTodoDelete, resetTodoViewState, setTodoFilter, todoCanWrite, todoCardView,
+  todoConflictRetry, todoConflictView, todoCounts, todoDiagnosticSummary, todoEmptyMessage,
+  todoRepairPrompt, todoSourceCopyText, todoSourceLines, todoWriteFailed, todoWriteSucceeded, updateTodoEdit,
 } from './todo-view-state.mjs';
 import {
   DEFAULT_WORKTREE_FALLBACK_MESSAGE, GIT_DIFF_SCOPE_LABELS, GIT_NARROW_HINT_TEXT, GIT_STATUS_CODE_LABELS,
@@ -276,6 +278,13 @@ const todoDeleteDialog = document.getElementById('todo-delete-dialog');
 const todoDeleteTitle = document.getElementById('todo-delete-title');
 const todoDeleteCancel = document.getElementById('todo-delete-cancel');
 const todoDeleteConfirm = document.getElementById('todo-delete-confirm');
+const todoConflictDialog = document.getElementById('todo-conflict-dialog');
+const todoConflictHeading = document.getElementById('todo-conflict-heading');
+const todoConflictMessage = document.getElementById('todo-conflict-message');
+const todoConflictColumns = document.getElementById('todo-conflict-columns');
+const todoConflictError = document.getElementById('todo-conflict-error');
+const todoConflictDismissButton = document.getElementById('todo-conflict-dismiss');
+const todoConflictRetryButton = document.getElementById('todo-conflict-retry');
 
 const FONT_SIZE_ELEMENTS = {
   baseFontSize: { input: panelFontSizeInput, output: panelFontSizeValue },
@@ -372,6 +381,7 @@ const gitHistorySearchDebounce = createDebounce(GIT_HISTORY_SEARCH_DEBOUNCE_MS, 
 let tasksViewScroll = { list: 0, preview: 0, window: 0 };
 let docsViewScroll = { preview: 0 };
 let todosViewScroll = { window: 0 };
+let todoRecoveryScrollKey = null;
 
 function isNarrowCanvas() {
   return window.matchMedia('(max-width: 800px)').matches;
@@ -3909,6 +3919,7 @@ async function loadTodosNow() {
 function resetTodosView() {
   resetTodoViewState(todoState);
   todosViewScroll = { window: 0 };
+  todoRecoveryScrollKey = null;
   renderTodos();
 }
 
@@ -3944,66 +3955,69 @@ function renderTodoRefs(container, view, { hint = false } = {}) {
   }
 }
 
-function renderTodoCard(item) {
-  const view = todoCardView(item);
-  const editing = todoState.editing?.id === view.id;
+function renderTodoEditor(view) {
   const card = makeElement('article', `todo-card${view.status === 'linked' ? ' is-linked' : ''}`);
   card.dataset.todoId = view.id;
-  if (editing) {
-    const form = makeElement('form', 'todo-editor');
-    form.dataset.todoForm = 'edit';
-    form.noValidate = true;
-    const meta = makeElement('div', 'todo-card-meta');
-    meta.appendChild(makeElement('span', 'todo-chip is-linked', '编辑中'));
-    meta.appendChild(makeElement('span', '', `${view.sourceLabel} · 创建 ${view.createdText} · 更新 ${view.updatedText}`));
-    form.appendChild(meta);
+  const form = makeElement('form', 'todo-editor');
+  form.dataset.todoForm = 'edit';
+  form.noValidate = true;
+  const meta = makeElement('div', 'todo-card-meta');
+  meta.appendChild(makeElement('span', 'todo-chip is-linked', '编辑中'));
+  meta.appendChild(makeElement('span', '', `${view.sourceLabel} · 创建 ${view.createdText} · 更新 ${view.updatedText}`));
+  form.appendChild(meta);
 
-    const titleLabel = makeElement('label', '', '标题');
-    const titleInput = makeElement('input');
-    titleInput.type = 'text';
-    titleInput.name = 'title';
-    titleInput.autocomplete = 'off';
-    titleInput.value = todoState.editing.title;
-    titleInput.dataset.todoEditField = 'title';
-    titleLabel.appendChild(titleInput);
-    form.appendChild(titleLabel);
+  const titleLabel = makeElement('label', '', '标题');
+  const titleInput = makeElement('input');
+  titleInput.type = 'text';
+  titleInput.name = 'title';
+  titleInput.autocomplete = 'off';
+  titleInput.value = todoState.editing.title;
+  titleInput.dataset.todoEditField = 'title';
+  titleLabel.appendChild(titleInput);
+  form.appendChild(titleLabel);
 
-    const notesLabel = makeElement('label', '', '备注 · Markdown');
-    const notesInput = makeElement('textarea');
-    notesInput.name = 'notes';
-    notesInput.rows = 5;
-    notesInput.spellcheck = false;
-    notesInput.value = todoState.editing.notes;
-    notesInput.dataset.todoEditField = 'notes';
-    notesLabel.appendChild(notesInput);
-    form.appendChild(notesLabel);
+  const notesLabel = makeElement('label', '', '备注 · Markdown');
+  const notesInput = makeElement('textarea');
+  notesInput.name = 'notes';
+  notesInput.rows = 5;
+  notesInput.spellcheck = false;
+  notesInput.value = todoState.editing.notes;
+  notesInput.dataset.todoEditField = 'notes';
+  notesLabel.appendChild(notesInput);
+  form.appendChild(notesLabel);
 
-    if (view.refs.length) {
-      const refs = makeElement('div', 'todo-card-refs');
-      renderTodoRefs(refs, view, { hint: true });
-      form.appendChild(refs);
-    }
-    if (todoState.editingError) {
-      const error = makeElement('p', 'todos-field-error', todoState.editingError);
-      error.setAttribute('role', 'alert');
-      form.appendChild(error);
-    }
-
-    const actions = makeElement('div', 'todo-card-actions');
-    const save = makeElement('button', 'todo-button todo-primary-button', '保存');
-    save.type = 'submit';
-    const cancel = makeElement('button', 'todo-button', '取消');
-    cancel.type = 'button';
-    cancel.dataset.todoAction = 'cancel-edit';
-    const remove = makeElement('button', 'todo-button todo-danger-button', '删除');
-    remove.type = 'button';
-    remove.dataset.todoAction = 'delete';
-    remove.dataset.todoId = view.id;
-    actions.append(save, cancel, remove);
-    form.appendChild(actions);
-    card.appendChild(form);
-    return card;
+  if (view.refs.length) {
+    const refs = makeElement('div', 'todo-card-refs');
+    renderTodoRefs(refs, view, { hint: true });
+    form.appendChild(refs);
   }
+  if (todoState.editingError) {
+    const error = makeElement('p', 'todos-field-error', todoState.editingError);
+    error.setAttribute('role', 'alert');
+    form.appendChild(error);
+  }
+
+  const actions = makeElement('div', 'todo-card-actions');
+  const save = makeElement('button', 'todo-button todo-primary-button', '保存');
+  save.type = 'submit';
+  const cancel = makeElement('button', 'todo-button', '取消');
+  cancel.type = 'button';
+  cancel.dataset.todoAction = 'cancel-edit';
+  const remove = makeElement('button', 'todo-button todo-danger-button', '删除');
+  remove.type = 'button';
+  remove.dataset.todoAction = 'delete';
+  remove.dataset.todoId = view.id;
+  actions.append(save, cancel, remove);
+  form.appendChild(actions);
+  card.appendChild(form);
+  return card;
+}
+
+function renderTodoCard(item) {
+  const view = todoCardView(item);
+  if (todoState.editing?.id === view.id) return renderTodoEditor(view);
+  const card = makeElement('article', `todo-card${view.status === 'linked' ? ' is-linked' : ''}`);
+  card.dataset.todoId = view.id;
 
   const head = makeElement('div', 'todo-card-head');
   head.appendChild(makeElement('div', 'todo-card-title', view.title));
@@ -4030,6 +4044,54 @@ function renderTodoCard(item) {
   return card;
 }
 
+function appendTodoSourceRows(container, lines) {
+  for (const line of lines) {
+    const row = makeElement('span', `todos-raw-line${line.error ? ' is-error' : ''}`, line.text);
+    row.dataset.todoLine = String(line.number);
+    container.appendChild(row);
+  }
+}
+
+function renderTodoRecovery({ withSource = true } = {}) {
+  const wrap = makeElement('div', 'todos-recovery');
+  const tools = makeElement('div', 'todos-recovery-tools');
+  tools.setAttribute('role', 'group');
+  tools.setAttribute('aria-label', '清单异常修复操作');
+  const entries = [
+    ['open', '打开文件修复', '在编辑器中打开 .scratch/todos.md 手动修复'],
+    ['copy-prompt', '复制修复提示词', '复制用于会话的修复提示词；仅复制，不会自动修复或写入'],
+  ];
+  if (withSource) entries.push(['copy-source', '复制原文', '复制不含行号的 Markdown 原文']);
+  entries.push(['refresh', '刷新', '重新读取 .scratch/todos.md；修复后恢复卡片']);
+  for (const [action, label, title] of entries) {
+    const button = makeElement('button', 'todo-button', label);
+    button.type = 'button';
+    button.dataset.todoRecovery = action;
+    button.title = title;
+    if (action === 'refresh' && todoState.status === 'loading') button.disabled = true;
+    tools.appendChild(button);
+  }
+  wrap.appendChild(tools);
+  if (!withSource) return { wrap, pre: null };
+  const raw = makeElement('div', 'todos-raw');
+  raw.appendChild(makeElement('div', 'todos-raw-title', '.scratch/todos.md · Markdown 原文'));
+  const pre = makeElement('pre', 'todos-raw-pre');
+  pre.tabIndex = 0;
+  pre.setAttribute('aria-label', '.scratch/todos.md Markdown 原文（只读，行号不属于原文）');
+  appendTodoSourceRows(pre, todoSourceLines(todoState));
+  raw.appendChild(pre);
+  wrap.appendChild(raw);
+  return { wrap, pre };
+}
+
+function scrollTodoRecoveryErrorIntoView() {
+  if (!todoState.diagnostics.length) return;
+  const first = firstTodoErrorLine(todoState);
+  if (first === null) return;
+  const row = todosList.querySelector(`[data-todo-line="${first}"]`);
+  if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'center' });
+}
+
 function renderTodos() {
   const scrollTop = todosList.scrollTop;
   const counts = todoCounts(todoState.items);
@@ -4047,9 +4109,7 @@ function renderTodos() {
   if (todoState.status === 'error') {
     errorMessage = todoState.error || '待办清单读取失败。';
   } else if (todoState.diagnostics.length) {
-    const first = todoState.diagnostics[0];
-    const where = first?.line ? `（第 ${first.line} 行）` : '';
-    errorMessage = `清单结构异常${where}：${first?.message || '内容不符合格式'}。已暂停写入；请修复 .scratch/todos.md 后刷新。`;
+    errorMessage = todoDiagnosticSummary(todoState);
   }
   todosError.hidden = !errorMessage;
   todosError.textContent = errorMessage;
@@ -4065,9 +4125,21 @@ function renderTodos() {
   todosQuickError.textContent = todoState.quickError || '';
 
   todosList.replaceChildren();
-  if (!todoState.diagnostics.length && todoState.status !== 'error') {
+  let recoveryPre = null;
+  if (todoState.status === 'error') {
+    // 读取失败时没有可信原文可展示，但仍提供打开文件、修复提示词和刷新，便于恢复。
+    todosList.appendChild(renderTodoRecovery({ withSource: false }).wrap);
+  } else if (todoState.diagnostics.length) {
+    const recovery = renderTodoRecovery();
+    todosList.appendChild(recovery.wrap);
+    recoveryPre = recovery.pre;
+  } else {
+    todoRecoveryScrollKey = null;
     const groups = groupTodoItems(todoState.items, todoState.filter);
-    if (!groups.length) {
+    const orphanEditing = todoState.editing && !todoState.items.some((item) => item.id === todoState.editing.id)
+      ? todoState.editing
+      : null;
+    if (!groups.length && !orphanEditing) {
       const message = todoEmptyMessage(todoState);
       if (message) todosList.appendChild(makeElement('p', 'todos-empty', message));
     } else {
@@ -4081,8 +4153,116 @@ function renderTodos() {
         todosList.appendChild(section);
       }
     }
+    if (orphanEditing) {
+      // 最新清单已删除这条待办时，返回编辑仍保留草稿，可复制内容或等待后续处理，不静默丢弃。
+      const section = makeElement('section', 'todos-group');
+      section.dataset.todoGroup = 'draft';
+      section.appendChild(makeElement('h2', 'todos-group-title', '未保存的草稿'));
+      section.appendChild(makeElement('p', 'todos-draft-note',
+        '最新清单中已没有这条待办，无法保存修改；草稿仍保留在此，可复制内容后另行处理。'));
+      const grid = makeElement('div', 'todos-grid');
+      grid.appendChild(renderTodoEditor({
+        id: orphanEditing.id,
+        title: orphanEditing.title,
+        notes: orphanEditing.notes,
+        status: 'pending',
+        sourceLabel: '已不在最新清单',
+        createdText: '—',
+        updatedText: '—',
+        refs: [],
+      }));
+      section.appendChild(grid);
+      todosList.appendChild(section);
+    }
   }
   todosList.scrollTop = scrollTop;
+  const firstError = firstTodoErrorLine(todoState);
+  if (recoveryPre && firstError !== null) {
+    const key = `${todoState.root ?? ''}\u0000${todoState.digest ?? ''}\u0000${firstError}`;
+    if (todoRecoveryScrollKey !== key) {
+      todoRecoveryScrollKey = key;
+      scrollTodoRecoveryErrorIntoView();
+    }
+  }
+  renderTodoConflictDialog();
+}
+
+function renderTodoConflictPane(container, view) {
+  container.replaceChildren();
+  const latestPane = makeElement('section', 'todo-conflict-pane todo-conflict-latest');
+  latestPane.appendChild(makeElement('h3', 'todo-conflict-pane-title', '最新内容'));
+  if (!view.latest) {
+    latestPane.appendChild(makeElement('p', 'todo-conflict-note', view.loading ? '正在重新读取最新清单…' : '尚未读取到最新内容。'));
+  } else if (view.latest.diagnostics.length) {
+    latestPane.appendChild(makeElement('p', 'todo-conflict-note', '最新清单结构异常，以下为 Markdown 原文：'));
+    const pre = makeElement('pre', 'todo-conflict-raw');
+    pre.tabIndex = 0;
+    appendTodoSourceRows(pre, todoSourceLines(view.latest));
+    latestPane.appendChild(pre);
+  } else if (!view.latest.items.length) {
+    latestPane.appendChild(makeElement('p', 'todo-conflict-note', view.latest.exists ? '最新清单还没有待办。' : '项目目前没有待办清单文件。'));
+  } else {
+    for (const item of view.latest.items) {
+      const entry = makeElement('article', 'todo-conflict-item');
+      entry.appendChild(makeElement('div', 'todo-conflict-item-title', item.title));
+      entry.appendChild(makeElement('div', 'todo-conflict-item-meta', `${item.statusLabel} · ${item.sourceLabel} · 更新 ${item.updatedText}`));
+      if (item.notes) entry.appendChild(makeElement('div', 'todo-conflict-item-notes', item.notes));
+      else entry.appendChild(makeElement('div', 'todo-conflict-item-notes is-empty', '暂无备注'));
+      latestPane.appendChild(entry);
+    }
+  }
+  const draftPane = makeElement('section', 'todo-conflict-pane todo-conflict-draft');
+  draftPane.appendChild(makeElement('h3', 'todo-conflict-pane-title', '你的草稿'));
+  draftPane.appendChild(makeElement('div', 'todo-conflict-draft-kind', view.draft.kindLabel));
+  draftPane.appendChild(makeElement('div', 'todo-conflict-item-title', view.draft.title || '（空）'));
+  if (view.draft.kind === 'delete') {
+    draftPane.appendChild(makeElement('p', 'todo-conflict-note', '核对后将移除整条记录；关联的票据和其他条目保持不变。'));
+  } else if (view.draft.notes) {
+    draftPane.appendChild(makeElement('div', 'todo-conflict-item-notes', view.draft.notes));
+  } else {
+    draftPane.appendChild(makeElement('div', 'todo-conflict-item-notes is-empty', '暂无备注'));
+  }
+  container.append(latestPane, draftPane);
+}
+
+function renderTodoConflictDialog() {
+  const view = todoConflictView(todoState);
+  if (!view) {
+    if (todoConflictDialog.open && typeof todoConflictDialog.close === 'function') todoConflictDialog.close();
+    return;
+  }
+  todoConflictHeading.textContent = view.heading;
+  todoConflictMessage.textContent = view.message;
+  todoConflictError.hidden = !view.error;
+  todoConflictError.textContent = view.error || '';
+  renderTodoConflictPane(todoConflictColumns, view);
+  todoConflictDismissButton.textContent = view.dismissLabel;
+  todoConflictRetryButton.textContent = view.retryLabel;
+  todoConflictRetryButton.disabled = !view.canRetry || todoState.saving;
+  if (!todoConflictDialog.open && typeof todoConflictDialog.showModal === 'function') {
+    todoConflictDialog.showModal();
+    (view.canRetry ? todoConflictRetryButton : todoConflictDismissButton).focus();
+  }
+}
+
+function openTodoConflict(kind, args) {
+  const conflict = beginTodoConflict(todoState, kind, args);
+  if (!conflict) return;
+  renderTodos();
+  void (async () => {
+    let latest;
+    try {
+      latest = await host.transport.listTodos();
+    } catch (error) {
+      if (todoState.conflict !== conflict) return;
+      failTodoConflict(todoState, error instanceof Error ? error.message : String(error));
+      if (primaryView === 'todos') renderTodos();
+      return;
+    }
+    if (todoState.conflict !== conflict) return;
+    applyTodoConflictLatest(todoState, latest);
+    if (primaryView === 'todos') renderTodos();
+  })();
 }
 
 async function runTodoWrite(kind, args) {
@@ -4095,29 +4275,73 @@ async function runTodoWrite(kind, args) {
       : kind === 'patch'
         ? await host.transport.patchTodo(args)
         : await host.transport.deleteTodo(args);
-    if (!todoWriteSucceeded(todoState, kind, result)) {
-      const message = typeof result?.message === 'string' && result.message.trim() ? result.message : '保存失败，请重试。';
-      todoWriteFailed(todoState, kind, message);
-      setNotice(message, true);
+    if (todoWriteSucceeded(todoState, kind, result)) {
+      setNotice(kind === 'create' ? '已添加待办。' : kind === 'patch' ? '已保存待办。' : '已删除待办。');
+      todoState.saving = false;
+      await loadTodos({ force: true });
       return;
     }
-    setNotice(kind === 'create' ? '已添加待办。' : kind === 'patch' ? '已保存待办。' : '已删除待办。');
-    todoState.saving = false;
-    await loadTodos({ force: true });
-    return;
+    if (isTodoConflict(result)) {
+      setNotice('清单已被其他会话修改，本次未保存；请核对最新内容与草稿。', true);
+      openTodoConflict(kind, args);
+      return;
+    }
+    const message = typeof result?.message === 'string' && result.message.trim() ? result.message : '保存失败，请重试。';
+    todoWriteFailed(todoState, kind, message);
+    if (todoState.conflict) failTodoConflict(todoState, message);
+    else setNotice(message, true);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     todoWriteFailed(todoState, kind, message);
-    setNotice(message, true);
+    if (todoState.conflict) failTodoConflict(todoState, message);
+    else setNotice(message, true);
   } finally {
     todoState.saving = false;
     if (primaryView === 'todos') {
       renderTodos();
-      if (todoState.editing) {
+      if (todoState.editing && !todoState.conflict) {
         todosList.querySelector('[data-todo-edit-field="title"]')?.focus();
       }
     }
   }
+}
+
+async function openTodoFileForRepair() {
+  try {
+    const result = await host.openDocFile({ path: '.scratch/todos.md', name: 'todos.md' });
+    setNotice(result?.message || '已请求打开 .scratch/todos.md 进行修复。', result?.requested === false);
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+async function copyTodoSource() {
+  try {
+    await writeClipboard(todoSourceCopyText(todoState));
+    setNotice('已复制 .scratch/todos.md 原文（不含行号）。仅复制，未修改文件。');
+  } catch (error) {
+    setNotice(`复制原文失败：${error instanceof Error ? error.message : String(error)}`, true);
+  }
+}
+
+async function copyTodoRepairPrompt() {
+  try {
+    await writeClipboard(todoRepairPrompt(todoState));
+    setNotice('已复制修复提示词。仅复制，不会自动修复或写入清单。');
+  } catch (error) {
+    setNotice(`复制修复提示词失败：${error instanceof Error ? error.message : String(error)}`, true);
+  }
+}
+
+async function handleTodoRecoveryAction(action) {
+  if (action === 'open') return openTodoFileForRepair();
+  if (action === 'copy-prompt') return copyTodoRepairPrompt();
+  if (action === 'copy-source') return copyTodoSource();
+  if (action === 'refresh') {
+    todoRecoveryScrollKey = null;
+    await loadTodos({ force: true });
+  }
+  return undefined;
 }
 
 function openTodoDeleteDialog() {
@@ -4153,6 +4377,11 @@ todosFilters.addEventListener('click', (event) => {
 });
 
 todosList.addEventListener('click', (event) => {
+  const recoveryAction = event.target.closest?.('[data-todo-recovery]');
+  if (recoveryAction && todosList.contains(recoveryAction)) {
+    void handleTodoRecoveryAction(recoveryAction.dataset.todoRecovery);
+    return;
+  }
   const action = event.target.closest?.('[data-todo-action]');
   if (action && todosList.contains(action)) {
     const id = action.dataset.todoId || todoState.editing?.id;
@@ -4233,13 +4462,39 @@ todoDeleteConfirm.addEventListener('click', () => {
     renderTodos();
     return;
   }
-  cancelTodoDelete(todoState);
   void runTodoWrite('delete', prepared.args);
 });
 
 todoDeleteDialog.addEventListener('cancel', () => {
   cancelTodoDelete(todoState);
   renderTodos();
+});
+
+function dismissTodoConflictForEdit() {
+  dismissTodoConflict(todoState);
+  if (primaryView !== 'todos') return;
+  renderTodos();
+  if (todoState.editing) {
+    todosList.querySelector('[data-todo-edit-field="title"]')?.focus();
+  } else if (todoCanWrite(todoState) && !todoState.pendingDelete) {
+    todosQuickInput.focus();
+  } else {
+    todosList.focus();
+  }
+}
+
+todoConflictRetryButton.addEventListener('click', () => {
+  if (todoState.saving) return;
+  const retry = todoConflictRetry(todoState);
+  if (!retry) return;
+  void runTodoWrite(retry.kind, retry.args);
+});
+
+todoConflictDismissButton.addEventListener('click', dismissTodoConflictForEdit);
+
+todoConflictDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  dismissTodoConflictForEdit();
 });
 
 // ---- 一级「Git」视图：按需只读状态条、未提交变更与宽屏提交历史（原型 D · 混搭 A+B） ----
@@ -8652,8 +8907,10 @@ function setPrimaryView(view) {
   } else if (view === 'todos') {
     renderTodos();
     if (isNarrowCanvas()) window.scrollTo(0, todosViewScroll.window);
+    scrollTodoRecoveryErrorIntoView();
     void loadTodos().then(() => {
       if (primaryView === 'todos' && isNarrowCanvas()) window.scrollTo(0, todosViewScroll.window);
+      if (primaryView === 'todos') scrollTodoRecoveryErrorIntoView();
     });
   }
 }
